@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Atom,
@@ -37,15 +37,15 @@ import type {
   WorldSceneId,
 } from "./types";
 
-const SCENES: Array<{ id: WorldSceneId; label: string; icon: React.ReactNode; defaultPack: string }> = [
-  { id: "earth", label: "Earth & Orbit", icon: <Globe size={14} />, defaultPack: "orbital_satellite" },
-  { id: "microgrid", label: "Energy & Grid", icon: <Zap size={14} />, defaultPack: "energy_microgrid" },
-  { id: "ev_lab", label: "EV Vehicle", icon: <Car size={14} />, defaultPack: "ev_vehicle" },
-  { id: "euv_foundry", label: "EUV Foundry", icon: <Cpu size={14} />, defaultPack: "semiconductor_euv" },
-  { id: "device_qual", label: "Device Qual", icon: <Smartphone size={14} />, defaultPack: "reliability_mechanics" },
-  { id: "quantum_atoms", label: "Quantum & MD", icon: <Atom size={14} />, defaultPack: "quantum_states" },
-  { id: "wind_tunnel", label: "Aero & EM", icon: <Wind size={14} />, defaultPack: "aerodynamics_thermo" },
-  { id: "bio_health", label: "Bio & Health", icon: <Dna size={14} />, defaultPack: "biology_biophysics" },
+const SCENES: Array<{ id: WorldSceneId; label: string; icon: React.ReactNode }> = [
+  { id: "earth", label: "Earth & Orbit", icon: <Globe size={13} /> },
+  { id: "microgrid", label: "Energy & Grid", icon: <Zap size={13} /> },
+  { id: "ev_lab", label: "EV Vehicle", icon: <Car size={13} /> },
+  { id: "euv_foundry", label: "EUV Foundry", icon: <Cpu size={13} /> },
+  { id: "device_qual", label: "Device Qual", icon: <Smartphone size={13} /> },
+  { id: "quantum_atoms", label: "Quantum & MD", icon: <Atom size={13} /> },
+  { id: "wind_tunnel", label: "Aero & EM", icon: <Wind size={13} /> },
+  { id: "bio_health", label: "Bio & Health", icon: <Dna size={13} /> },
 ];
 
 export const App: React.FC = () => {
@@ -55,6 +55,11 @@ export const App: React.FC = () => {
   const [selectedLocId, setSelectedLocId] = useState<string>("lagos");
   const [liveLoc, setLiveLoc] = useState<EarthLocation | null>(null);
   const [hudVisible, setHudVisible] = useState<boolean>(true);
+
+  // Dual-domain sub-mode selectors for compound tabs
+  const [quantumSub, setQuantumSub] = useState<"quantum" | "chemistry">("quantum");
+  const [aeroSub, setAeroSub] = useState<"aero" | "em">("aero");
+  const [bioSub, setBioSub] = useState<"bio" | "health">("bio");
 
   // Global Time-Warp Control
   const [timeProgress, setTimeProgress] = useState<number>(0.35);
@@ -70,6 +75,10 @@ export const App: React.FC = () => {
   const [agentTranscript, setAgentTranscript] = useState<AgentTurn[]>([]);
   const [agentAuditOk, setAgentAuditOk] = useState<boolean>(true);
 
+  // Guard against double-invocation / stale overlapping requests
+  const initStartedRef = useRef<boolean>(false);
+  const reqSeqRef = useRef<number>(0);
+
   // Interactive Scene Parameters
   const [pvKwp, setPvKwp] = useState<number>(15);
   const [battKwh, setBattKwh] = useState<number>(30);
@@ -83,9 +92,13 @@ export const App: React.FC = () => {
   const [underfill, setUnderfill] = useState<boolean>(false);
   const [aoaDeg, setAoaDeg] = useState<number>(5.5);
   const [airspeed, setAirspeed] = useState<number>(45);
+  const [emFreqGHz, setEmFreqGHz] = useState<number>(2.4);
+  const [emEpsR, setEmEpsR] = useState<number>(4.4);
   const [quantumN, setQuantumN] = useState<number>(2);
+  const [chemTempK, setChemTempK] = useState<number>(350);
   const [satAltKm, setSatAltKm] = useState<number>(550);
   const [bioTempC, setBioTempC] = useState<number>(45);
+  const [pkDoseMg, setPkDoseMg] = useState<number>(500);
 
   // Discovery Lab States
   const [synthPreset, setSynthPreset] = useState<string>("co2_to_methanol");
@@ -98,19 +111,28 @@ export const App: React.FC = () => {
   const [drawerMode, setDrawerMode] = useState<"claim" | "ledger" | "gap" | "connectors" | null>(null);
   const [selectedClaim, setSelectedClaim] = useState<Claim | null>(null);
   const [allClaims, setAllClaims] = useState<Claim[]>([]);
+  const [claimsTotal, setClaimsTotal] = useState<number>(0);
   const [realityGaps, setRealityGaps] = useState<RealityGapEntry[]>([]);
 
+  const refreshClaims = () => {
+    api.listClaims(60).then(setAllClaims).catch(() => {});
+    api.countClaims().then((r) => setClaimsTotal(r.total_claims)).catch(() => {});
+  };
+
   useEffect(() => {
+    if (initStartedRef.current) return;
+    initStartedRef.current = true;
     api.bootstrap().then((d) => {
       setBoot(d);
       setRealityGaps(d.reality_gaps);
+      setClaimsTotal(d.claims_total || 0);
       const def = d.locations.find((l) => l.location_id === "lagos") || d.locations[0];
       if (def) setLiveLoc(def);
+      runCurrentScene("microgrid", "lagos");
     });
-    api.listClaims(60).then(setAllClaims).catch(() => {});
+    refreshClaims();
   }, []);
 
-  // Time-Warp animation loop
   useEffect(() => {
     if (!isPlaying) return;
     const id = window.setInterval(() => {
@@ -124,11 +146,18 @@ export const App: React.FC = () => {
     return boot?.locations.find((l) => l.location_id === selectedLocId) || null;
   }, [boot, liveLoc, selectedLocId]);
 
-  const refreshClaims = () => api.listClaims(60).then(setAllClaims).catch(() => {});
-
-  const runCurrentScene = async (overrideScene?: WorldSceneId, overrideLocId?: string) => {
+  const runCurrentScene = async (
+    overrideScene?: WorldSceneId,
+    overrideLocId?: string,
+    subOverride?: { quantum?: "quantum" | "chemistry"; aero?: "aero" | "em"; bio?: "bio" | "health" }
+  ) => {
     const sc = overrideScene || sceneId;
     const lid = overrideLocId || selectedLocId;
+    const qSub = subOverride?.quantum || quantumSub;
+    const aSub = subOverride?.aero || aeroSub;
+    const bSub = subOverride?.bio || bioSub;
+
+    const mySeq = ++reqSeqRef.current;
     setBusy(true);
     setErrorMsg("");
     try {
@@ -140,6 +169,7 @@ export const App: React.FC = () => {
           daily_load_kwh: dailyLoad,
           chemistry: chem,
         });
+        if (mySeq !== reqSeqRef.current) return;
         setEnergyCamp(camp);
         const base = camp.baseline as Record<string, unknown>;
         setActiveResult(base.battery as PackRunResult);
@@ -149,6 +179,7 @@ export const App: React.FC = () => {
           drop_height_m: dropHeight,
           has_corner_underfill: underfill,
         });
+        if (mySeq !== reqSeqRef.current) return;
         setDeviceCamp(camp);
         const base = camp.baseline as Record<string, unknown>;
         setActiveResult(base.result as PackRunResult);
@@ -159,47 +190,70 @@ export const App: React.FC = () => {
           battery_kwh: evKwh,
           chemistry: chem === "lead_acid_tubular" ? "lfp_cell" : chem,
         });
+        if (mySeq !== reqSeqRef.current) return;
         setActiveResult(res);
       } else if (sc === "euv_foundry") {
         const res = await api.runPack("semiconductor_euv", {
           numerical_aperture: euvNA,
           resist_dose_mJ_cm2: euvDose,
         });
+        if (mySeq !== reqSeqRef.current) return;
         setActiveResult(res);
       } else if (sc === "earth") {
-        const res = await api.runPack("orbital_satellite", {
-          altitude_km: satAltKm,
-        });
+        const res = await api.runPack("orbital_satellite", { altitude_km: satAltKm });
+        if (mySeq !== reqSeqRef.current) return;
         setActiveResult(res);
       } else if (sc === "quantum_atoms") {
-        const res = await api.runPack("quantum_states", { quantum_n: quantumN, omega_THz: 5.0 });
-        const chemRes = await api.runPack("chemistry_kinetics_md", { temperature_K: 350.0, n_atoms: 25 });
-        setActiveResult({ ...res, series: { ...res.series, md_frames: chemRes.series.md_frames, box_L: chemRes.series.box_L } });
+        if (qSub === "chemistry") {
+          const res = await api.runPack("chemistry_kinetics_md", { temperature_K: chemTempK, n_atoms: 25 });
+          if (mySeq !== reqSeqRef.current) return;
+          setActiveResult(res);
+        } else {
+          const [res, chemRes] = await Promise.all([
+            api.runPack("quantum_states", { quantum_n: quantumN, omega_THz: 5.0 }),
+            api.runPack("chemistry_kinetics_md", { temperature_K: chemTempK, n_atoms: 25 }),
+          ]);
+          if (mySeq !== reqSeqRef.current) return;
+          setActiveResult({
+            ...res,
+            series: { ...res.series, md_frames: chemRes.series.md_frames, box_L: chemRes.series.box_L },
+          });
+        }
       } else if (sc === "wind_tunnel") {
-        const res = await api.runPack("aerodynamics_thermo", {
-          location_id: lid,
-          angle_of_attack_deg: aoaDeg,
-          airspeed_m_s: airspeed,
-        });
-        setActiveResult(res);
+        if (aSub === "em") {
+          const res = await api.runPack("electromagnetics", {
+            frequency_GHz: emFreqGHz,
+            dielectric_eps_r: emEpsR,
+          });
+          if (mySeq !== reqSeqRef.current) return;
+          setActiveResult(res);
+        } else {
+          const res = await api.runPack("aerodynamics_thermo", {
+            location_id: lid,
+            angle_of_attack_deg: aoaDeg,
+            airspeed_m_s: airspeed,
+          });
+          if (mySeq !== reqSeqRef.current) return;
+          setActiveResult(res);
+        }
       } else if (sc === "bio_health") {
-        const res = await api.runPack("biology_biophysics", { temperature_C: bioTempC });
-        setActiveResult(res);
+        if (bSub === "health") {
+          const res = await api.runPack("genetics_healthcare", { dose_mg: pkDoseMg });
+          if (mySeq !== reqSeqRef.current) return;
+          setActiveResult(res);
+        } else {
+          const res = await api.runPack("biology_biophysics", { temperature_C: bioTempC });
+          if (mySeq !== reqSeqRef.current) return;
+          setActiveResult(res);
+        }
       }
       refreshClaims();
     } catch (e) {
-      setErrorMsg(String(e));
+      if (mySeq === reqSeqRef.current) setErrorMsg(String(e));
     } finally {
-      setBusy(false);
+      if (mySeq === reqSeqRef.current) setBusy(false);
     }
   };
-
-  // Run initial Slice 1 microgrid solve on first load
-  useEffect(() => {
-    if (boot && !activeResult) {
-      runCurrentScene("microgrid", "lagos");
-    }
-  }, [boot]);
 
   const handleSelectScene = (nextScene: WorldSceneId) => {
     setSceneId(nextScene);
@@ -272,16 +326,18 @@ export const App: React.FC = () => {
   };
 
   const handleRunAnyPack = async () => {
+    const mySeq = ++reqSeqRef.current;
     setBusy(true);
     setErrorMsg("");
     try {
       const res = await api.runPack(customPackId, { location_id: selectedLocId });
+      if (mySeq !== reqSeqRef.current) return;
       setActiveResult(res);
       refreshClaims();
     } catch (e) {
-      setErrorMsg(String(e));
+      if (mySeq === reqSeqRef.current) setErrorMsg(String(e));
     } finally {
-      setBusy(false);
+      if (mySeq === reqSeqRef.current) setBusy(false);
     }
   };
 
@@ -290,7 +346,6 @@ export const App: React.FC = () => {
     setDrawerMode("claim");
   };
 
-  // Simulated clock readout for Honest Dual Clocks
   const simClockLabel = useMemo(() => {
     if (sceneId === "microgrid") return `Year ${(timeProgress * 5).toFixed(2)} / 5.00`;
     if (sceneId === "ev_lab") return `Year ${(timeProgress * 10).toFixed(1)} / 10.0`;
@@ -302,6 +357,7 @@ export const App: React.FC = () => {
     return `LEO Orbit Phase ${(timeProgress * 360).toFixed(0)}°`;
   }, [sceneId, timeProgress]);
 
+  const showEnergyWidgets = sceneId === "microgrid" && activeResult?.pack_id === "battery_electrochem";
   const energyBaseline = energyCamp?.baseline as Record<string, unknown> | undefined;
   const energyEcon = energyBaseline?.economics as PackRunResult | undefined;
   const energyMicro = energyBaseline?.microgrid as PackRunResult | undefined;
@@ -310,7 +366,6 @@ export const App: React.FC = () => {
 
   return (
     <div className="app-shell">
-      {/* FULL-SCREEN INTERACTIVE 3D WORLD VIEWPORT */}
       <WorldViewport3D
         sceneId={sceneId}
         locations={boot?.locations || []}
@@ -323,7 +378,6 @@ export const App: React.FC = () => {
         aoaDeg={aoaDeg}
       />
 
-      {/* TOP BAR */}
       <header className="top-bar">
         <div className="brand-lockup">
           <div className="brand-mark">Y</div>
@@ -355,12 +409,12 @@ export const App: React.FC = () => {
             <Gauge size={13} color="#4fd1e0" /> Gap ({realityGaps.length})
           </button>
           <button className="pill-btn" style={{ padding: "5px 8px", fontSize: 11 }} onClick={() => setDrawerMode("ledger")} title="Append-Only Claim Ledger">
-            <Shield size={13} color="#34d399" /> Ledger ({allClaims.length})
+            <Shield size={13} color="#34d399" /> Ledger ({claimsTotal})
           </button>
           <button className="pill-btn" style={{ padding: "5px 8px", fontSize: 11 }} onClick={() => setDrawerMode("connectors")} title="External AI Agent MCP Connectors">
             <Plug size={13} color="#d48a28" /> MCP
           </button>
-          <button className="pill-btn" style={{ padding: "5px 8px" }} onClick={() => setHudVisible((v) => !v)} title="Toggle 3D Immersion Mode">
+          <button className="pill-btn" style={{ padding: "5px 8px" }} onClick={() => setHudVisible((v) => !v)} title="Toggle 3D Immersion Mode" aria-label="Toggle 3D Immersion Mode">
             {hudVisible ? <EyeOff size={13} /> : <Eye size={13} />}
           </button>
         </div>
@@ -373,30 +427,17 @@ export const App: React.FC = () => {
       {/* LEFT FLOATING LAB CONTROLS / MULTI-AGENT CREW / DISCOVERY */}
       <aside className={`hud-left ${!hudVisible ? "hud-collapsed" : ""}`}>
         <div className="panel-tabs">
-          <button className={`tab-chip ${leftTab === "lab" ? "active" : ""}`} onClick={() => setLeftTab("lab")}>
-            Physics Lab
-          </button>
-          <button className={`tab-chip ${leftTab === "crew" ? "active" : ""}`} onClick={() => setLeftTab("crew")}>
-            AI Crew
-          </button>
-          <button className={`tab-chip ${leftTab === "discover" ? "active" : ""}`} onClick={() => setLeftTab("discover")}>
-            Discover
-          </button>
-          <button className={`tab-chip ${leftTab === "all" ? "active" : ""}`} onClick={() => setLeftTab("all")}>
-            17 Packs
-          </button>
+          <button className={`tab-chip ${leftTab === "lab" ? "active" : ""}`} onClick={() => setLeftTab("lab")}>Physics Lab</button>
+          <button className={`tab-chip ${leftTab === "crew" ? "active" : ""}`} onClick={() => setLeftTab("crew")}>AI Crew</button>
+          <button className={`tab-chip ${leftTab === "discover" ? "active" : ""}`} onClick={() => setLeftTab("discover")}>Discover</button>
+          <button className={`tab-chip ${leftTab === "all" ? "active" : ""}`} onClick={() => setLeftTab("all")}>17 Packs</button>
         </div>
 
         <div className="panel-scroll">
-          {/* Earth Location Selector */}
           <div className="card">
             <div className="card-title">
               <span>Earth Environment Anchor</span>
-              <button
-                className="pill-btn"
-                style={{ padding: "2px 7px", fontSize: 10 }}
-                onClick={() => handleSelectLocation(selectedLocId, true)}
-              >
+              <button className="pill-btn" style={{ padding: "2px 7px", fontSize: 10 }} onClick={() => handleSelectLocation(selectedLocId, true)}>
                 <RefreshCw size={10} /> Live Weather/FX
               </button>
             </div>
@@ -489,22 +530,54 @@ export const App: React.FC = () => {
 
                 {sceneId === "wind_tunnel" && (
                   <>
-                    <div className="control-row">
-                      <div className="control-label"><span>Angle of Attack (AoA)</span><strong>{aoaDeg}°</strong></div>
-                      <input type="range" min={-4} max={14} step={0.5} value={aoaDeg} onChange={(e) => setAoaDeg(Number(e.target.value))} />
+                    <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+                      <button className={`tab-chip ${aeroSub === "aero" ? "active" : ""}`} onClick={() => { setAeroSub("aero"); runCurrentScene("wind_tunnel", selectedLocId, { aero: "aero" }); }}>Aerodynamics</button>
+                      <button className={`tab-chip ${aeroSub === "em" ? "active" : ""}`} onClick={() => { setAeroSub("em"); runCurrentScene("wind_tunnel", selectedLocId, { aero: "em" }); }}>Maxwell FDTD EM</button>
                     </div>
-                    <div className="control-row">
-                      <div className="control-label"><span>Airspeed</span><strong>{airspeed} m/s</strong></div>
-                      <input type="range" min={15} max={180} step={5} value={airspeed} onChange={(e) => setAirspeed(Number(e.target.value))} />
-                    </div>
+                    {aeroSub === "aero" ? (
+                      <>
+                        <div className="control-row">
+                          <div className="control-label"><span>Angle of Attack (AoA)</span><strong>{aoaDeg}°</strong></div>
+                          <input type="range" min={-4} max={14} step={0.5} value={aoaDeg} onChange={(e) => setAoaDeg(Number(e.target.value))} />
+                        </div>
+                        <div className="control-row">
+                          <div className="control-label"><span>Airspeed</span><strong>{airspeed} m/s</strong></div>
+                          <input type="range" min={15} max={180} step={5} value={airspeed} onChange={(e) => setAirspeed(Number(e.target.value))} />
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="control-row">
+                          <div className="control-label"><span>Carrier Frequency</span><strong>{emFreqGHz} GHz</strong></div>
+                          <input type="range" min={0.4} max={40} step={0.4} value={emFreqGHz} onChange={(e) => setEmFreqGHz(Number(e.target.value))} />
+                        </div>
+                        <div className="control-row">
+                          <div className="control-label"><span>Dielectric Slab ε_r</span><strong>{emEpsR}</strong></div>
+                          <input type="range" min={1.2} max={16} step={0.2} value={emEpsR} onChange={(e) => setEmEpsR(Number(e.target.value))} />
+                        </div>
+                      </>
+                    )}
                   </>
                 )}
 
                 {sceneId === "quantum_atoms" && (
-                  <div className="control-row">
-                    <div className="control-label"><span>Quantum Eigenstate n</span><strong>n = {quantumN}</strong></div>
-                    <input type="range" min={0} max={5} step={1} value={quantumN} onChange={(e) => setQuantumN(Number(e.target.value))} />
-                  </div>
+                  <>
+                    <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+                      <button className={`tab-chip ${quantumSub === "quantum" ? "active" : ""}`} onClick={() => { setQuantumSub("quantum"); runCurrentScene("quantum_atoms", selectedLocId, { quantum: "quantum" }); }}>Quantum Qubit</button>
+                      <button className={`tab-chip ${quantumSub === "chemistry" ? "active" : ""}`} onClick={() => { setQuantumSub("chemistry"); runCurrentScene("quantum_atoms", selectedLocId, { quantum: "chemistry" }); }}>Chemistry & MD</button>
+                    </div>
+                    {quantumSub === "quantum" ? (
+                      <div className="control-row">
+                        <div className="control-label"><span>Quantum Eigenstate n</span><strong>n = {quantumN}</strong></div>
+                        <input type="range" min={0} max={5} step={1} value={quantumN} onChange={(e) => setQuantumN(Number(e.target.value))} />
+                      </div>
+                    ) : (
+                      <div className="control-row">
+                        <div className="control-label"><span>Reactor & MD Temp</span><strong>{chemTempK} K</strong></div>
+                        <input type="range" min={120} max={900} step={10} value={chemTempK} onChange={(e) => setChemTempK(Number(e.target.value))} />
+                      </div>
+                    )}
+                  </>
                 )}
 
                 {sceneId === "earth" && (
@@ -515,10 +588,23 @@ export const App: React.FC = () => {
                 )}
 
                 {sceneId === "bio_health" && (
-                  <div className="control-row">
-                    <div className="control-label"><span>Bioreactor Temp (PETase)</span><strong>{bioTempC}°C</strong></div>
-                    <input type="range" min={20} max={68} step={1} value={bioTempC} onChange={(e) => setBioTempC(Number(e.target.value))} />
-                  </div>
+                  <>
+                    <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+                      <button className={`tab-chip ${bioSub === "bio" ? "active" : ""}`} onClick={() => { setBioSub("bio"); runCurrentScene("bio_health", selectedLocId, { bio: "bio" }); }}>PETase & Neuron</button>
+                      <button className={`tab-chip ${bioSub === "health" ? "active" : ""}`} onClick={() => { setBioSub("health"); runCurrentScene("bio_health", selectedLocId, { bio: "health" }); }}>Clinical PK & Genetics</button>
+                    </div>
+                    {bioSub === "bio" ? (
+                      <div className="control-row">
+                        <div className="control-label"><span>Bioreactor Temp (PETase)</span><strong>{bioTempC}°C</strong></div>
+                        <input type="range" min={20} max={68} step={1} value={bioTempC} onChange={(e) => setBioTempC(Number(e.target.value))} />
+                      </div>
+                    ) : (
+                      <div className="control-row">
+                        <div className="control-label"><span>Oral Clinical Dose</span><strong>{pkDoseMg} mg</strong></div>
+                        <input type="range" min={50} max={1200} step={50} value={pkDoseMg} onChange={(e) => setPkDoseMg(Number(e.target.value))} />
+                      </div>
+                    )}
+                  </>
                 )}
 
                 <button
@@ -549,27 +635,17 @@ export const App: React.FC = () => {
                   </span>
                 </div>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
-                  <button className="pill-btn" disabled={busy} onClick={() => handleRunCrew("microgrid_bankability")}>
-                    <Bot size={12} /> Microgrid R&D
-                  </button>
-                  <button className="pill-btn" disabled={busy} onClick={() => handleRunCrew("tesla_ev")}>
-                    <Car size={12} /> New EV Design
-                  </button>
-                  <button className="pill-btn" disabled={busy} onClick={() => handleRunCrew("euv_foundry")}>
-                    <Cpu size={12} /> High-NA EUV
-                  </button>
-                  <button className="pill-btn" disabled={busy} onClick={() => handleRunCrew("phone_qualification")}>
-                    <Smartphone size={12} /> Device Qual
-                  </button>
+                  <button className="pill-btn" disabled={busy} onClick={() => handleRunCrew("microgrid_bankability")}><Bot size={12} /> Microgrid R&D</button>
+                  <button className="pill-btn" disabled={busy} onClick={() => handleRunCrew("tesla_ev")}><Car size={12} /> New EV Design</button>
+                  <button className="pill-btn" disabled={busy} onClick={() => handleRunCrew("euv_foundry")}><Cpu size={12} /> High-NA EUV</button>
+                  <button className="pill-btn" disabled={busy} onClick={() => handleRunCrew("phone_qualification")}><Smartphone size={12} /> Device Qual</button>
                 </div>
               </div>
 
               {agentTranscript.map((turn, idx) => (
                 <div key={idx} className="card" style={{ borderLeft: `3px solid ${turn.agent.color}` }}>
                   <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, marginBottom: 4 }}>
-                    <strong style={{ color: turn.agent.color }}>
-                      {turn.agent.name} · {turn.agent.role}
-                    </strong>
+                    <strong style={{ color: turn.agent.color }}>{turn.agent.name} · {turn.agent.role}</strong>
                     <span className={`badge badge-${turn.badge.toLowerCase()}`}>{turn.badge}</span>
                   </div>
                   <div style={{ fontSize: 12, lineHeight: 1.4 }}>{turn.message}</div>
@@ -581,9 +657,7 @@ export const App: React.FC = () => {
           {leftTab === "discover" && (
             <>
               <div className="card">
-                <div className="card-title">
-                  <span><FlaskConical size={12} /> Civilian Chemical Synthesis Mixer</span>
-                </div>
+                <div className="card-title"><span><FlaskConical size={12} /> Civilian Chemical Synthesis Mixer</span></div>
                 <div className="control-row">
                   <select value={synthPreset} onChange={(e) => setSynthPreset(e.target.value)}>
                     <option value="co2_to_methanol">CO2 + 3 H2 → CH3OH + H2O (Green Methanol)</option>
@@ -609,16 +683,10 @@ export const App: React.FC = () => {
               </div>
 
               <div className="card">
-                <div className="card-title">
-                  <span><Sparkles size={12} /> Solver-Verified Inverse Design</span>
-                </div>
+                <div className="card-title"><span><Sparkles size={12} /> Solver-Verified Inverse Design</span></div>
                 <div style={{ display: "flex", gap: 6 }}>
-                  <button className="pill-btn" style={{ flex: 1 }} onClick={() => handleRunInverse("battery_electrochem")}>
-                    Find 60+ Mo Battery
-                  </button>
-                  <button className="pill-btn" style={{ flex: 1 }} onClick={() => handleRunInverse("ev_vehicle")}>
-                    Find 440+ km EV
-                  </button>
+                  <button className="pill-btn" style={{ flex: 1 }} onClick={() => handleRunInverse("battery_electrochem")}>Find 60+ Mo Battery</button>
+                  <button className="pill-btn" style={{ flex: 1 }} onClick={() => handleRunInverse("ev_vehicle")}>Find 440+ km EV</button>
                 </div>
                 {invResult && (
                   <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 5 }}>
@@ -640,22 +708,22 @@ export const App: React.FC = () => {
               <select value={customPackId} onChange={(e) => setCustomPackId(e.target.value)} style={{ marginBottom: 8 }}>
                 {(boot?.packs || []).map((p) => (
                   <option key={p.pack_id} value={p.pack_id}>
-                    [{p.domain.toUpperCase()}] {p.name}
+                    [{p.domain.toUpperCase()}] {p.pack_id}
                   </option>
                 ))}
               </select>
-              <button className="pill-btn primary" style={{ width: "100%", justifyContent: "center" }} onClick={handleRunAnyPack}>
-                Execute Pack & Record Ledger
+              <button className="pill-btn primary" style={{ width: "100%", justifyContent: "center" }} disabled={busy} onClick={handleRunAnyPack}>
+                {busy ? "Solving..." : "Execute Pack & Record Ledger"}
               </button>
-              <div style={{ marginTop: 10, fontSize: 11, color: "var(--ymir-cream-dim)" }}>
-                Includes: Electromagnetics FDTD, Healthcare PK & Genetics, SymPy Exact Math, Quantum States, Circuits MNA, Orbital Satellite, & Hypothesis Relativity.
+              <div style={{ marginTop: 8, fontSize: 11, color: "var(--ymir-cream-dim)" }}>
+                {boot?.packs.find((p) => p.pack_id === customPackId)?.name}
               </div>
             </div>
           )}
         </div>
       </aside>
 
-      {/* RIGHT FLOATING CLAIM LEDGER TELEMETRY, CHARTS, VIRTUAL COMPANY & PROOF PACK */}
+      {/* RIGHT FLOATING TELEMETRY, NATIVE CHARTS & PROOF PACK */}
       <aside className={`hud-right ${!hudVisible ? "hud-collapsed" : ""}`}>
         <div className="panel-header">
           <div>
@@ -704,7 +772,6 @@ export const App: React.FC = () => {
                 ))}
               </div>
 
-              {/* Domain-Specific Real Solver Charts */}
               {activeResult.pack_id === "battery_electrochem" && Array.isArray(activeResult.series.months) && (
                 <MiniLineChart
                   title="PyBaMM Coupled 5-Year Battery SOH"
@@ -716,7 +783,7 @@ export const App: React.FC = () => {
                 />
               )}
 
-              {sceneId === "microgrid" && energyMicro && Array.isArray(energyMicro.series.window_hours) && (
+              {showEnergyWidgets && energyMicro && Array.isArray(energyMicro.series.window_hours) && (
                 <MiniLineChart
                   title="72h Cloudy Blackout Stress Dispatch (pvlib)"
                   xData={energyMicro.series.window_hours as number[]}
@@ -730,7 +797,7 @@ export const App: React.FC = () => {
                 />
               )}
 
-              {sceneId === "microgrid" && energyEcon && (
+              {showEnergyWidgets && energyEcon && (
                 <div className="card">
                   <div className="card-title">
                     <span>Virtual Company Economics (1,000-Trial MC)</span>
@@ -745,7 +812,7 @@ export const App: React.FC = () => {
                 </div>
               )}
 
-              {sceneId === "microgrid" && energyFixes.length > 0 && (
+              {showEnergyWidgets && energyFixes.length > 0 && (
                 <div className="card">
                   <div className="card-title">AI Scientist Counterfactual Fixes</div>
                   {energyFixes.map((f, i) => (
@@ -812,6 +879,20 @@ export const App: React.FC = () => {
                 />
               )}
 
+              {activeResult.pack_id === "chemistry_kinetics_md" && Array.isArray(activeResult.series.kinetics_time_s) && (
+                <MiniLineChart
+                  title="Stiff Radau Chemical Kinetics A ⇄ B → C"
+                  xData={activeResult.series.kinetics_time_s as number[]}
+                  series={[
+                    { label: "[A]", values: activeResult.series.conc_A as number[], color: "#f87171" },
+                    { label: "[B]", values: activeResult.series.conc_B as number[], color: "#d48a28" },
+                    { label: "[C]", values: activeResult.series.conc_C as number[], color: "#34d399" },
+                  ]}
+                  xLabel="s"
+                  yUnit="mol/L"
+                />
+              )}
+
               {activeResult.pack_id === "aerodynamics_thermo" && Array.isArray(activeResult.series.aoa_sweep) && (
                 <MiniLineChart
                   title="Finite-Wing Lift Polar C_L(AoA)"
@@ -820,6 +901,16 @@ export const App: React.FC = () => {
                   xLabel="deg"
                   yUnit="C_L"
                   markerX={aoaDeg}
+                />
+              )}
+
+              {activeResult.pack_id === "electromagnetics" && Array.isArray(activeResult.series.fdtd_z_cells) && (
+                <MiniLineChart
+                  title="1D Maxwell FDTD Electric Field E_z (Dielectric Slab)"
+                  xData={activeResult.series.fdtd_z_cells as number[]}
+                  series={[{ label: "E_z", values: activeResult.series.fdtd_ez_final as number[], color: "#d48a28" }]}
+                  xLabel="cell"
+                  yUnit="V/m"
                 />
               )}
 
@@ -833,6 +924,49 @@ export const App: React.FC = () => {
                 />
               )}
 
+              {activeResult.pack_id === "genetics_healthcare" && Array.isArray(activeResult.series.pk_time_h) && (
+                <MiniLineChart
+                  title="Clinical 2-Compartment Plasma PK Curve"
+                  xData={activeResult.series.pk_time_h as number[]}
+                  series={[{ label: "Plasma mg/L", values: activeResult.series.pk_conc_mg_L as number[], color: "#4fd1e0" }]}
+                  xLabel="hr"
+                  yUnit="mg/L"
+                />
+              )}
+
+              {activeResult.pack_id === "hypothesis_relativity" && Array.isArray(activeResult.series.betas) && (
+                <MiniLineChart
+                  title="Relativistic Proton Kinetic Energy (γ-1)mc²"
+                  xData={activeResult.series.betas as number[]}
+                  series={[{ label: "E_k (MeV)", values: activeResult.series.ek_curve_MeV as number[], color: "#c084fc" }]}
+                  xLabel="v/c"
+                  yUnit="MeV"
+                />
+              )}
+
+              {activeResult.pack_id === "circuits_technology" && Array.isArray(activeResult.series.rlc_time_ms) && (
+                <MiniLineChart
+                  title="RLC Output Filter Transient Step Response"
+                  xData={activeResult.series.rlc_time_ms as number[]}
+                  series={[{ label: "V_out (V)", values: activeResult.series.rlc_voltage_V as number[], color: "#d48a28" }]}
+                  xLabel="ms"
+                  yUnit="V"
+                />
+              )}
+
+              {activeResult.pack_id === "mathematics_verifier" && Array.isArray(activeResult.series.time_s) && (
+                <MiniLineChart
+                  title="SymPy Exact vs 2nd-Order Midpoint ODE"
+                  xData={activeResult.series.time_s as number[]}
+                  series={[
+                    { label: "Exact", values: activeResult.series.exact_x as number[], color: "#4fd1e0" },
+                    { label: "Numeric", values: activeResult.series.numeric_x as number[], color: "#d48a28" },
+                  ]}
+                  xLabel="s"
+                  yUnit="x(t)"
+                />
+              )}
+
               <div className="card">
                 <div className="card-title">Solver Summary</div>
                 <div style={{ fontSize: 11.5, lineHeight: 1.5, color: "var(--ymir-cream-dim)" }}>{activeResult.summary}</div>
@@ -842,13 +976,12 @@ export const App: React.FC = () => {
         </div>
       </aside>
 
-      {/* BOTTOM GLOBAL TIME-WARP CONTROL HUD */}
       <footer className="time-hud">
         <button className="pill-btn primary" onClick={() => setIsPlaying((p) => !p)} title="Play/Pause Time-Warp">
           {isPlaying ? <Pause size={14} /> : <Play size={14} />}
           {isPlaying ? "Pause" : "Time-Warp"}
         </button>
-        <button className="pill-btn" onClick={() => setTimeProgress(0)} title="Reset Clock">
+        <button className="pill-btn" onClick={() => setTimeProgress(0)} title="Reset Clock" aria-label="Reset Clock">
           <RotateCcw size={14} />
         </button>
 
@@ -861,22 +994,10 @@ export const App: React.FC = () => {
               WALL SOLVE: {activeResult ? `${activeResult.wall_time_ms} ms` : "—"} · DUAL CLOCK
             </span>
           </div>
-          <input
-            type="range"
-            min={0}
-            max={1}
-            step={0.01}
-            value={timeProgress}
-            onChange={(e) => setTimeProgress(Number(e.target.value))}
-          />
+          <input type="range" min={0} max={1} step={0.01} value={timeProgress} onChange={(e) => setTimeProgress(Number(e.target.value))} />
         </div>
 
-        <select
-          style={{ width: 92 }}
-          value={timeSpeed}
-          onChange={(e) => setTimeSpeed(Number(e.target.value))}
-          aria-label="Time speed"
-        >
+        <select style={{ width: 92 }} value={timeSpeed} onChange={(e) => setTimeSpeed(Number(e.target.value))} aria-label="Time speed">
           <option value={0.4}>1x Real</option>
           <option value={1}>10x</option>
           <option value={2.5}>1 Mo/s</option>
@@ -884,7 +1005,6 @@ export const App: React.FC = () => {
         </select>
       </footer>
 
-      {/* CLAIM LEDGER / REALITY-GAP / MCP CONNECTORS DRAWER */}
       <ClaimDrawer
         mode={drawerMode}
         selectedClaim={selectedClaim}

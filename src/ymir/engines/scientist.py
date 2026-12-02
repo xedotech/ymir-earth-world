@@ -199,16 +199,24 @@ def run_device_counterfactual_campaign(
 
     for fix in fixes:
         dfail = round(fix["fail_month_24_pct"] - baseline["fail_month_24_pct"], 2)
+        db10 = round(fix["b10_life_months"] - baseline["b10_life_months"], 2)
+        dstrain = round(fix["corner_strain_m"] - baseline["corner_strain_m"], 4)
         dwarr = round(fix["warranty_cost_usd"] - baseline["warranty_cost_usd"], 2)
         net_delta = round(fix["bom_delta_usd"] + dwarr, 2)
         fix["delta_fail_m24_pct"] = dfail
         fix["net_unit_cost_delta_usd"] = net_delta
-        if dfail > 1.0:
+        if dfail > 0.5 or db10 < -0.5 or dstrain > 0.15:
             fix["critic_verdict"] = TrustLabel.REJECTED.value
-            fix["critic_note"] = f"REJECTED by solver: Month-24 failures jumped by +{dfail:.1f}%."
+            fix["critic_note"] = (
+                f"REJECTED by solver: Month-24 failures {dfail:+.1f}%, "
+                f"B10 life {db10:+.1f} mo, BGA strain {dstrain:+.3f} mstrain."
+            )
         else:
             fix["critic_verdict"] = TrustLabel.VERIFIED.value
-            fix["critic_note"] = f"VERIFIED: Month-24 failures {dfail:+.1f}%, net unit+warranty delta ${net_delta:+.2f}."
+            fix["critic_note"] = (
+                f"VERIFIED: Month-24 failures {dfail:+.1f}%, "
+                f"B10 life {db10:+.1f} mo, net unit+warranty delta ${net_delta:+.2f}."
+            )
 
     fixes.sort(key=lambda f: (f["critic_verdict"] == "REJECTED", f["fail_month_24_pct"]))
     return {"baseline": baseline, "counterfactuals": fixes}

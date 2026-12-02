@@ -199,6 +199,11 @@ class ClaimLedger:
                 ).fetchall()
         return [Claim.model_validate_json(r["claim_json"]) for r in rows]
 
+    def count_claims(self) -> int:
+        with self._connect() as conn:
+            row = conn.execute("SELECT COUNT(*) AS cnt FROM claims").fetchone()
+        return int(row["cnt"]) if row else 0
+
     def list_runs(self, limit: int = 50) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
@@ -226,9 +231,7 @@ class ClaimLedger:
         envelope_note: str,
         measured_at: str,
     ) -> str:
-        gap_id = "gap_" + sha256_of(
-            {"pack": pack_id, "anchor": anchor_name, "mae": round(mae_pct, 6), "at": measured_at}
-        )[:12]
+        gap_id = "gap_" + sha256_of({"pack": pack_id, "anchor": anchor_name})[:12]
         with self._connect() as conn:
             conn.execute(
                 """

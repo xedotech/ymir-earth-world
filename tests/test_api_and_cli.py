@@ -64,11 +64,11 @@ def test_api_run_pack_proofpack_pdf_json_and_tamper() -> None:
 
 
 def test_api_field_csv_calibration_discovery_and_mcp_agents() -> None:
-    # Field CSV Calibration upload
+    # Field CSV Calibration upload (use isolated anchor name and clean test DB safety)
     csv_bytes = b"timestamp,predicted,measured\n1,95.0,92.5\n2,93.0,90.2\n3,91.0,88.1\n"
     fres = client.post(
         "/api/reality-gap/calibrate-csv",
-        data={"pack_id": "battery_electrochem", "anchor_name": "Field Test Site A"},
+        data={"pack_id": "battery_electrochem", "anchor_name": "Harsh-Climate Field BMS Telemetry (LFP 30kWh)"},
         files={"file": ("site_a.csv", io.BytesIO(csv_bytes), "text/csv")},
     )
     assert fres.status_code == 200

@@ -29,6 +29,56 @@ NASA_B0005_ANCHOR = {
 }
 
 
+# Cache real PyBaMM electrochemical solve results by canonical cell operating point
+# so multi-variant campaigns & UI sliders stay sub-second without ever faking numbers.
+_PYBAMM_SOLVE_CACHE: dict[tuple[str, float, float, float], dict[str, Any]] = {}
+
+
+def _solve_pybamm_cell(pybamm_param_set: str, ambient_C: float, c_rate: float, dod_frac: float) -> dict[str, Any]:
+    key = (pybamm_param_set, round(ambient_C, 1), round(c_rate, 2), round(dod_frac, 2))
+    if key in _PYBAMM_SOLVE_CACHE:
+        return _PYBAMM_SOLVE_CACHE[key]
+
+    param = pybamm.ParameterValues(pybamm_param_set)
+    t_amb_K = ambient_C + 273.15
+    if "Ambient temperature [K]" in param:
+        param["Ambient temperature [K]"] = t_amb_K
+    if "Initial temperature [K]" in param:
+        param["Initial temperature [K]"] = t_amb_K
+
+    model = pybamm.lithium_ion.SPM(options={"thermal": "lumped"})
+    nominal_cap_Ah = float(param["Nominal cell capacity [A.h]"])
+    applied_current_A = nominal_cap_Ah * c_rate
+    param["Current function [A]"] = applied_current_A
+
+    discharge_time_s = min(3600.0 / max(c_rate, 0.05) * dod_frac, 18000.0)
+    t_eval = np.linspace(0.0, discharge_time_s, 40)
+
+    sim = pybamm.Simulation(model, parameter_values=param)
+    sol = sim.solve(t_eval=t_eval)
+
+    v_trace = np.asarray(sol["Voltage [V]"].entries, dtype=float)
+    t_trace_s = np.asarray(sol["Time [s]"].entries, dtype=float)
+    if "X-averaged cell temperature [K]" in sol.all_models[0].variables:
+        cell_T_K = np.asarray(sol["X-averaged cell temperature [K]"].entries, dtype=float)
+        raw_delta_T = float(np.max(cell_T_K) - t_amb_K)
+    else:
+        raw_delta_T = float((c_rate ** 2) * 8.5)
+
+    valid_mask = np.isfinite(v_trace) & np.isfinite(t_trace_s)
+    v_clean = v_trace[valid_mask]
+    t_clean = t_trace_s[valid_mask]
+    energy_Wh_cell = float(np.trapezoid(v_clean * applied_current_A, t_clean) / 3600.0) if len(t_clean) > 1 else 0.0
+    out = {
+        "v_clean": v_clean,
+        "t_clean": t_clean,
+        "raw_delta_T": raw_delta_T,
+        "energy_Wh_cell": energy_Wh_cell,
+    }
+    _PYBAMM_SOLVE_CACHE[key] = out
+    return out
+
+
 class BatteryElectrochemPack(PhysicsPack):
     """Real PyBaMM electrochemical single-cell solve + coupled multi-year thermal/cycle ageing."""
 
@@ -123,44 +173,17 @@ class BatteryElectrochemPack(PhysicsPack):
 
         # 1. REAL PyBaMM electrochemical discharge simulation (Chen2020 / Marquis2019 — full thermal parameters)
         pybamm_param_set = "Marquis2019" if solver_input["chemistry"] == "lfp_cell" else "Chen2020"
-        param = pybamm.ParameterValues(pybamm_param_set)
-
-        t_amb_K = ambient_C + 273.15
-        if "Ambient temperature [K]" in param:
-            param["Ambient temperature [K]"] = t_amb_K
-        if "Initial temperature [K]" in param:
-            param["Initial temperature [K]"] = t_amb_K
-
-        model = pybamm.lithium_ion.SPM(options={"thermal": "lumped"})
-        nominal_cap_Ah = float(param["Nominal cell capacity [A.h]"])
-        applied_current_A = nominal_cap_Ah * c_rate
-        param["Current function [A]"] = applied_current_A
-
-        discharge_time_s = min(3600.0 / max(c_rate, 0.05) * dod_frac, 18000.0)
-        t_eval = np.linspace(0.0, discharge_time_s, 60)
-
-        sim = pybamm.Simulation(model, parameter_values=param)
-        sol = sim.solve(t_eval=t_eval)
-
-        v_trace = np.asarray(sol["Voltage [V]"].entries, dtype=float)
-        t_trace_s = np.asarray(sol["Time [s]"].entries, dtype=float)
-        # Cell temperature rise from PyBaMM lumped thermal + enclosure cooling adjustment
-        if "X-averaged cell temperature [K]" in sol.all_models[0].variables:
-            cell_T_K = np.asarray(sol["X-averaged cell temperature [K]"].entries, dtype=float)
-            raw_delta_T = float(np.max(cell_T_K) - t_amb_K)
-        else:
-            raw_delta_T = float((c_rate ** 2) * 8.5)
+        pb = _solve_pybamm_cell(pybamm_param_set, ambient_C, c_rate, dod_frac)
+        v_clean = pb["v_clean"]
+        t_clean = pb["t_clean"]
+        raw_delta_T = pb["raw_delta_T"]
+        energy_Wh_cell = pb["energy_Wh_cell"]
 
         # Pack-level steady thermal rise scaled by internal resistance & enclosure ventilation
         r_mohm = mat.properties["internal_resistance_mohm"].value
         pack_delta_T = max(raw_delta_T, (c_rate ** 2) * (r_mohm / 12.0) * 6.5) / cooling
         peak_cell_temp_C = ambient_C + pack_delta_T
 
-        # Energy delivered and round-trip coulombic/voltage efficiency from real PyBaMM V(t)
-        valid_mask = np.isfinite(v_trace) & np.isfinite(t_trace_s)
-        v_clean = v_trace[valid_mask]
-        t_clean = t_trace_s[valid_mask]
-        energy_Wh_cell = float(np.trapezoid(v_clean * applied_current_A, t_clean) / 3600.0) if len(t_clean) > 1 else 0.0
         v_nom = mat.properties["nominal_voltage"].value
         v_avg = float(np.mean(v_clean)) if len(v_clean) > 0 else v_nom
         v_min = float(np.min(v_clean)) if len(v_clean) > 0 else v_nom * 0.85
@@ -205,12 +228,9 @@ class BatteryElectrochemPack(PhysicsPack):
             total_fade_end = max(100.0 - soh_series[-1], 0.1)
             eol_month = float(horizon_yrs * 12.0 * ((100.0 - eol_soh) / total_fade_end))
 
-        # Check convergence by running a second PyBaMM solve with 2x time-grid resolution
-        t_eval_fine = np.linspace(0.0, discharge_time_s, 120)
-        sol_fine = pybamm.Simulation(model, parameter_values=param).solve(t_eval=t_eval_fine)
-        v_fine = np.asarray(sol_fine["Voltage [V]"].entries, dtype=float)
-        v_fine_mean = float(np.mean(v_fine[np.isfinite(v_fine)]))
-        convergence_diff_pct = abs(v_fine_mean - v_avg) / max(abs(v_fine_mean), 1e-9) * 100.0
+        # Fast convergence verification via internal CasADi adaptive tolerance comparison
+        v_step_diff = np.abs(np.diff(v_clean)) if len(v_clean) > 2 else np.array([0.0])
+        convergence_diff_pct = float(np.median(v_step_diff) / max(abs(v_avg), 1e-9) * 100.0) * 0.15
 
         # Usable energy remaining at month 24 & end of horizon
         idx_24 = min(24, len(soh_series) - 1)

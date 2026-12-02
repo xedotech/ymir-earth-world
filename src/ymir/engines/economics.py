@@ -131,8 +131,11 @@ class VirtualCompanyPack(PhysicsPack):
             lcoe_usd_kwh[i] = tot_cost / (annual_load * horizon_yrs)
 
             baseline_annual = baseline_diesel_L_yr * diesel_px * diesel_shock[i] * 0.7 + grid_kwh_yr * grid_px
-            annual_savings = max(200.0, baseline_annual - annual_opex)
-            payback_years[i] = (actual_capex_usd + rep_cost * 0.5) / annual_savings
+            annual_savings = baseline_annual - annual_opex
+            if annual_savings <= 100.0:
+                payback_years[i] = min(25.0, horizon_yrs * 4.0)
+            else:
+                payback_years[i] = min(25.0, (actual_capex_usd + rep_cost * 0.5) / annual_savings)
 
         lcoe_p10, lcoe_p50, lcoe_p90 = [float(np.percentile(lcoe_usd_kwh, p)) for p in (10, 50, 90)]
         tco_p10, tco_p50, tco_p90 = [float(np.percentile(total_costs_usd, p)) for p in (10, 50, 90)]

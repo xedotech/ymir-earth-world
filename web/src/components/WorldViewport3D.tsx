@@ -1,6 +1,10 @@
 import React, { useEffect, useRef } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import type { EarthLocation, PackRunResult, WorldSceneId } from "../types";
 
 interface WorldViewport3DProps {
@@ -8,10 +12,9 @@ interface WorldViewport3DProps {
   locations: EarthLocation[];
   selectedLocation: EarthLocation | null;
   onSelectLocation: (locId: string) => void;
-  timeProgress: number; // 0..1 normalized time-warp scrubber
+  timeProgress: number;
   isPlaying: boolean;
   activeResult: PackRunResult | null;
-  secondaryResult?: PackRunResult | null;
   underfillEnabled?: boolean;
   aoaDeg?: number;
 }
@@ -26,94 +29,312 @@ function latLonToVec3(lat: number, lon: number, radius: number): THREE.Vector3 {
   );
 }
 
-function createProceduralEarthTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement("canvas");
-  canvas.width = 1024;
-  canvas.height = 512;
-  const ctx = canvas.getContext("2d")!;
+/** High-detail procedural Earth texture with bathymetry, topography, desert biomes, ice caps & night city lights. */
+function createCinematicEarthTextures(): { map: THREE.CanvasTexture; clouds: THREE.CanvasTexture; bump: THREE.CanvasTexture } {
+  const W = 2048;
+  const H = 1024;
+  const c = document.createElement("canvas");
+  c.width = W;
+  c.height = H;
+  const ctx = c.getContext("2d")!;
 
-  // Deep ocean gradient
-  const grad = ctx.createLinearGradient(0, 0, 0, 512);
-  grad.addColorStop(0, "#12263a");
-  grad.addColorStop(0.5, "#0a1d30");
-  grad.addColorStop(1, "#12263a");
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 1024, 512);
+  const b = document.createElement("canvas");
+  b.width = W;
+  b.height = H;
+  const bctx = b.getContext("2d")!;
+  bctx.fillStyle = "#101010";
+  bctx.fillRect(0, 0, W, H);
 
-  // Subtle lat/lon scientific graticule
-  ctx.strokeStyle = "rgba(79, 209, 224, 0.12)";
-  ctx.lineWidth = 1;
-  for (let x = 0; x <= 1024; x += 64) {
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, 512);
-    ctx.stroke();
+  // Rich oceanic bathymetry gradient
+  const ocean = ctx.createLinearGradient(0, 0, 0, H);
+  ocean.addColorStop(0, "#0b2238");
+  ocean.addColorStop(0.2, "#081b2e");
+  ocean.addColorStop(0.5, "#061526");
+  ocean.addColorStop(0.8, "#081b2e");
+  ocean.addColorStop(1, "#0b2238");
+  ctx.fillStyle = ocean;
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle continental shelf glow & ocean noise
+  for (let i = 0; i < 240; i++) {
+    const x = (i * 197) % W;
+    const y = (i * 113) % H;
+    const g = ctx.createRadialGradient(x, y, 4, x, y, 85);
+    g.addColorStop(0, "rgba(25, 84, 128, 0.08)");
+    g.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(x - 90, y - 90, 180, 180);
   }
-  for (let y = 0; y <= 512; y += 64) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(1024, y);
-    ctx.stroke();
-  }
 
-  // Stylized accurate continental silhouettes (rough polygons for clean procedural offline Earth)
-  const continents: Array<[string, Array<[number, number]>]> = [
+  const landmasses: Array<{ fill: string; pts: Array<[number, number]> }> = [
     // Africa
-    ["#5a4a2c", [[492, 165], [565, 168], [608, 220], [595, 295], [562, 370], [532, 372], [510, 295], [472, 245], [470, 195]]],
+    { fill: "#5a4d2f", pts: [[980, 326], [1070, 318], [1165, 348], [1222, 446], [1186, 590], [1124, 742], [1062, 748], [1024, 594], [944, 492], [936, 392]] },
     // Europe
-    ["#3e5438", [[480, 155], [520, 100], [600, 92], [610, 150], [555, 160], [500, 160]]],
+    { fill: "#354e34", pts: [[962, 306], [1032, 200], [1148, 178], [1226, 206], [1214, 294], [1106, 314], [1002, 318]] },
     // Asia
-    ["#4b5335", [[600, 90], [820, 92], [875, 155], [810, 240], [740, 250], [690, 225], [615, 195], [595, 150]]],
+    { fill: "#444f33", pts: [[1204, 184], [1480, 168], [1680, 198], [1768, 308], [1626, 488], [1484, 512], [1378, 446], [1234, 392], [1192, 300]] },
     // North America
-    ["#42563a", [[145, 88], [305, 85], [340, 145], [295, 205], [245, 228], [185, 185], [140, 130]]],
+    { fill: "#384e35", pts: [[268, 180], [492, 164], [640, 212], [682, 298], [588, 412], [496, 456], [374, 372], [280, 266]] },
     // South America
-    ["#355939", [[285, 245], [358, 270], [375, 330], [335, 425], [305, 420], [292, 330], [272, 275]]],
+    { fill: "#2c5033", pts: [[568, 486], [716, 538], [754, 658], [676, 850], [612, 842], [584, 662], [544, 550]] },
     // Australia
-    ["#735230", [[805, 315], [895, 312], [908, 375], [840, 385], [798, 355]]],
+    { fill: "#7a5330", pts: [[1614, 634], [1788, 622], [1816, 748], [1684, 774], [1598, 708]] },
+    // Greenland
+    { fill: "#b8c7d4", pts: [[744, 108], [866, 98], [852, 196], [768, 202]] },
     // Antarctica
-    ["#c8d6df", [[0, 478], [1024, 478], [1024, 512], [0, 512]]],
+    { fill: "#d2dfe8", pts: [[0, 944], [2048, 944], [2048, 1024], [0, 1024]] },
   ];
 
-  for (const [color, pts] of continents) {
-    ctx.fillStyle = color;
-    ctx.strokeStyle = "rgba(212, 138, 40, 0.45)";
-    ctx.lineWidth = 2;
+  for (const lm of landmasses) {
+    // Coastal shelf halo
+    ctx.strokeStyle = "rgba(79, 209, 224, 0.25)";
+    ctx.lineWidth = 7;
+    ctx.fillStyle = lm.fill;
     ctx.beginPath();
-    pts.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+    lm.pts.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
     ctx.closePath();
-    ctx.fill();
     ctx.stroke();
+    ctx.fill();
+
+    // Bump elevation
+    bctx.fillStyle = "#b8b8b8";
+    bctx.beginPath();
+    lm.pts.forEach(([x, y], i) => (i === 0 ? bctx.moveTo(x, y) : bctx.lineTo(x, y)));
+    bctx.closePath();
+    bctx.fill();
   }
 
-  // Subtle Sahara/Arabia arid tint
-  const arid = ctx.createRadialGradient(545, 205, 10, 565, 205, 95);
-  arid.addColorStop(0, "rgba(212, 138, 40, 0.45)");
-  arid.addColorStop(1, "rgba(212, 138, 40, 0)");
-  ctx.fillStyle = arid;
-  ctx.fillRect(450, 140, 250, 120);
+  // Sahara & Arabian golden dunes + equatorial rainforest depth
+  const sahara = ctx.createRadialGradient(1100, 410, 20, 1140, 410, 220);
+  sahara.addColorStop(0, "rgba(218, 152, 62, 0.62)");
+  sahara.addColorStop(1, "rgba(218, 152, 62, 0)");
+  ctx.fillStyle = sahara;
+  ctx.fillRect(880, 260, 520, 280);
 
-  const tex = new THREE.CanvasTexture(canvas);
+  // Subtle amber night-city light clusters
+  const hubs: Array<[number, number]> = [[1043, 474], [1072, 444], [1232, 519], [1438, 404], [1288, 372], [1023, 220], [1818, 309], [386, 322]];
+  hubs.forEach(([hx, hy]) => {
+    const cg = ctx.createRadialGradient(hx, hy, 1, hx, hy, 22);
+    cg.addColorStop(0, "rgba(255, 210, 110, 0.95)");
+    cg.addColorStop(0.5, "rgba(212, 138, 40, 0.35)");
+    cg.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = cg;
+    ctx.fillRect(hx - 24, hy - 24, 48, 48);
+  });
+
+  // Procedural cloud deck texture
+  const cl = document.createElement("canvas");
+  cl.width = 1024;
+  cl.height = 512;
+  const clctx = cl.getContext("2d")!;
+  for (let i = 0; i < 340; i++) {
+    const x = (Math.sin(i * 12.9898) * 43758.5453) % 1;
+    const y = (Math.sin(i * 78.233) * 19341.123) % 1;
+    const px = Math.abs(x) * 1024;
+    const py = 50 + Math.abs(y) * 412;
+    const rx = 24 + (i % 45);
+    const ry = 8 + (i % 14);
+    const g = clctx.createRadialGradient(px, py, 2, px, py, rx);
+    g.addColorStop(0, "rgba(249, 240, 224, 0.32)");
+    g.addColorStop(1, "rgba(249, 240, 224, 0)");
+    clctx.fillStyle = g;
+    clctx.beginPath();
+    clctx.ellipse(px, py, rx, ry, 0, 0, Math.PI * 2);
+    clctx.fill();
+  }
+
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  const clouds = new THREE.CanvasTexture(cl);
+  const bump = new THREE.CanvasTexture(b);
+  return { map, clouds, bump };
+}
+
+function createSolarCellTexture(): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = 512;
+  c.height = 256;
+  const ctx = c.getContext("2d")!;
+  ctx.fillStyle = "#0b2447";
+  ctx.fillRect(0, 0, 512, 256);
+  ctx.strokeStyle = "rgba(120, 195, 255, 0.45)";
+  ctx.lineWidth = 2;
+  for (let x = 0; x <= 512; x += 32) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, 256);
+    ctx.stroke();
+  }
+  for (let y = 0; y <= 256; y += 32) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(512, y);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = "#cbd5e1";
+  ctx.lineWidth = 8;
+  ctx.strokeRect(4, 4, 504, 248);
+  const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
 
-function createAgentAvatar(colorHex: string, x: number, z: number): THREE.Group {
+function createConcreteFloorTexture(accent = "#d48a28"): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext("2d")!;
+  ctx.fillStyle = "#19120c";
+  ctx.fillRect(0, 0, 512, 512);
+  // Subtle micro-concrete grain
+  for (let i = 0; i < 2400; i++) {
+    const x = (i * 73) % 512;
+    const y = (i * 139) % 512;
+    ctx.fillStyle = i % 2 === 0 ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.08)";
+    ctx.fillRect(x, y, 2, 2);
+  }
+  ctx.strokeStyle = "rgba(249, 240, 224, 0.08)";
+  ctx.lineWidth = 2;
+  for (let g = 0; g <= 512; g += 64) {
+    ctx.beginPath();
+    ctx.moveTo(g, 0);
+    ctx.lineTo(g, 512);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, g);
+    ctx.lineTo(512, g);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = accent;
+  ctx.globalAlpha = 0.25;
+  ctx.lineWidth = 3;
+  ctx.strokeRect(2, 2, 508, 508);
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(8, 8);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createDetailedResearcher(colorHex: string, x: number, z: number): THREE.Group {
   const g = new THREE.Group();
-  const bodyMat = new THREE.MeshStandardMaterial({ color: colorHex, roughness: 0.4, metalness: 0.25 });
-  const headMat = new THREE.MeshStandardMaterial({ color: "#f9f0e0", roughness: 0.5 });
-  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.16, 0.42, 6, 12), bodyMat);
-  body.position.y = 0.46;
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.14, 14, 14), headMat);
-  head.position.y = 0.92;
+  const suitMat = new THREE.MeshStandardMaterial({ color: 0x1e242b, roughness: 0.45, metalness: 0.35 });
+  const coatMat = new THREE.MeshStandardMaterial({ color: colorHex, roughness: 0.35, metalness: 0.25 });
+  const visorMat = new THREE.MeshStandardMaterial({ color: 0x4fd1e0, emissive: 0x4fd1e0, emissiveIntensity: 0.7, roughness: 0.1, metalness: 0.8 });
+
+  // Legs
+  [-0.08, 0.08].forEach((lx) => {
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.048, 0.46, 12), suitMat);
+    leg.position.set(lx, 0.23, 0);
+    leg.castShadow = true;
+    g.add(leg);
+  });
+  // Torso jacket
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.12, 0.48, 16), coatMat);
+  torso.position.y = 0.68;
+  torso.castShadow = true;
+  // Shoulders + Head + AR Visor
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.125, 18, 18), new THREE.MeshStandardMaterial({ color: 0xe2d5c3, roughness: 0.45 }));
+  head.position.y = 1.07;
+  head.castShadow = true;
+  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.06, 0.08), visorMat);
+  visor.position.set(0, 1.08, 0.09);
+  // Holographic station base ring
   const ring = new THREE.Mesh(
-    new THREE.RingGeometry(0.22, 0.27, 24),
-    new THREE.MeshBasicMaterial({ color: colorHex, side: THREE.DoubleSide, transparent: true, opacity: 0.65 })
+    new THREE.RingGeometry(0.24, 0.29, 32),
+    new THREE.MeshBasicMaterial({ color: colorHex, side: THREE.DoubleSide, transparent: true, opacity: 0.75 })
   );
   ring.rotation.x = -Math.PI / 2;
-  ring.position.y = 0.02;
-  g.add(body, head, ring);
+  ring.position.y = 0.015;
+
+  g.add(torso, head, visor, ring);
   g.position.set(x, 0, z);
   return g;
+}
+
+/** Create extruded fastback aerodynamic EV silhouette (replaces stacked boxes!). */
+function createFastbackEVMesh(): THREE.Group {
+  const group = new THREE.Group();
+
+  // Sleek aerodynamic fastback side profile (ExtrudeGeometry)
+  const profile = new THREE.Shape();
+  profile.moveTo(-2.15, 0.22);
+  profile.lineTo(-2.22, 0.52);
+  profile.quadraticCurveTo(-2.1, 0.78, -1.3, 0.84); // hood
+  profile.quadraticCurveTo(-0.75, 1.32, 0.15, 1.34); // sloped windshield & roof
+  profile.quadraticCurveTo(1.25, 1.30, 1.98, 0.86); // fastback tail
+  profile.lineTo(2.18, 0.68);
+  profile.lineTo(2.12, 0.22);
+  profile.closePath();
+
+  const extrudeGeo = new THREE.ExtrudeGeometry(profile, {
+    depth: 1.72,
+    bevelEnabled: true,
+    bevelSegments: 5,
+    steps: 1,
+    bevelSize: 0.12,
+    bevelThickness: 0.14,
+  });
+  extrudeGeo.center();
+
+  const bodyMat = new THREE.MeshPhysicalMaterial({
+    color: 0xdbeafe,
+    transparent: true,
+    opacity: 0.34,
+    roughness: 0.08,
+    metalness: 0.45,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.05,
+  });
+  const body = new THREE.Mesh(extrudeGeo, bodyMat);
+  body.position.y = 0.88;
+  body.castShadow = true;
+  group.add(body);
+
+  // Glowing Front & Rear LED Lightbars
+  const headLight = new THREE.Mesh(
+    new THREE.BoxGeometry(0.06, 0.08, 1.48),
+    new THREE.MeshBasicMaterial({ color: 0x4fd1e0 })
+  );
+  headLight.position.set(-2.24, 0.68, 0);
+  const tailLight = new THREE.Mesh(
+    new THREE.BoxGeometry(0.06, 0.08, 1.54),
+    new THREE.MeshBasicMaterial({ color: 0xf87171 })
+  );
+  tailLight.position.set(2.22, 0.76, 0);
+  group.add(headLight, tailLight);
+
+  return group;
+}
+
+/** Extruded real cambered NACA-2412 airfoil mesh (replaces flat plank!). */
+function createCamberedAirfoilMesh(): THREE.Mesh {
+  const shape = new THREE.Shape();
+  const pts = 32;
+  const chord = 2.6;
+  const upper: Array<[number, number]> = [];
+  const lower: Array<[number, number]> = [];
+  for (let i = 0; i <= pts; i++) {
+    const beta = (i / pts) * Math.PI;
+    const x = 0.5 * (1 - Math.cos(beta));
+    const yt = 5 * 0.12 * (0.2969 * Math.sqrt(x) - 0.126 * x - 0.3516 * x * x + 0.2843 * x ** 3 - 0.1015 * x ** 4);
+    const yc = x < 0.4 ? (0.04 / 0.16) * (0.8 * x - x * x) : (0.04 / 0.36) * (0.2 + 0.8 * x - x * x);
+    upper.push([(x - 0.5) * chord, (yc + yt) * chord]);
+    lower.unshift([(x - 0.5) * chord, (yc - yt) * chord]);
+  }
+  const all = [...upper, ...lower];
+  shape.moveTo(all[0][0], all[0][1]);
+  all.slice(1).forEach(([x, y]) => shape.lineTo(x, y));
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: 3.0, bevelEnabled: true, bevelSize: 0.03, bevelThickness: 0.03 });
+  geo.center();
+  const mat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.78, roughness: 0.18 });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  return mesh;
 }
 
 export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
@@ -142,36 +363,59 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     const el = containerRef.current;
     if (!el) return;
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(el.clientWidth, el.clientHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.12;
+    renderer.toneMappingExposure = 1.15;
     el.innerHTML = "";
     el.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(46, el.clientWidth / el.clientHeight, 0.1, 200);
+    scene.fog = new THREE.FogExp2(0x100905, sceneId === "earth" ? 0.012 : 0.028);
+
+    // HDR Studio PBR reflections via RoomEnvironment!
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+    const camera = new THREE.PerspectiveCamera(44, el.clientWidth / el.clientHeight, 0.1, 220);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.06;
-    controls.maxDistance = 32;
-    controls.minDistance = 2.0;
+    controls.maxDistance = 36;
+    controls.minDistance = 2.2;
 
-    // Studio + Warm Ymir Lighting
-    scene.add(new THREE.AmbientLight(0xf9f0e0, 0.65));
-    const sun = new THREE.DirectionalLight(0xffe8c2, 2.2);
-    sun.position.set(8, 12, 9);
+    // Post-processing UnrealBloomPass for cinematic laser / thermal / plasma glow
+    const composer = new EffectComposer(renderer);
+    composer.addPass(new RenderPass(scene, camera));
+    const bloom = new UnrealBloomPass(new THREE.Vector2(el.clientWidth, el.clientHeight), 0.42, 0.45, 0.72);
+    composer.addPass(bloom);
+
+    // Three-point physical studio + sun shadows
+    scene.add(new THREE.HemisphereLight(0xffe7c2, 0x1a120b, 0.65));
+    const sun = new THREE.DirectionalLight(0xfff1d6, 2.4);
+    sun.position.set(10, 14, 9);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(1024, 1024);
+    sun.shadow.camera.near = 1;
+    sun.shadow.camera.far = 42;
+    sun.shadow.camera.left = -12;
+    sun.shadow.camera.right = 12;
+    sun.shadow.camera.top = 12;
+    sun.shadow.camera.bottom = -12;
     scene.add(sun);
-    const rim = new THREE.DirectionalLight(0x4fd1e0, 0.9);
-    rim.position.set(-9, 5, -7);
-    scene.add(rim);
 
-    // Subtle cosmic starfield / lab grid backdrop
+    const cyanRim = new THREE.DirectionalLight(0x4fd1e0, 1.1);
+    cyanRim.position.set(-10, 6, -8);
+    scene.add(cyanRim);
+
+    // Subtle Starfield / Atmospheric Particles
     const starGeo = new THREE.BufferGeometry();
-    const starPos = new Float32Array(700 * 3);
-    for (let i = 0; i < 700; i++) {
-      const r = 35 + Math.random() * 45;
+    const starPos = new Float32Array(900 * 3);
+    for (let i = 0; i < 900; i++) {
+      const r = 34 + Math.random() * 50;
       const th = Math.random() * Math.PI * 2;
       const ph = Math.acos(2 * Math.random() - 1);
       starPos[i * 3] = r * Math.sin(ph) * Math.cos(th);
@@ -179,88 +423,90 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       starPos[i * 3 + 2] = r * Math.sin(ph) * Math.sin(th);
     }
     starGeo.setAttribute("position", new THREE.BufferAttribute(starPos, 3));
-    scene.add(new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xf9f0e0, size: 0.14, transparent: true, opacity: 0.5 })));
+    scene.add(new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xf9f0e0, size: 0.14, transparent: true, opacity: 0.55 })));
 
-    // Dynamic animated handles
     let onTick: (t: number, dt: number) => void = () => {};
     const clickableMeshes: Array<{ mesh: THREE.Object3D; locId: string }> = [];
 
     if (sceneId === "earth") {
-      camera.position.set(0, 2.4, 7.6);
+      // Properly framed Earth globe centered cleanly between both HUD panels!
+      camera.position.set(0, 2.8, 10.8);
       const earthGroup = new THREE.Group();
       scene.add(earthGroup);
 
-      const earthTex = createProceduralEarthTexture();
+      const { map, clouds, bump } = createCinematicEarthTextures();
       const earthMesh = new THREE.Mesh(
-        new THREE.SphereGeometry(2.5, 64, 48),
-        new THREE.MeshStandardMaterial({ map: earthTex, roughness: 0.68, metalness: 0.1 })
+        new THREE.SphereGeometry(2.35, 72, 54),
+        new THREE.MeshStandardMaterial({ map, bumpMap: bump, bumpScale: 0.06, roughness: 0.62, metalness: 0.12 })
       );
       earthGroup.add(earthMesh);
 
-      // Atmosphere glow halo
+      const cloudMesh = new THREE.Mesh(
+        new THREE.SphereGeometry(2.39, 64, 48),
+        new THREE.MeshStandardMaterial({ map: clouds, transparent: true, opacity: 0.72, depthWrite: false, roughness: 0.9 })
+      );
+      earthGroup.add(cloudMesh);
+
+      // Rayleigh atmospheric glow shell
       const atmo = new THREE.Mesh(
-        new THREE.SphereGeometry(2.64, 48, 36),
-        new THREE.MeshBasicMaterial({ color: 0x4fd1e0, transparent: true, opacity: 0.14, side: THREE.BackSide })
+        new THREE.SphereGeometry(2.54, 48, 36),
+        new THREE.MeshBasicMaterial({ color: 0x4fd1e0, transparent: true, opacity: 0.16, side: THREE.BackSide })
       );
       earthGroup.add(atmo);
 
-      // Clickable glowing Earth city pins
       locations.forEach((loc) => {
         const isSel = selectedLocation?.location_id === loc.location_id;
-        const pos = latLonToVec3(loc.latitude, loc.longitude, 2.54);
+        const pos = latLonToVec3(loc.latitude, loc.longitude, 2.38);
         const pin = new THREE.Mesh(
-          new THREE.SphereGeometry(isSel ? 0.1 : 0.065, 16, 16),
+          new THREE.SphereGeometry(isSel ? 0.095 : 0.055, 16, 16),
           new THREE.MeshBasicMaterial({ color: isSel ? 0x4fd1e0 : 0xd48a28 })
         );
         pin.position.copy(pos);
         earthGroup.add(pin);
         clickableMeshes.push({ mesh: pin, locId: loc.location_id });
 
-        // Vertical telemetry beacon spike
-        const spikeGeo = new THREE.CylinderGeometry(0.012, 0.012, isSel ? 0.45 : 0.24, 8);
-        const spike = new THREE.Mesh(spikeGeo, new THREE.MeshBasicMaterial({ color: isSel ? 0x4fd1e0 : 0xc75b17 }));
-        spike.position.copy(pos.clone().normalize().multiplyScalar(2.52 + (isSel ? 0.22 : 0.12)));
+        const spike = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.012, 0.012, isSel ? 0.42 : 0.22, 8),
+          new THREE.MeshBasicMaterial({ color: isSel ? 0x4fd1e0 : 0xc75b17 })
+        );
+        spike.position.copy(pos.clone().normalize().multiplyScalar(2.38 + (isSel ? 0.21 : 0.11)));
         spike.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), pos.clone().normalize());
         earthGroup.add(spike);
       });
 
-      // Live Orbiting LEO Sun-Synchronous Satellite (YmirSat-EO1, ~97.6 deg inclination!)
-      const orbitRadius = 3.25;
-      const orbitCurvePts: THREE.Vector3[] = [];
+      const orbitRadius = 3.05;
       const incl = (97.6 * Math.PI) / 180;
-      for (let i = 0; i <= 96; i++) {
+      const orbitPts = Array.from({ length: 97 }, (_, i) => {
         const a = (i / 96) * Math.PI * 2;
-        orbitCurvePts.push(
-          new THREE.Vector3(
-            orbitRadius * Math.cos(a),
-            orbitRadius * Math.sin(a) * Math.sin(incl),
-            orbitRadius * Math.sin(a) * Math.cos(incl)
-          )
+        return new THREE.Vector3(
+          orbitRadius * Math.cos(a),
+          orbitRadius * Math.sin(a) * Math.sin(incl),
+          orbitRadius * Math.sin(a) * Math.cos(incl)
         );
-      }
-      const orbitLine = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints(orbitCurvePts),
-        new THREE.LineBasicMaterial({ color: 0x4fd1e0, transparent: true, opacity: 0.55 })
-      );
-      scene.add(orbitLine);
+      });
+      scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(orbitPts), new THREE.LineBasicMaterial({ color: 0x4fd1e0, transparent: true, opacity: 0.6 })));
 
-      // 3D Satellite Bus + GaAs Solar Wings
       const satGroup = new THREE.Group();
-      const satBody = new THREE.Mesh(
-        new THREE.BoxGeometry(0.18, 0.18, 0.22),
-        new THREE.MeshStandardMaterial({ color: 0xd48a28, metalness: 0.8, roughness: 0.25 })
+      const satBus = new THREE.Mesh(
+        new THREE.BoxGeometry(0.2, 0.2, 0.26),
+        new THREE.MeshStandardMaterial({ color: 0xd48a28, metalness: 0.9, roughness: 0.2 })
       );
-      const wingMat = new THREE.MeshStandardMaterial({ color: 0x1e40af, emissive: 0x0c2461, metalness: 0.5, roughness: 0.3 });
-      const wingL = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.02, 0.18), wingMat);
-      wingL.position.x = -0.38;
-      const wingR = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.02, 0.18), wingMat);
-      wingR.position.x = 0.38;
-      satGroup.add(satBody, wingL, wingR);
+      const wingTex = createSolarCellTexture();
+      const wingMat = new THREE.MeshStandardMaterial({ map: wingTex, metalness: 0.65, roughness: 0.2 });
+      const wL = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.02, 0.2), wingMat);
+      wL.position.x = -0.44;
+      const wR = wL.clone();
+      wR.position.x = 0.44;
+      const dish = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.08, 16), new THREE.MeshStandardMaterial({ color: 0xf9f0e0, metalness: 0.8 }));
+      dish.position.z = 0.16;
+      dish.rotation.x = Math.PI / 2;
+      satGroup.add(satBus, wL, wR, dish);
       scene.add(satGroup);
 
       onTick = (t) => {
-        earthGroup.rotation.y = t * 0.08;
-        const a = t * 0.65 + stateRef.current.timeProgress * Math.PI * 4;
+        earthGroup.rotation.y = t * 0.06;
+        cloudMesh.rotation.y = t * 0.018;
+        const a = t * 0.55 + stateRef.current.timeProgress * Math.PI * 4;
         satGroup.position.set(
           orbitRadius * Math.cos(a),
           orbitRadius * Math.sin(a) * Math.sin(incl),
@@ -269,193 +515,217 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         satGroup.lookAt(0, 0, 0);
       };
     } else if (sceneId === "microgrid") {
-      camera.position.set(7.5, 5.2, 8.5);
-      // Terrain slab + scientific grid
+      // Unobstructed heroic elevated architectural angle — NO giant foreground box!
+      camera.position.set(0.4, 6.2, 11.4);
+      controls.target.set(0, 0.7, -0.4);
+
+      const floorTex = createConcreteFloorTexture("#d48a28");
       const ground = new THREE.Mesh(
-        new THREE.PlaneGeometry(18, 18),
-        new THREE.MeshStandardMaterial({ color: 0x22160d, roughness: 0.92 })
+        new THREE.PlaneGeometry(28, 28),
+        new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.78, metalness: 0.15 })
       );
       ground.rotation.x = -Math.PI / 2;
+      ground.receiveShadow = true;
       scene.add(ground);
-      scene.add(new THREE.GridHelper(18, 18, 0xd48a28, 0x3b2416));
 
-      // Tilted Solar PV Arrays
-      const pvMat = new THREE.MeshStandardMaterial({ color: 0x16325b, metalness: 0.65, roughness: 0.22, emissive: 0x071936 });
+      // Detailed Solar PV Farm (center-left, textured mono-Si cells + brushed aluminum racking)
+      const pvTex = createSolarCellTexture();
+      const pvMat = new THREE.MeshStandardMaterial({ map: pvTex, metalness: 0.6, roughness: 0.22 });
+      const frameMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.85, roughness: 0.25 });
       for (let row = 0; row < 2; row++) {
         for (let col = 0; col < 3; col++) {
-          const panel = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.07, 1.1), pvMat);
-          panel.position.set(-4.0 + col * 2.0, 0.75, -2.5 + row * 2.1);
-          panel.rotation.x = 0.32;
-          scene.add(panel);
-          const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.75), new THREE.MeshStandardMaterial({ color: 0x888888 }));
-          leg.position.set(-4.0 + col * 2.0, 0.37, -2.5 + row * 2.1);
-          scene.add(leg);
+          const px = -3.4 + col * 1.85;
+          const pz = -0.3 + row * 1.9;
+          const panel = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.07, 1.05), pvMat);
+          panel.position.set(px, 0.82, pz);
+          panel.rotation.x = 0.34;
+          panel.castShadow = true;
+          panel.receiveShadow = true;
+          const post = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.07, 0.82, 10), frameMat);
+          post.position.set(px, 0.41, pz);
+          post.castShadow = true;
+          scene.add(panel, post);
         }
       }
 
-      // Battery Energy Storage Container (dynamically glows with temperature/SOH ageing!)
-      const battMat = new THREE.MeshStandardMaterial({ color: 0x2c3e50, emissive: 0x10b981, emissiveIntensity: 0.35, roughness: 0.35, metalness: 0.5 });
-      const battBox = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.5, 1.4), battMat);
-      battBox.position.set(2.4, 0.75, -1.8);
-      scene.add(battBox);
-
-      // Inverter Cabinet & Commercial Clinic Facility Building
-      const invBox = new THREE.Mesh(
-        new THREE.BoxGeometry(0.9, 1.2, 0.7),
-        new THREE.MeshStandardMaterial({ color: 0xd48a28, metalness: 0.5, roughness: 0.3 })
+      // Detailed Battery Storage Container (center-right) with glowing thermal rack bays + cooling louvers
+      const battHousing = new THREE.Mesh(
+        new THREE.BoxGeometry(2.7, 1.55, 1.45),
+        new THREE.MeshStandardMaterial({ color: 0x222c38, metalness: 0.7, roughness: 0.3 })
       );
-      invBox.position.set(0.3, 0.6, 1.2);
-      scene.add(invBox);
+      battHousing.position.set(2.3, 0.78, 0.6);
+      battHousing.castShadow = true;
+      battHousing.receiveShadow = true;
+      scene.add(battHousing);
 
-      const building = new THREE.Mesh(
-        new THREE.BoxGeometry(3.4, 2.0, 2.6),
-        new THREE.MeshStandardMaterial({ color: 0x3b2c22, roughness: 0.75 })
+      const rackGlowMat = new THREE.MeshStandardMaterial({
+        color: 0x10b981,
+        emissive: 0x10b981,
+        emissiveIntensity: 0.85,
+        roughness: 0.2,
+      });
+      for (let i = 0; i < 4; i++) {
+        const strip = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.95, 0.06), rackGlowMat);
+        strip.position.set(1.4 + i * 0.6, 0.8, 1.34);
+        scene.add(strip);
+      }
+
+      // Glass-fronted R&D Clinic Facility tucked cleanly in the BACK (-Z) so it frames the scene!
+      const clinicBody = new THREE.Mesh(
+        new THREE.BoxGeometry(5.6, 2.2, 2.4),
+        new THREE.MeshStandardMaterial({ color: 0x2d241e, roughness: 0.6, metalness: 0.2 })
       );
-      building.position.set(3.4, 1.0, 2.2);
-      scene.add(building);
+      clinicBody.position.set(0.2, 1.1, -4.0);
+      clinicBody.castShadow = true;
+      clinicBody.receiveShadow = true;
+      const glassFacade = new THREE.Mesh(
+        new THREE.BoxGeometry(4.8, 1.3, 0.08),
+        new THREE.MeshStandardMaterial({ color: 0x4fd1e0, emissive: 0x164e63, emissiveIntensity: 0.65, roughness: 0.1, metalness: 0.85 })
+      );
+      glassFacade.position.set(0.2, 1.15, -2.79);
+      const roofBeacon = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.12, 2.6), new THREE.MeshStandardMaterial({ color: 0xd48a28, metalness: 0.7, roughness: 0.25 }));
+      roofBeacon.position.set(0.2, 2.25, -4.0);
+      scene.add(clinicBody, glassFacade, roofBeacon);
 
-      // Backup Diesel Generator
-      const genMat = new THREE.MeshStandardMaterial({ color: 0xc75b17, emissive: 0x000000, roughness: 0.5 });
-      const gen = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.9, 0.9), genMat);
-      gen.position.set(-2.5, 0.45, 2.8);
-      scene.add(gen);
+      // Inverter & Diesel Backup Station cleanly positioned at front-left & center
+      const invMat = new THREE.MeshStandardMaterial({ color: 0xd48a28, metalness: 0.7, roughness: 0.25 });
+      const inverter = new THREE.Mesh(new THREE.BoxGeometry(0.85, 1.15, 0.65), invMat);
+      inverter.position.set(0.2, 0.58, 2.2);
+      inverter.castShadow = true;
+      const genMat = new THREE.MeshStandardMaterial({ color: 0xc75b17, emissive: 0x000000, metalness: 0.5, roughness: 0.4 });
+      const dieselGen = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.9, 0.85), genMat);
+      dieselGen.position.set(-2.4, 0.45, 3.1);
+      dieselGen.castShadow = true;
+      scene.add(inverter, dieselGen);
 
-      // Animated Power Flow Pulses along conduits
+      // Glowing Busbar Conduits + Animated Energy Pulses
+      const conduits = [
+        [new THREE.Vector3(-1.5, 0.08, 0.7), new THREE.Vector3(0.2, 0.08, 2.2)],
+        [new THREE.Vector3(0.2, 0.08, 2.2), new THREE.Vector3(2.3, 0.08, 0.6)],
+        [new THREE.Vector3(0.2, 0.08, 2.2), new THREE.Vector3(0.2, 0.08, -2.8)],
+      ];
+      conduits.forEach(([a, b]) => {
+        scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([a, b]), new THREE.LineBasicMaterial({ color: 0x4fd1e0 })));
+      });
       const pulseSpheres: THREE.Mesh[] = [];
-      for (let i = 0; i < 12; i++) {
-        const sp = new THREE.Mesh(new THREE.SphereGeometry(0.09, 12, 12), new THREE.MeshBasicMaterial({ color: 0x4fd1e0 }));
+      for (let i = 0; i < 14; i++) {
+        const sp = new THREE.Mesh(new THREE.SphereGeometry(0.08, 12, 12), new THREE.MeshBasicMaterial({ color: 0x4fd1e0 }));
         scene.add(sp);
         pulseSpheres.push(sp);
       }
 
-      // 3D Specialist AI Agents stationed in the facility
-      const a1 = createAgentAvatar("#D48A28", 1.1, 0.1);
-      const a2 = createAgentAvatar("#4FD1E0", 2.0, 0.6);
-      const a3 = createAgentAvatar("#34D399", -0.8, 2.0);
-      scene.add(a1, a2, a3);
+      const ag1 = createDetailedResearcher("#D48A28", 1.1, 2.3);
+      const ag2 = createDetailedResearcher("#4FD1E0", -0.8, -1.6);
+      scene.add(ag1, ag2);
 
       onTick = (t) => {
         const tp = stateRef.current.timeProgress;
-        // Shift battery thermal/ageing glow from emerald -> amber -> burnt red with Time-Warp!
-        const rCol = Math.min(1, tp * 1.6);
-        const gCol = Math.max(0.15, 0.85 - tp * 0.75);
-        battMat.emissive.setRGB(rCol, gCol, 0.15);
-        battMat.emissiveIntensity = 0.25 + 0.35 * Math.sin(t * 3.0) * 0.5 + tp * 0.4;
+        const rCol = Math.min(1, tp * 1.55);
+        const gCol = Math.max(0.12, 0.9 - tp * 0.78);
+        rackGlowMat.color.setRGB(rCol, gCol, 0.2);
+        rackGlowMat.emissive.setRGB(rCol, gCol, 0.15);
+        rackGlowMat.emissiveIntensity = 0.65 + 0.35 * Math.sin(t * 3.0) + tp * 0.4;
 
-        // Diesel backup activates visually around cloudy blackout window (tp ~ 0.45..0.58)
         const dieselOn = tp > 0.42 && tp < 0.60;
         genMat.emissive.setHex(dieselOn ? 0xff4500 : 0x000000);
-        genMat.emissiveIntensity = dieselOn ? 0.5 + 0.3 * Math.sin(t * 14) : 0;
+        genMat.emissiveIntensity = dieselOn ? 0.8 + 0.4 * Math.sin(t * 16) : 0;
 
-        pulseSpheres.forEach((sp, idx) => {
-          const p = (t * 0.55 + idx / 12) % 1;
-          sp.position.set(-2.0 + p * 5.2, 0.15, -1.0 + p * 3.0);
+        pulseSpheres.forEach((sp, i) => {
+          const p = (t * 0.5 + i / 14) % 1;
+          const seg = conduits[i % conduits.length];
+          sp.position.lerpVectors(seg[0], seg[1], p);
+          sp.position.y = 0.14;
         });
-        a1.position.y = Math.sin(t * 2.2) * 0.03;
-        a2.position.y = Math.sin(t * 2.5 + 1) * 0.03;
       };
     } else if (sceneId === "ev_lab") {
-      camera.position.set(5.4, 2.8, 6.2);
+      camera.position.set(5.2, 2.7, 7.6);
       const floor = new THREE.Mesh(
-        new THREE.PlaneGeometry(22, 22),
-        new THREE.MeshStandardMaterial({ color: 0x19120d, roughness: 0.75, metalness: 0.2 })
+        new THREE.PlaneGeometry(26, 26),
+        new THREE.MeshStandardMaterial({ map: createConcreteFloorTexture("#4fd1e0"), roughness: 0.45, metalness: 0.35 })
       );
       floor.rotation.x = -Math.PI / 2;
+      floor.receiveShadow = true;
       scene.add(floor);
-      scene.add(new THREE.GridHelper(22, 22, 0x4fd1e0, 0x2c1f16));
 
-      const ev = new THREE.Group();
+      const ev = createFastbackEVMesh();
       scene.add(ev);
 
-      // Structural Skateboard Battery Pack (color shifts with Time-Warp 0..10 yr ageing!)
-      const packMat = new THREE.MeshStandardMaterial({ color: 0x0ea5e9, emissive: 0x10b981, emissiveIntensity: 0.45, metalness: 0.5, roughness: 0.25 });
-      const pack = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.24, 1.55), packMat);
-      pack.position.y = 0.46;
-      ev.add(pack);
+      // Glowing Structural Skateboard Battery Cells inside the chassis floor
+      const packMat = new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: 0x10b981, emissiveIntensity: 0.75, metalness: 0.5, roughness: 0.2 });
+      const skateboard = new THREE.Mesh(new THREE.BoxGeometry(2.7, 0.18, 1.38), packMat);
+      skateboard.position.y = 0.42;
+      ev.add(skateboard);
 
-      // Front & Rear Electric Drive Motors
-      const motorMat = new THREE.MeshStandardMaterial({ color: 0xd48a28, metalness: 0.8, roughness: 0.2 });
-      const mFront = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.9, 20), motorMat);
-      mFront.rotation.x = Math.PI / 2;
-      mFront.position.set(1.5, 0.52, 0);
-      const mRear = mFront.clone();
-      mRear.position.set(-1.5, 0.52, 0);
-      ev.add(mFront, mRear);
+      // Dual Electric Drive Units
+      const motorMat = new THREE.MeshStandardMaterial({ color: 0xd48a28, metalness: 0.9, roughness: 0.18 });
+      const mF = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.95, 24), motorMat);
+      mF.rotation.x = Math.PI / 2;
+      mF.position.set(-1.38, 0.45, 0);
+      const mR = mF.clone();
+      mR.position.set(1.38, 0.45, 0);
+      ev.add(mF, mR);
 
-      // Sculpted Translucent Aerodynamic EV Body Shell
-      const shellMat = new THREE.MeshPhysicalMaterial({
-        color: 0xf9f0e0,
-        transparent: true,
-        opacity: 0.26,
-        roughness: 0.15,
-        metalness: 0.35,
-      });
-      const lowerBody = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.55, 1.85), shellMat);
-      lowerBody.position.y = 0.82;
-      const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.56, 1.55), shellMat);
-      cabin.position.set(-0.15, 1.32, 0);
-      ev.add(lowerBody, cabin);
-
-      // 4 Spinning Wheels
-      const wheels: THREE.Mesh[] = [];
-      const wMat = new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.8 });
-      const wCoords: Array<[number, number]> = [[1.45, 0.96], [1.45, -0.96], [-1.45, 0.96], [-1.45, -0.96]];
-      wCoords.forEach(([wx, wz]) => {
-        const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.26, 20), wMat);
-        wheel.rotation.x = Math.PI / 2;
-        wheel.position.set(wx, 0.38, wz);
-        ev.add(wheel);
-        wheels.push(wheel);
+      // Detailed Alloy Wheels with glowing brake calipers
+      const wheels: THREE.Group[] = [];
+      const tireMat = new THREE.MeshStandardMaterial({ color: 0x171717, roughness: 0.85 });
+      const rimMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.92, roughness: 0.18 });
+      const wheelCoords: Array<[number, number]> = [[-1.38, 0.95], [-1.38, -0.95], [1.38, 0.95], [1.38, -0.95]];
+      wheelCoords.forEach(([wx, wz]) => {
+        const wg = new THREE.Group();
+        const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.26, 28), tireMat);
+        tire.rotation.x = Math.PI / 2;
+        tire.castShadow = true;
+        const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.27, 12), rimMat);
+        rim.rotation.x = Math.PI / 2;
+        wg.add(tire, rim);
+        wg.position.set(wx, 0.38, wz);
+        ev.add(wg);
+        wheels.push(wg);
       });
 
-      // Live Aerodynamic Streamlines flowing over EV canopy!
+      // Continuous Glowing CFD Streamline Ribbons over the Fastback Profile!
       const flowDots: THREE.Mesh[] = [];
-      for (let i = 0; i < 36; i++) {
-        const dot = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 8), new THREE.MeshBasicMaterial({ color: 0x4fd1e0 }));
+      for (let i = 0; i < 48; i++) {
+        const dot = new THREE.Mesh(new THREE.SphereGeometry(0.042, 8, 8), new THREE.MeshBasicMaterial({ color: 0x4fd1e0 }));
         scene.add(dot);
         flowDots.push(dot);
       }
-      scene.add(createAgentAvatar("#4FD1E0", 2.8, 2.3), createAgentAvatar("#D48A28", -2.6, 2.2));
+      scene.add(createDetailedResearcher("#4FD1E0", -2.9, 2.3), createDetailedResearcher("#D48A28", 2.9, 2.2));
 
       onTick = (t) => {
         const tp = stateRef.current.timeProgress;
-        wheels.forEach((w) => (w.rotation.z -= 0.14));
-        packMat.emissive.setRGB(0.15 + tp * 0.8, 0.85 - tp * 0.55, 0.35 - tp * 0.25);
+        wheels.forEach((w) => (w.rotation.z += 0.16));
+        packMat.color.setRGB(0.12 + tp * 0.85, 0.9 - tp * 0.65, 0.35 - tp * 0.25);
+        packMat.emissive.setRGB(0.12 + tp * 0.85, 0.9 - tp * 0.65, 0.2);
         flowDots.forEach((dot, i) => {
           const lane = (i % 6) - 2.5;
-          const phase = ((t * 1.4 + i * 0.19) % 1);
-          const x = 4.2 - phase * 8.4;
-          const arch = Math.exp(-0.22 * (x * x)) * 1.35;
-          dot.position.set(x, 0.55 + arch + Math.abs(lane) * 0.08, lane * 0.36);
+          const phase = (t * 1.45 + i * 0.17) % 1;
+          const x = -4.2 + phase * 8.4;
+          const arch = Math.exp(-0.22 * (x * x)) * 1.42;
+          dot.position.set(x, 0.42 + arch + Math.abs(lane) * 0.05, lane * 0.32);
         });
       };
     } else if (sceneId === "euv_foundry") {
-      camera.position.set(5.5, 4.2, 6.4);
+      camera.position.set(5.6, 4.4, 7.2);
       const floor = new THREE.Mesh(
-        new THREE.PlaneGeometry(16, 16),
-        new THREE.MeshStandardMaterial({ color: 0x14171c, roughness: 0.4, metalness: 0.5 })
+        new THREE.PlaneGeometry(20, 20),
+        new THREE.MeshStandardMaterial({ map: createConcreteFloorTexture("#4fd1e0"), roughness: 0.3, metalness: 0.55 })
       );
       floor.rotation.x = -Math.PI / 2;
+      floor.receiveShadow = true;
       scene.add(floor);
-      scene.add(new THREE.GridHelper(16, 16, 0x4fd1e0, 0x1f2937));
 
-      // EUV Vacuum Scanner Gantry
       const gantry = new THREE.Mesh(
         new THREE.BoxGeometry(3.8, 3.6, 2.6),
-        new THREE.MeshPhysicalMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.16, roughness: 0.2, metalness: 0.6 })
+        new THREE.MeshPhysicalMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.18, roughness: 0.1, metalness: 0.7, clearcoat: 1 })
       );
       gantry.position.set(0, 1.85, 0);
       scene.add(gantry);
 
-      // Tin-Plasma 13.5 nm Source Sphere
-      const plasma = new THREE.Mesh(
-        new THREE.SphereGeometry(0.24, 24, 24),
-        new THREE.MeshBasicMaterial({ color: 0x4fd1e0 })
-      );
+      const plasma = new THREE.Mesh(new THREE.SphereGeometry(0.24, 24, 24), new THREE.MeshBasicMaterial({ color: 0x4fd1e0 }));
       plasma.position.set(-1.3, 2.9, 0);
       scene.add(plasma);
 
-      // Mo/Si Multilayer Bragg Mirrors + 13.5nm EUV Laser Optical Train
       const mirrorPositions = [
         new THREE.Vector3(-1.3, 2.9, 0),
         new THREE.Vector3(0.9, 3.1, 0),
@@ -464,93 +734,83 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       ];
       mirrorPositions.slice(1, 3).forEach((p, idx) => {
         const mir = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.42, 0.42, 0.08, 28),
-          new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.95, roughness: 0.08 })
+          new THREE.CylinderGeometry(0.44, 0.44, 0.08, 32),
+          new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.98, roughness: 0.05 })
         );
         mir.position.copy(p);
         mir.rotation.z = idx === 0 ? -0.65 : 0.55;
         scene.add(mir);
       });
-      const beamLine = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints(mirrorPositions),
-        new THREE.LineBasicMaterial({ color: 0x4fd1e0 })
-      );
-      scene.add(beamLine);
+      scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(mirrorPositions), new THREE.LineBasicMaterial({ color: 0x4fd1e0 })));
 
-      // Spinning 300mm Silicon Wafer Stage + Photons
       const waferStage = new THREE.Group();
       waferStage.position.set(0, 0.35, 0);
       const wafer = new THREE.Mesh(
-        new THREE.CylinderGeometry(1.15, 1.15, 0.06, 48),
-        new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.9, roughness: 0.15, emissive: 0x0f172a })
+        new THREE.CylinderGeometry(1.18, 1.18, 0.06, 48),
+        new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.95, roughness: 0.1 })
       );
       waferStage.add(wafer);
-      // Die pattern dots on wafer
       for (let r = -3; r <= 3; r++) {
         for (let c = -3; c <= 3; c++) {
           if (r * r + c * c <= 10) {
             const die = new THREE.Mesh(
-              new THREE.BoxGeometry(0.22, 0.02, 0.22),
+              new THREE.BoxGeometry(0.22, 0.025, 0.22),
               new THREE.MeshBasicMaterial({ color: (r + c) % 5 === 0 ? 0xf87171 : 0x34d399 })
             );
-            die.position.set(r * 0.28, 0.04, c * 0.28);
+            die.position.set(r * 0.28, 0.045, c * 0.28);
             waferStage.add(die);
           }
         }
       }
-      scene.add(waferStage);
-      scene.add(createAgentAvatar("#C75B17", 2.9, 1.8), createAgentAvatar("#60A5FA", -2.9, 1.7));
+      scene.add(waferStage, createDetailedResearcher("#C75B17", 2.8, 1.9), createDetailedResearcher("#60A5FA", -2.8, 1.8));
 
       onTick = (t) => {
-        plasma.scale.setScalar(1.0 + 0.22 * Math.sin(t * 18));
+        plasma.scale.setScalar(1.0 + 0.24 * Math.sin(t * 18));
         waferStage.rotation.y = t * 0.45;
       };
     } else if (sceneId === "device_qual") {
-      camera.position.set(4.8, 3.2, 5.4);
+      camera.position.set(5.2, 3.6, 6.4);
       const pad = new THREE.Mesh(
-        new THREE.CylinderGeometry(3.2, 3.2, 0.12, 48),
-        new THREE.MeshStandardMaterial({ color: 0x261a12, roughness: 0.8 })
+        new THREE.CylinderGeometry(3.4, 3.6, 0.16, 48),
+        new THREE.MeshStandardMaterial({ color: 0x261a12, roughness: 0.7, metalness: 0.25 })
       );
-      pad.position.y = -1.3;
+      pad.position.y = -1.35;
+      pad.receiveShadow = true;
       scene.add(pad);
 
-      // Exploded Phone-Class Hardware Stackup
       const phone = new THREE.Group();
       scene.add(phone);
       const frame = new THREE.Mesh(
-        new THREE.BoxGeometry(1.8, 0.12, 3.4),
-        new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.85, roughness: 0.25 })
+        new THREE.BoxGeometry(1.85, 0.12, 3.45),
+        new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.9, roughness: 0.2 })
       );
+      frame.castShadow = true;
       const pcb = new THREE.Mesh(
-        new THREE.BoxGeometry(1.55, 0.08, 2.9),
-        new THREE.MeshStandardMaterial({ color: 0x166534, roughness: 0.5 })
+        new THREE.BoxGeometry(1.58, 0.08, 2.95),
+        new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.4, metalness: 0.3 })
       );
       pcb.position.y = 0.42;
       const battery = new THREE.Mesh(
-        new THREE.BoxGeometry(1.15, 0.14, 1.65),
-        new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.5, roughness: 0.35 })
+        new THREE.BoxGeometry(1.18, 0.14, 1.65),
+        new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.6, roughness: 0.3 })
       );
-      battery.position.set(0, 0.72, 0.45);
+      battery.position.set(0, 0.74, 0.45);
       const glass = new THREE.Mesh(
-        new THREE.BoxGeometry(1.78, 0.05, 3.38),
-        new THREE.MeshPhysicalMaterial({ color: 0x4fd1e0, transparent: true, opacity: 0.25, roughness: 0.1 })
+        new THREE.BoxGeometry(1.82, 0.05, 3.42),
+        new THREE.MeshPhysicalMaterial({ color: 0x4fd1e0, transparent: true, opacity: 0.28, roughness: 0.06, clearcoat: 1 })
       );
-      glass.position.y = 1.15;
+      glass.position.y = 1.18;
 
-      // Corner BGA SoC Package + Glowing Stress/Thermal Hotspot!
-      const bga = new THREE.Mesh(
-        new THREE.BoxGeometry(0.65, 0.1, 0.65),
-        new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.4 })
-      );
+      const bga = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.1, 0.65), new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.35 }));
       bga.position.set(-0.32, 0.52, -0.82);
 
-      const hotspotMat = new THREE.MeshBasicMaterial({ color: 0xff3b00, transparent: true, opacity: 0.85 });
-      const hotspot = new THREE.Mesh(new THREE.SphereGeometry(0.18, 20, 20), hotspotMat);
+      const hotspotMat = new THREE.MeshBasicMaterial({ color: 0xff3b00, transparent: true, opacity: 0.9 });
+      const hotspot = new THREE.Mesh(new THREE.SphereGeometry(0.19, 20, 20), hotspotMat);
       hotspot.position.set(-0.62, 0.48, -1.12);
 
       const underfillRing = new THREE.Mesh(
-        new THREE.BoxGeometry(0.75, 0.06, 0.75),
-        new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.65 })
+        new THREE.BoxGeometry(0.76, 0.07, 0.76),
+        new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.75 })
       );
       underfillRing.position.set(-0.32, 0.47, -0.82);
       phone.add(frame, pcb, battery, glass, bga, hotspot, underfillRing);
@@ -559,38 +819,36 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         const tp = stateRef.current.timeProgress;
         const uf = stateRef.current.underfillEnabled;
         underfillRing.visible = Boolean(uf);
-        // Slow-motion JESD22-B111 shock oscillation + ageing glow
-        phone.position.y = Math.abs(Math.sin(t * 2.2)) * 0.55 - 0.15;
+        phone.position.y = Math.abs(Math.sin(t * 2.2)) * 0.52 - 0.15;
         phone.rotation.z = Math.sin(t * 2.2) * 0.12;
         hotspotMat.color.setHex(uf ? 0x34d399 : 0xff3b00);
-        hotspot.scale.setScalar((uf ? 0.55 : 1.0 + tp * 0.6) + 0.18 * Math.sin(t * 9));
+        hotspot.scale.setScalar((uf ? 0.55 : 0.95 + tp * 0.55) + 0.18 * Math.sin(t * 9));
       };
     } else if (sceneId === "quantum_atoms") {
-      camera.position.set(0, 3.2, 8.2);
-      // 1. Left side: 3D Lennard-Jones Velocity-Verlet Atom Box
+      // Properly framed so BOTH MD box and Bloch sphere fit cleanly between HUD panels!
+      camera.position.set(0, 2.8, 10.6);
       const boxWire = new THREE.LineSegments(
-        new THREE.EdgesGeometry(new THREE.BoxGeometry(3.2, 3.2, 3.2)),
-        new THREE.LineBasicMaterial({ color: 0xd48a28, transparent: true, opacity: 0.5 })
+        new THREE.EdgesGeometry(new THREE.BoxGeometry(2.6, 2.6, 2.6)),
+        new THREE.LineBasicMaterial({ color: 0xd48a28, transparent: true, opacity: 0.65 })
       );
-      boxWire.position.x = -2.3;
+      boxWire.position.x = -1.65;
       scene.add(boxWire);
 
       const atoms: THREE.Mesh[] = [];
-      const atomMat = new THREE.MeshStandardMaterial({ color: 0x4fd1e0, emissive: 0x0e7490, roughness: 0.25, metalness: 0.4 });
+      const atomMat = new THREE.MeshStandardMaterial({ color: 0x4fd1e0, emissive: 0x0e7490, emissiveIntensity: 0.65, roughness: 0.2, metalness: 0.5 });
       for (let i = 0; i < 25; i++) {
-        const a = new THREE.Mesh(new THREE.SphereGeometry(0.14, 16, 16), atomMat);
+        const a = new THREE.Mesh(new THREE.SphereGeometry(0.12, 16, 16), atomMat);
         scene.add(a);
         atoms.push(a);
       }
 
-      // 2. Right side: 3D Bloch Sphere Transmon Qubit + Wavefunction Probability Ring
       const blochGroup = new THREE.Group();
-      blochGroup.position.x = 2.3;
+      blochGroup.position.x = 1.65;
       const blochWire = new THREE.Mesh(
-        new THREE.SphereGeometry(1.5, 24, 18),
-        new THREE.MeshBasicMaterial({ color: 0xc084fc, wireframe: true, transparent: true, opacity: 0.28 })
+        new THREE.SphereGeometry(1.25, 28, 20),
+        new THREE.MeshBasicMaterial({ color: 0xc084fc, wireframe: true, transparent: true, opacity: 0.34 })
       );
-      const stateArrow = new THREE.ArrowHelper(new THREE.Vector3(1, 0.6, 0).normalize(), new THREE.Vector3(0, 0, 0), 1.45, 0x4fd1e0, 0.25, 0.15);
+      const stateArrow = new THREE.ArrowHelper(new THREE.Vector3(1, 0.6, 0).normalize(), new THREE.Vector3(0, 0, 0), 1.2, 0x4fd1e0, 0.22, 0.12);
       blochGroup.add(blochWire, stateArrow);
       scene.add(blochGroup);
 
@@ -604,96 +862,100 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
           atoms.forEach((atom, i) => {
             const p = frame[i % frame.length];
             atom.position.set(
-              -2.3 + ((p[0] / boxL) - 0.5) * 2.9,
-              ((p[1] / boxL) - 0.5) * 2.9,
-              Math.sin(t * 2 + i) * 0.9
+              -1.65 + ((p[0] / boxL) - 0.5) * 2.3,
+              ((p[1] / boxL) - 0.5) * 2.3,
+              Math.sin(t * 2 + i) * 0.75
             );
           });
         } else {
           atoms.forEach((atom, i) => {
             atom.position.set(
-              -2.3 + Math.sin(t * 1.6 + i * 1.1) * 1.2,
-              Math.cos(t * 1.9 + i * 0.7) * 1.2,
-              Math.sin(t * 1.3 + i * 2.1) * 1.2
+              -1.65 + Math.sin(t * 1.6 + i * 1.1) * 1.0,
+              Math.cos(t * 1.9 + i * 0.7) * 1.0,
+              Math.sin(t * 1.3 + i * 2.1) * 1.0
             );
           });
         }
-        // Bloch vector Larmor precession + real T2 coherence decay with Time-Warp!
         const decay = Math.exp(-tp * 2.5);
         const dir = new THREE.Vector3(Math.cos(t * 3.5) * decay, 1.0 - 0.7 * decay, Math.sin(t * 3.5) * decay).normalize();
         stateArrow.setDirection(dir);
-        stateArrow.setLength(0.45 + 1.0 * decay, 0.22, 0.12);
+        stateArrow.setLength(0.4 + 0.85 * decay, 0.2, 0.11);
       };
     } else if (sceneId === "wind_tunnel") {
-      camera.position.set(0.5, 2.2, 6.8);
-      // 3D Cambered Wing + Live Deflected Streamlines + FDTD EM Slab
-      const wing = new THREE.Mesh(
-        new THREE.BoxGeometry(2.6, 0.16, 3.4),
-        new THREE.MeshStandardMaterial({ color: 0xf9f0e0, metalness: 0.65, roughness: 0.25 })
-      );
+      camera.position.set(0.4, 2.2, 8.6);
+      const wing = createCamberedAirfoilMesh();
       scene.add(wing);
 
       const streamDots: THREE.Mesh[] = [];
-      for (let i = 0; i < 45; i++) {
-        const d = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8), new THREE.MeshBasicMaterial({ color: 0x4fd1e0 }));
+      for (let i = 0; i < 54; i++) {
+        const d = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 8), new THREE.MeshBasicMaterial({ color: 0x4fd1e0 }));
         scene.add(d);
         streamDots.push(d);
       }
 
-      // FDTD EM Wave ribbon floating beneath wing
-      const emPts = Array.from({ length: 60 }, (_, i) => new THREE.Vector3(-3 + i * 0.1, -1.7, 0));
+      // FDTD Maxwell Wave + Translucent Dielectric Slab beneath the wing
+      const slab = new THREE.Mesh(
+        new THREE.BoxGeometry(0.9, 1.0, 1.4),
+        new THREE.MeshPhysicalMaterial({ color: 0xd48a28, transparent: true, opacity: 0.22, roughness: 0.1 })
+      );
+      slab.position.set(1.1, -1.75, 0);
+      scene.add(slab);
+
+      const emPts = Array.from({ length: 64 }, (_, i) => new THREE.Vector3(-3.2 + i * 0.1, -1.75, 0));
       const emGeo = new THREE.BufferGeometry().setFromPoints(emPts);
-      const emLine = new THREE.Line(emGeo, new THREE.LineBasicMaterial({ color: 0xd48a28 }));
-      scene.add(emLine);
+      scene.add(new THREE.Line(emGeo, new THREE.LineBasicMaterial({ color: 0xd48a28 })));
 
       onTick = (t) => {
         const aoaRad = ((stateRef.current.aoaDeg || 5.5) * Math.PI) / 180;
         wing.rotation.z = aoaRad;
         streamDots.forEach((d, i) => {
           const row = (i % 9) - 4;
-          const p = ((t * 1.25 + i * 0.13) % 1);
+          const p = (t * 1.3 + i * 0.11) % 1;
           const x = -3.8 + p * 7.6;
           const deflect = Math.exp(-0.3 * x * x) * (row >= 0 ? 0.45 : -0.3) - Math.max(0, x) * Math.sin(aoaRad) * 0.35;
-          d.position.set(x, row * 0.38 + deflect, ((i % 5) - 2) * 0.65);
+          d.position.set(x, 0.25 + row * 0.34 + deflect, ((i % 6) - 2.5) * 0.52);
         });
         const posAttr = emGeo.getAttribute("position") as THREE.BufferAttribute;
-        for (let i = 0; i < 60; i++) {
-          const x = -3 + i * 0.1;
-          const amp = x > 0.5 ? 0.22 : 0.42;
-          posAttr.setY(i, -1.7 + Math.sin(x * 4.5 - t * 6.0) * amp);
+        for (let i = 0; i < 64; i++) {
+          const x = -3.2 + i * 0.1;
+          const amp = x > 0.65 ? 0.22 : 0.44;
+          posAttr.setY(i, -1.75 + Math.sin(x * 4.8 - t * 6.5) * amp);
         }
         posAttr.needsUpdate = true;
       };
     } else {
-      // bio_health: Glass Bioreactor with PETase Enzymes + Hodgkin-Huxley Pulsing Axon
-      camera.position.set(0, 2.5, 7.6);
+      // bio_health: Centered Bioreactor + Pulsing Hodgkin-Huxley Axon with zero HUD clipping!
+      camera.position.set(0, 2.5, 10.6);
       const vessel = new THREE.Mesh(
-        new THREE.CylinderGeometry(1.4, 1.4, 3.0, 32),
-        new THREE.MeshPhysicalMaterial({ color: 0x34d399, transparent: true, opacity: 0.18, roughness: 0.1 })
+        new THREE.CylinderGeometry(1.15, 1.15, 2.6, 36),
+        new THREE.MeshPhysicalMaterial({ color: 0x34d399, transparent: true, opacity: 0.22, roughness: 0.08, clearcoat: 1 })
       );
-      vessel.position.x = -2.0;
-      scene.add(vessel);
+      vessel.position.x = -1.55;
+      const capTop = new THREE.Mesh(new THREE.CylinderGeometry(1.22, 1.22, 0.12, 36), new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.85, roughness: 0.2 }));
+      capTop.position.set(-1.55, 1.34, 0);
+      const capBot = capTop.clone();
+      capBot.position.y = -1.34;
+      scene.add(vessel, capTop, capBot);
 
       const bioSpheres: THREE.Mesh[] = [];
       for (let i = 0; i < 28; i++) {
         const s = new THREE.Mesh(
-          new THREE.SphereGeometry(i < 8 ? 0.16 : 0.09, 14, 14),
-          new THREE.MeshStandardMaterial({ color: i < 8 ? 0x34d399 : 0xd48a28, emissive: i < 8 ? 0x065f46 : 0x7c2d12 })
+          new THREE.SphereGeometry(i < 8 ? 0.14 : 0.08, 14, 14),
+          new THREE.MeshStandardMaterial({ color: i < 8 ? 0x34d399 : 0xd48a28, emissive: i < 8 ? 0x10b981 : 0xc75b17, emissiveIntensity: 0.65 })
         );
         scene.add(s);
         bioSpheres.push(s);
       }
 
-      // 3D Neuronal Axon Tube with Action Potential Spike Pulse
       const axon = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.16, 0.16, 4.2, 20),
-        new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.4 })
+        new THREE.CylinderGeometry(0.14, 0.14, 3.2, 24),
+        new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.35, metalness: 0.4 })
       );
       axon.rotation.z = Math.PI / 2;
-      axon.position.set(2.2, 0.2, 0);
+      axon.position.set(1.65, 0.15, 0);
       const spikePulse = new THREE.Mesh(
-        new THREE.SphereGeometry(0.32, 20, 20),
-        new THREE.MeshBasicMaterial({ color: 0x4fd1e0, transparent: true, opacity: 0.8 })
+        new THREE.SphereGeometry(0.28, 20, 20),
+        new THREE.MeshBasicMaterial({ color: 0x4fd1e0, transparent: true, opacity: 0.9 })
       );
       scene.add(axon, spikePulse);
 
@@ -701,17 +963,16 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         const tp = stateRef.current.timeProgress;
         bioSpheres.forEach((s, i) => {
           const ang = t * (0.8 + (i % 4) * 0.2) + i;
-          const rad = 0.35 + (i % 5) * 0.18;
-          s.position.set(-2.0 + Math.cos(ang) * rad, Math.sin(t + i) * 1.1, Math.sin(ang) * rad);
+          const rad = 0.28 + (i % 5) * 0.15;
+          s.position.set(-1.55 + Math.cos(ang) * rad, Math.sin(t + i) * 0.95, Math.sin(ang) * rad);
           if (i >= 8) {
             (s.material as THREE.MeshStandardMaterial).color.setHex(tp > (i - 8) / 20 ? 0x4fd1e0 : 0xd48a28);
           }
         });
-        spikePulse.position.set(0.1 + ((t * 1.8) % 4.2), 0.2, 0);
+        spikePulse.position.set(0.05 + ((t * 1.6) % 3.2), 0.15, 0);
       };
     }
 
-    // WASD Free-Flight Controls
     const keys = new Set<string>();
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement)?.tagName === "INPUT" || (e.target as HTMLElement)?.tagName === "SELECT") return;
@@ -721,7 +982,6 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
 
-    // Click Raycaster for Earth City Pins
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     const onClick = (e: MouseEvent) => {
@@ -743,6 +1003,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       camera.aspect = el.clientWidth / el.clientHeight;
       camera.updateProjectionMatrix();
       renderer.setSize(el.clientWidth, el.clientHeight);
+      composer.setSize(el.clientWidth, el.clientHeight);
     };
     window.addEventListener("resize", onResize);
 
@@ -756,8 +1017,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       const dt = Math.min(clock.getDelta(), 0.05);
       const t = clock.elapsedTime;
 
-      // WASD Camera Fly
-      const moveSpeed = 5.0 * dt;
+      const moveSpeed = 5.5 * dt;
       if (keys.size > 0) {
         camera.getWorldDirection(forward);
         right.crossVectors(forward, camera.up).normalize();
@@ -781,7 +1041,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
 
       onTick(t, dt);
       controls.update();
-      renderer.render(scene, camera);
+      composer.render();
     };
     animate();
 
@@ -792,6 +1052,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       window.removeEventListener("resize", onResize);
       renderer.domElement.removeEventListener("click", onClick);
       controls.dispose();
+      pmrem.dispose();
       renderer.dispose();
     };
   }, [sceneId, locations, selectedLocation?.location_id]);

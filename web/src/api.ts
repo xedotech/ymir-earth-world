@@ -40,6 +40,7 @@ export const api = {
     }),
   listClaims: (limit = 60, domain?: string) =>
     jsonReq<Claim[]>(`/api/ledger/claims?limit=${limit}${domain ? `&domain=${encodeURIComponent(domain)}` : ""}`),
+  countClaims: () => jsonReq<{ total_claims: number }>("/api/ledger/count"),
   getClaim: (claimId: string) => jsonReq<Record<string, unknown>>(`/api/ledger/claims/${encodeURIComponent(claimId)}`),
   realityGaps: () => jsonReq<RealityGapEntry[]>("/api/reality-gap"),
   discoveryCatalog: () => jsonReq<Record<string, unknown>>("/api/discovery/catalog"),

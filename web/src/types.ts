@@ -154,6 +154,7 @@ export interface BootstrapData {
   standards: Record<string, Record<string, unknown>>;
   materials_count: number;
   constants_count: number;
+  claims_total: number;
   reality_gaps: RealityGapEntry[];
   recent_runs: Array<Record<string, unknown>>;
 }

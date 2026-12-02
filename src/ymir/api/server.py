@@ -105,10 +105,10 @@ def _seed_reality_gap_anchors() -> None:
     GAP_METER.evaluate(
         pack_id="biology_biophysics",
         anchor_name="Hodgkin-Huxley (1952) Squid Giant Axon Action Potential Peak",
-        anchor_source="Hodgkin & Huxley (1952) J. Physiol. 117:500-544 (~35 mV peak at 10 uA/cm^2)",
+        anchor_source="Hodgkin & Huxley (1952) J. Physiol. 117:500-544 (+40.0 mV peak overshoot at 10 uA/cm^2)",
         predicted=[bio_res.claims[2].quantity.value],
-        measured=[35.0],
-        tolerance_pct=15.0,
+        measured=[40.0],
+        tolerance_pct=5.0,
         envelope_note="6.3°C squid giant axon 4-state membrane conductance model",
         ledger=LEDGER,
     )
@@ -186,7 +186,7 @@ def health() -> dict[str, Any]:
         "status": "ok",
         "version": "0.1.0",
         "packs_installed": len(PACK_REGISTRY),
-        "claims_in_ledger": len(LEDGER.list_claims(limit=5000)),
+        "claims_in_ledger": LEDGER.count_claims(),
         "reality_gap_anchors": len(LEDGER.list_reality_gaps()),
     }
 
@@ -227,6 +227,7 @@ def bootstrap() -> dict[str, Any]:
         "standards": STANDARDS_LIBRARY,
         "materials_count": len(MATERIALS),
         "constants_count": len(CONSTANTS),
+        "claims_total": LEDGER.count_claims(),
         "reality_gaps": LEDGER.list_reality_gaps(),
         "recent_runs": LEDGER.list_runs(limit=20),
     }
@@ -438,6 +439,11 @@ def call_external_agent_tool(req: ExternalAgentToolCall) -> dict[str, Any]:
 @app.get("/api/ledger/claims")
 def list_claims(limit: int = 80, domain: str | None = None) -> list[dict[str, Any]]:
     return [c.model_dump() for c in LEDGER.list_claims(limit=limit, domain=domain)]
+
+
+@app.get("/api/ledger/count")
+def count_claims() -> dict[str, int]:
+    return {"total_claims": LEDGER.count_claims()}
 
 
 @app.get("/api/ledger/claims/{claim_id}")

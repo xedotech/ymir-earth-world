@@ -91,7 +91,7 @@ export const ClaimDrawer: React.FC<ClaimDrawerProps> = ({
               Every numeric figure is solver-authored, unit-checked, and SHA-256 hashed.
             </div>
           </div>
-          <button className="pill-btn" onClick={onClose}>
+          <button className="pill-btn" onClick={onClose} aria-label="Close drawer">
             <X size={15} />
           </button>
         </div>
@@ -238,14 +238,17 @@ export const ClaimDrawer: React.FC<ClaimDrawerProps> = ({
                 <code className="font-mono">POST /api/agents/call</code>. Every tool call is tier-screened and committed to the append-only Claim Ledger.
               </p>
               <pre
-                className="font-mono"
+                className="font-mono dark-scroll"
                 style={{
-                  background: "rgba(0,0,0,0.45)",
+                  background: "rgba(0,0,0,0.52)",
                   padding: 10,
                   borderRadius: 8,
                   fontSize: 10.5,
                   maxHeight: 420,
-                  overflow: "auto",
+                  overflowY: "auto",
+                  overflowX: "hidden",
+                  whiteSpace: "pre-wrap",
+                  wordBreak: "break-word",
                   color: "var(--ymir-cyan)",
                 }}
               >
