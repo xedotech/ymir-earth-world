@@ -187,6 +187,7 @@ def test_counterfactual_campaigns_and_multi_agent_crew(tmp_path: Path) -> None:
 
     d_camp = run_device_counterfactual_campaign({"location_id": "lagos"}, ledger=ledger)
     assert any(c["critic_verdict"] == "VERIFIED" for c in d_camp["counterfactuals"])
+    assert any(c["critic_verdict"] == "REJECTED" for c in d_camp["counterfactuals"])
 
     for mission in ("microgrid_bankability", "tesla_ev", "euv_foundry", "phone_qualification"):
         out = run_multi_agent_mission(mission, location_id="lagos", ledger=ledger)

@@ -205,7 +205,7 @@ def run_device_counterfactual_campaign(
         net_delta = round(fix["bom_delta_usd"] + dwarr, 2)
         fix["delta_fail_m24_pct"] = dfail
         fix["net_unit_cost_delta_usd"] = net_delta
-        if dfail > 0.5 or db10 < -0.5 or dstrain > 0.15:
+        if dfail > 0.05 or db10 < -0.5 or dstrain > 0.05:
             fix["critic_verdict"] = TrustLabel.REJECTED.value
             fix["critic_note"] = (
                 f"REJECTED by solver: Month-24 failures {dfail:+.1f}%, "

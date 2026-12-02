@@ -216,12 +216,13 @@ class ReliabilityMechanicsPack(PhysicsPack):
         e1 = 0.5 * sol_free.y[1, -1] ** 2 + 0.5 * (omega_n * sol_free.y[0, -1]) ** 2
         energy_drift_pct = abs(e1 - e0) / max(abs(e0), 1e-12) * 100.0
 
-        # Corner BGA peeling strain from PCB curvature: eps ~ 6 * t_pcb * z_max / L_span^2 * stress concentration
+        # Corner BGA peeling strain from PCB flexural curvature (thinner PCB flexes sharply under shock: D ~ t^3)
         underfill_factor = 0.42 if underfill else 1.0
-        corner_strain = (6.0 * t_pcb_m * (max_deflection_mm / 1000.0) / (L_span ** 2)) * 0.65 * underfill_factor
+        thin_pcb_flex_factor = (0.001 / max(t_pcb_m, 0.0004)) ** 1.25
+        corner_strain = (6.0 * t_pcb_m * (max_deflection_mm / 1000.0) / (L_span ** 2)) * 0.42 * thin_pcb_flex_factor * underfill_factor
         # Characteristic drops to failure (Basquin-Coffin-Manson drop relation for SAC305 BGA)
-        eps_crit = 0.0028
-        eta_drops = max(3.0, 28.0 * (eps_crit / max(corner_strain, 1e-6)) ** 1.8)
+        eps_crit = 0.0032
+        eta_drops = max(3.0, 26.0 * (eps_crit / max(corner_strain, 1e-6)) ** 1.8)
         eta_drop_months = (eta_drops / max(drops_per_yr, 0.25)) * 12.0
 
         # 3. Thermal-Cycling Solder Fatigue (Coffin-Manson + Norris-Landzberg JESD22-A104)
