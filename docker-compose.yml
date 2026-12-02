@@ -1,0 +1,34 @@
+services:
+  ymir-world:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      - YMIR_DATABASE_URL=postgresql://ymir:ymir_dev@postgres:5432/ymir_ledger
+      - YMIR_REDIS_URL=redis://redis:6379/0
+    volumes:
+      - ymir_data:/app/data
+      - ymir_exports:/app/exports
+    depends_on:
+      - postgres
+      - redis
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ymir
+      POSTGRES_PASSWORD: ymir_dev
+      POSTGRES_DB: ymir_ledger
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+
+volumes:
+  ymir_data:
+  ymir_exports:
+  pg_data:
