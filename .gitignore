@@ -8,6 +8,7 @@ data/*.db
 data/*.sqlite
 data/*.sqlite-wal
 data/*.sqlite-shm
+data/quote_audits/
 exports/
 web/node_modules/
 web/dist/

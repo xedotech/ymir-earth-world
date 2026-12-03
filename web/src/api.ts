@@ -1,11 +1,43 @@
-import type { BootstrapData, Claim, EarthLocation, PackRunResult, RealityGapEntry } from "./types";
+import type {
+  ApiKeyRecord,
+  BootstrapData,
+  Claim,
+  EarthLocation,
+  PackRunResult,
+  QuoteAuditResult,
+  RealityGapEntry,
+} from "./types";
 
 const BASE = "";
+const API_KEY_STORAGE = "ymir_active_api_key";
+
+export function getStoredApiKey(): string {
+  try {
+    return window.localStorage.getItem(API_KEY_STORAGE) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setStoredApiKey(key: string): void {
+  try {
+    if (key.trim()) window.localStorage.setItem(API_KEY_STORAGE, key.trim());
+    else window.localStorage.removeItem(API_KEY_STORAGE);
+  } catch {
+    /* ignore storage errors */
+  }
+}
 
 async function jsonReq<T>(url: string, init?: RequestInit): Promise<T> {
+  const activeKey = getStoredApiKey();
+  const extraHeaders: Record<string, string> = activeKey ? { "X-Ymir-API-Key": activeKey } : {};
   const res = await fetch(`${BASE}${url}`, {
-    headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
     ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...extraHeaders,
+      ...(init?.headers || {}),
+    },
   });
   if (!res.ok) {
     const errText = await res.text();
@@ -37,6 +69,24 @@ export const api = {
     jsonReq<Record<string, unknown>>("/api/agents/mission", {
       method: "POST",
       body: JSON.stringify({ mission, location_id: locationId, spec_overrides: specOverrides }),
+    }),
+  auditQuote: (spec: Record<string, unknown>) =>
+    jsonReq<QuoteAuditResult>("/api/quote/audit", {
+      method: "POST",
+      body: JSON.stringify(spec),
+    }),
+  quotePdfUrl: (auditId: string) => `${BASE}/api/quote/${encodeURIComponent(auditId)}/pdf`,
+  quoteJsonUrl: (auditId: string) => `${BASE}/api/quote/${encodeURIComponent(auditId)}/json`,
+  listApiKeys: () =>
+    jsonReq<{ require_auth: boolean; database_backend: string; keys: ApiKeyRecord[] }>("/api/auth/keys"),
+  createApiKey: (owner_name: string, organization: string, tier = "T1_VERIFIED_PRO") =>
+    jsonReq<ApiKeyRecord>("/api/auth/keys", {
+      method: "POST",
+      body: JSON.stringify({ owner_name, organization, tier }),
+    }),
+  revokeApiKey: (keyId: string) =>
+    jsonReq<{ revoked: boolean; key_id: string }>(`/api/auth/keys/${encodeURIComponent(keyId)}`, {
+      method: "DELETE",
     }),
   listClaims: (limit = 60, domain?: string) =>
     jsonReq<Claim[]>(`/api/ledger/claims?limit=${limit}${domain ? `&domain=${encodeURIComponent(domain)}` : ""}`),

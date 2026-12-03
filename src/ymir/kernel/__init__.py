@@ -1,6 +1,7 @@
 """Ymir Earth World Kernel — core schemas, pack contract, ledger, graph, reality-gap meter, safety tiers, and audit."""
 
 from ymir.kernel.audit import audit_narrative_against_ledger
+from ymir.kernel.auth import AuthManager
 from ymir.kernel.gap import RealityGapMeter
 from ymir.kernel.graph import CouplingGraph, GraphEdge, GraphNode
 from ymir.kernel.ledger import ClaimLedger
@@ -27,6 +28,7 @@ from ymir.kernel.tiers import SafetyVerdict, screen_request
 __all__ = [
     "UREG",
     "AccessTier",
+    "AuthManager",
     "CalibrationStatus",
     "CheckResult",
     "Claim",

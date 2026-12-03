@@ -90,7 +90,7 @@ def test_api_field_csv_calibration_discovery_and_mcp_agents() -> None:
     # External AI Agent MCP Tool Connector Manifest & Execution
     mres = client.get("/api/agents/tools")
     assert mres.status_code == 200
-    assert len(mres.json()["tools"]) == 19
+    assert len(mres.json()["tools"]) == 20
 
     call_res = client.post(
         "/api/agents/call",
@@ -131,4 +131,127 @@ def test_api_result_cache_async_jobs_and_agent_audit() -> None:
     ev_m = client.post("/api/agents/mission", json={"mission": "tesla_ev", "location_id": "lagos"})
     assert ev_m.status_code == 200
     assert ev_m.json()["ledger_audit_all_grounded"] is True
+
+
+def test_api_quote_underwriting_audit_and_bankable_pdf() -> None:
+    # Overpriced NMC quote in 42C room + real BMS SOH log CSV
+    bms_csv = "month,soh_pct\n0,100.0\n6,94.0\n12,88.0\n18,82.0\n24,76.0\n"
+    res = client.post(
+        "/api/quote/audit",
+        json={
+            "project_name": "Hospital Backup Underwriting Test",
+            "epc_vendor": "Test EPC Ltd",
+            "location_id": "lagos",
+            "currency": "USD",
+            "quoted_total_amount": 38500.0,
+            "pv_kwp": 15.0,
+            "battery_kwh": 25.0,
+            "inverter_kva": 12.0,
+            "chemistry": "nmc_cell",
+            "daily_load_kwh": 70.0,
+            "installer_claimed_life_years": 5.0,
+            "inverter_room_temp_C": 42.0,
+            "has_diesel_backup": True,
+            "bms_csv_text": bms_csv,
+        },
+    )
+    assert res.status_code == 200
+    audit = res.json()
+    assert audit["audit_id"].startswith("qa_")
+    assert audit["verdict"] == "REJECT_QUOTE"
+    assert audit["financials"]["overcharge_pct"] > 25.0
+    assert audit["physics_audit"]["life_gap_months"] > 12.0
+    assert len(audit["counter_specs"]) == 3
+    assert audit["bms_calibration"] is not None
+    assert audit["bms_calibration"]["n_points"] == 5
+
+    # Bankable Quote Underwriting PDF & JSON exports
+    pdf_res = client.get(f"/api/quote/{audit['audit_id']}/pdf")
+    assert pdf_res.status_code == 200
+    assert pdf_res.content.startswith(b"%PDF")
+    assert len(pdf_res.content) > 2000
+
+    json_res = client.get(f"/api/quote/{audit['audit_id']}/json")
+    assert json_res.status_code == 200
+    assert json_res.json()["bundle_sha256"] == audit["bundle_sha256"]
+
+    # Fair cooled LFP quote should NOT be rejected
+    good = client.post(
+        "/api/quote/audit",
+        json={
+            "project_name": "Bankable Cooled LFP Site",
+            "epc_vendor": "Fair EPC",
+            "location_id": "nairobi",
+            "currency": "USD",
+            "quoted_total_amount": 25000.0,
+            "pv_kwp": 18.0,
+            "battery_kwh": 35.0,
+            "inverter_kva": 18.0,
+            "chemistry": "lfp_cell",
+            "daily_load_kwh": 60.0,
+            "installer_claimed_life_years": 5.0,
+            "inverter_room_temp_C": 25.0,
+            "cooling_factor": 2.0,
+            "has_diesel_backup": True,
+        },
+    )
+    assert good.status_code == 200
+    assert good.json()["verdict"] in {"BANKABLE_GO", "NEGOTIATE_PRICE"}
+
+
+def test_api_auth_keys_lifecycle_and_dual_backend_sql(tmp_path) -> None:
+    from ymir.kernel.auth import AuthManager
+    from ymir.kernel.ledger import ClaimLedger
+
+    # Create API key via REST
+    c_res = client.post(
+        "/api/auth/keys",
+        json={"owner_name": "Audit Test User", "organization": "Ymir QA", "tier": "T1_VERIFIED_PRO"},
+    )
+    assert c_res.status_code == 200
+    created = c_res.json()
+    raw_secret = created["api_key"]
+    key_id = created["key_id"]
+    assert raw_secret.startswith("ymir_")
+
+    # Valid X-Ymir-API-Key succeeds & increments calls_used
+    run_ok = client.post(
+        "/api/packs/orbital_satellite/run",
+        json={"spec": {"altitude_km": 550.0}},
+        headers={"X-Ymir-API-Key": raw_secret},
+    )
+    assert run_ok.status_code == 200
+
+    keys_list = client.get("/api/auth/keys").json()
+    assert keys_list["database_backend"] == "sqlite-wal"
+    matched = next(k for k in keys_list["keys"] if k["key_id"] == key_id)
+    assert matched["calls_used"] >= 1
+    assert matched["active"] is True
+
+    # Revoke key -> subsequent request with that key must fail HTTP 401
+    del_res = client.delete(f"/api/auth/keys/{key_id}")
+    assert del_res.status_code == 200
+    run_revoked = client.post(
+        "/api/packs/orbital_satellite/run",
+        json={"spec": {"altitude_km": 550.0}},
+        headers={"X-Ymir-API-Key": raw_secret},
+    )
+    assert run_revoked.status_code == 401
+
+    # Strict require_auth=True rejects anonymous requests
+    strict_auth = AuthManager(tmp_path / "strict_auth.sqlite", require_auth=True)
+    ok_anon, _, _ = strict_auth.verify_key(None)
+    assert ok_anon is False
+    k_obj = strict_auth.create_key("Strict Owner", "Strict Org")
+    ok_real, _, info = strict_auth.verify_key(k_obj["api_key"])
+    assert ok_real is True and info is not None and info["calls_used"] == 1
+
+    # Dual-backend placeholder translator check without needing live Postgres daemon
+    ledger = ClaimLedger(tmp_path / "dual_test.sqlite")
+    assert ledger.backend_name == "sqlite-wal"
+    assert ledger._p("SELECT * FROM claims WHERE claim_id = ?") == "SELECT * FROM claims WHERE claim_id = ?"
+    ledger.is_postgres = True
+    assert ledger.backend_name == "postgresql"
+    assert ledger._p("SELECT * FROM claims WHERE claim_id = ?") == "SELECT * FROM claims WHERE claim_id = %s"
+
 

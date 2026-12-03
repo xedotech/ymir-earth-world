@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -41,10 +42,16 @@ from ymir.engines.environment import (
     isa_atmosphere,
 )
 from ymir.engines.matter import CONSTANTS, MATERIALS
+from ymir.engines.quote_audit import (
+    CURRENCY_FX_PER_USD,
+    QuoteAuditSpec,
+    run_quote_underwriting_audit,
+)
 from ymir.engines.scientist import (
     run_device_counterfactual_campaign,
     run_energy_counterfactual_campaign,
 )
+from ymir.kernel.auth import AuthManager
 from ymir.kernel.gap import RealityGapMeter
 from ymir.kernel.ledger import ClaimLedger
 from ymir.kernel.runtime import ComputeFabric
@@ -54,12 +61,17 @@ from ymir.packs.battery import NASA_B0005_ANCHOR, run_nasa_b0005_anchor_predicti
 from ymir.proofpack.builder import (
     build_proof_pack_json,
     build_proof_pack_pdf,
+    build_quote_underwriting_pdf,
     verify_proof_pack_bundle,
 )
 
 LEDGER = ClaimLedger("data/ymir_ledger.sqlite")
+AUTH = AuthManager("data/ymir_ledger.sqlite")
 GAP_METER = RealityGapMeter()
 FABRIC = ComputeFabric(ledger=LEDGER)
+_QUOTE_AUDIT_DIR = Path("data/quote_audits")
+_QUOTE_AUDIT_DIR.mkdir(parents=True, exist_ok=True)
+_QUOTE_AUDITS: dict[str, dict[str, Any]] = {}
 
 
 def _seed_reality_gap_anchors() -> None:
@@ -136,11 +148,38 @@ app.add_middleware(
 )
 
 
-def _enforce_rate_limit(request: Request, tier: AccessTier) -> None:
-    client_ip = request.client.host if request.client else "local"
-    allowed, _rem = FABRIC.rate_limiter.allow(client_ip, tier)
+def _enforce_rate_limit(request: Request, tier: AccessTier) -> AccessTier:
+    raw_key = request.headers.get("X-Ymir-API-Key")
+    ok, key_tier, key_info = AUTH.verify_key(raw_key)
+    if not ok:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication failed: missing, invalid, or revoked X-Ymir-API-Key.",
+        )
+    effective_tier = key_tier if key_info is not None else tier
+    subject = key_info["key_id"] if key_info is not None else (request.client.host if request.client else "local")
+    allowed, _rem = FABRIC.rate_limiter.allow(subject, effective_tier)
     if not allowed:
-        raise HTTPException(status_code=429, detail=f"Rate limit exceeded for tier {tier.value}.")
+        raise HTTPException(status_code=429, detail=f"Rate limit exceeded for tier {effective_tier.value}.")
+    return effective_tier
+
+
+def _load_quote_audit(audit_id: str) -> dict[str, Any]:
+    if audit_id in _QUOTE_AUDITS:
+        return _QUOTE_AUDITS[audit_id]
+    safe_id = "".join(ch for ch in audit_id if ch.isalnum() or ch in {"_", "-"})
+    disk_path = _QUOTE_AUDIT_DIR / f"{safe_id}.json"
+    if disk_path.exists():
+        data = json.loads(disk_path.read_text(encoding="utf-8"))
+        _QUOTE_AUDITS[audit_id] = data
+        return data
+    raise HTTPException(status_code=404, detail=f"Quote underwriting audit '{audit_id}' not found.")
+
+
+class ApiKeyCreateRequest(BaseModel):
+    owner_name: str = Field(min_length=1, max_length=100)
+    organization: str = Field(default="Independent Lab", max_length=120)
+    tier: AccessTier = AccessTier.T1_VERIFIED_PRO
 
 
 class PackRunRequest(BaseModel):
@@ -184,7 +223,9 @@ class ExternalAgentToolCall(BaseModel):
 def health() -> dict[str, Any]:
     return {
         "status": "ok",
-        "version": "0.1.0",
+        "version": "0.2.0",
+        "database_backend": LEDGER.backend_name,
+        "auth_required": AUTH.require_auth,
         "packs_installed": len(PACK_REGISTRY),
         "claims_in_ledger": LEDGER.count_claims(),
         "reality_gap_anchors": len(LEDGER.list_reality_gaps()),
@@ -195,6 +236,9 @@ def health() -> dict[str, Any]:
 def runtime_metrics() -> dict[str, Any]:
     return {
         **FABRIC.metrics(),
+        "database_backend": LEDGER.backend_name,
+        "auth_required": AUTH.require_auth,
+        "api_keys_active": sum(1 for k in AUTH.list_keys() if k["active"]),
         "packs_installed": len(PACK_REGISTRY),
         "ledger_runs": len(LEDGER.list_runs(limit=1000)),
     }
@@ -228,6 +272,9 @@ def bootstrap() -> dict[str, Any]:
         "materials_count": len(MATERIALS),
         "constants_count": len(CONSTANTS),
         "claims_total": LEDGER.count_claims(),
+        "database_backend": LEDGER.backend_name,
+        "auth_required": AUTH.require_auth,
+        "currencies": CURRENCY_FX_PER_USD,
         "reality_gaps": LEDGER.list_reality_gaps(),
         "recent_runs": LEDGER.list_runs(limit=20),
     }
@@ -251,12 +298,12 @@ def fetch_location(
 
 @app.post("/api/packs/{pack_id}/run")
 def run_pack(pack_id: str, req: PackRunRequest, request: Request) -> dict[str, Any]:
-    _enforce_rate_limit(request, req.tier)
+    effective_tier = _enforce_rate_limit(request, req.tier)
     if pack_id not in PACK_REGISTRY:
         raise HTTPException(status_code=404, detail=f"Unknown pack '{pack_id}'.")
     try:
         result, cache_hit = FABRIC.execute_pack(
-            pack_id, req.spec, tier=req.tier, use_cache=req.use_cache
+            pack_id, req.spec, tier=effective_tier, use_cache=req.use_cache
         )
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
@@ -269,10 +316,10 @@ def run_pack(pack_id: str, req: PackRunRequest, request: Request) -> dict[str, A
 
 @app.post("/api/jobs")
 def submit_async_job(req: JobSubmitRequest, request: Request) -> dict[str, Any]:
-    _enforce_rate_limit(request, req.tier)
+    effective_tier = _enforce_rate_limit(request, req.tier)
     if req.pack_id not in PACK_REGISTRY:
         raise HTTPException(status_code=404, detail=f"Unknown pack '{req.pack_id}'.")
-    rec = FABRIC.submit_job(req.pack_id, req.spec, tier=req.tier)
+    rec = FABRIC.submit_job(req.pack_id, req.spec, tier=effective_tier)
     return {"job_id": rec.job_id, "status": rec.status, "pack_id": rec.pack_id}
 
 
@@ -394,6 +441,13 @@ def mcp_agent_tools_manifest() -> dict[str, Any]:
             "domain": "discovery",
         }
     )
+    tools.append(
+        {
+            "name": "ymir_audit_epc_quote",
+            "description": "Underwrite a real solar+battery+inverter EPC quote (overcharge, harsh-climate battery EOL, 72h blackout, counter-specs).",
+            "domain": "economics",
+        }
+    )
     return {
         "protocol": "ymir.agent_connector.v1 (MCP / REST compatible)",
         "endpoint": "/api/agents/call",
@@ -403,7 +457,8 @@ def mcp_agent_tools_manifest() -> dict[str, Any]:
 
 
 @app.post("/api/agents/call")
-def call_external_agent_tool(req: ExternalAgentToolCall) -> dict[str, Any]:
+def call_external_agent_tool(req: ExternalAgentToolCall, request: Request) -> dict[str, Any]:
+    _enforce_rate_limit(request, AccessTier.T1_VERIFIED_PRO)
     if req.tool_name.startswith("ymir_run_"):
         pid = req.tool_name.removeprefix("ymir_run_")
         if pid not in PACK_REGISTRY:
@@ -433,7 +488,72 @@ def call_external_agent_tool(req: ExternalAgentToolCall) -> dict[str, Any]:
             ledger=LEDGER,
         )
         return {"agent_name": req.agent_name, "tool": req.tool_name, "result": out}
+    if req.tool_name == "ymir_audit_epc_quote":
+        audit_spec = QuoteAuditSpec(**req.arguments)
+        audit = run_quote_underwriting_audit(audit_spec, ledger=LEDGER)
+        _QUOTE_AUDITS[audit["audit_id"]] = audit
+        (_QUOTE_AUDIT_DIR / f"{audit['audit_id']}.json").write_text(json.dumps(audit, indent=2), encoding="utf-8")
+        return {"agent_name": req.agent_name, "tool": req.tool_name, "result": audit}
     raise HTTPException(status_code=404, detail=f"Unknown tool '{req.tool_name}'.")
+
+
+@app.get("/api/quote/currencies")
+def list_quote_currencies() -> dict[str, float]:
+    return CURRENCY_FX_PER_USD
+
+
+@app.post("/api/quote/audit")
+def audit_epc_quote(spec: QuoteAuditSpec, request: Request) -> dict[str, Any]:
+    _enforce_rate_limit(request, AccessTier.T1_VERIFIED_PRO)
+    try:
+        audit = run_quote_underwriting_audit(spec, ledger=LEDGER)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Quote underwriting failed: {exc}") from exc
+    _QUOTE_AUDITS[audit["audit_id"]] = audit
+    (_QUOTE_AUDIT_DIR / f"{audit['audit_id']}.json").write_text(json.dumps(audit, indent=2), encoding="utf-8")
+    return audit
+
+
+@app.get("/api/quote/{audit_id}/json")
+def export_quote_audit_json(audit_id: str) -> JSONResponse:
+    audit = _load_quote_audit(audit_id)
+    return JSONResponse(
+        content=audit,
+        headers={"Content-Disposition": f'attachment; filename="{audit_id}_underwriting.json"'},
+    )
+
+
+@app.get("/api/quote/{audit_id}/pdf")
+def export_quote_audit_pdf(audit_id: str) -> Response:
+    audit = _load_quote_audit(audit_id)
+    pdf_bytes = build_quote_underwriting_pdf(audit)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{audit_id}_underwriting.pdf"'},
+    )
+
+
+@app.get("/api/auth/keys")
+def list_api_keys() -> dict[str, Any]:
+    return {
+        "require_auth": AUTH.require_auth,
+        "database_backend": AUTH.backend_name,
+        "keys": AUTH.list_keys(),
+    }
+
+
+@app.post("/api/auth/keys")
+def create_api_key(req: ApiKeyCreateRequest) -> dict[str, Any]:
+    return AUTH.create_key(owner_name=req.owner_name, organization=req.organization, tier=req.tier)
+
+
+@app.delete("/api/auth/keys/{key_id}")
+def revoke_api_key(key_id: str) -> dict[str, Any]:
+    ok = AUTH.revoke_key(key_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail=f"API key '{key_id}' not found.")
+    return {"revoked": True, "key_id": key_id}
 
 
 @app.get("/api/ledger/claims")

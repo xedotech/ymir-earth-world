@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: ymir-world
+    runtime: docker
+    plan: standard
+    healthCheckPath: /api/health
+    envVars:
+      - key: YMIR_DATABASE_URL
+        fromDatabase:
+          name: ymir-world-ledger
+          property: connectionString
+      - key: YMIR_REQUIRE_AUTH
+        value: "false"
+
+databases:
+  - name: ymir-world-ledger
+    plan: basic-256mb
+    databaseName: ymir_ledger
+    user: ymir

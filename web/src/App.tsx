@@ -1,17 +1,22 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Atom,
   Bot,
+  Box,
   Car,
+  CloudRain,
   Cpu,
   Dna,
   Download,
   Eye,
   EyeOff,
+  FileSpreadsheet,
   FlaskConical,
+  Footprints,
   Gauge,
   Globe,
+  KeyRound,
   Pause,
   Play,
   Plug,
@@ -20,7 +25,10 @@ import {
   Shield,
   Smartphone,
   Sparkles,
+  Sun,
+  Upload,
   Wind,
+  X,
   Zap,
 } from "lucide-react";
 import { api } from "./api";
@@ -33,6 +41,7 @@ import type {
   Claim,
   EarthLocation,
   PackRunResult,
+  QuoteAuditResult,
   RealityGapEntry,
   WorldSceneId,
 } from "./types";
@@ -51,10 +60,37 @@ const SCENES: Array<{ id: WorldSceneId; label: string; icon: React.ReactNode }> 
 export const App: React.FC = () => {
   const [boot, setBoot] = useState<BootstrapData | null>(null);
   const [sceneId, setSceneId] = useState<WorldSceneId>("microgrid");
-  const [leftTab, setLeftTab] = useState<"lab" | "crew" | "discover" | "all">("lab");
+  const [leftTab, setLeftTab] = useState<"lab" | "quote" | "crew" | "discover" | "all">("lab");
   const [selectedLocId, setSelectedLocId] = useState<string>("lagos");
   const [liveLoc, setLiveLoc] = useState<EarthLocation | null>(null);
   const [hudVisible, setHudVisible] = useState<boolean>(true);
+
+  // 3D Studio Controls (Day/Night Sun, Weather Particles, First-Person Walk, Custom glTF Import/UE5 Export)
+  const [sunHour, setSunHour] = useState<number>(13.5);
+  const [weatherEnabled, setWeatherEnabled] = useState<boolean>(true);
+  const [walkMode, setWalkMode] = useState<boolean>(false);
+  const [customModelUrl, setCustomModelUrl] = useState<string | null>(null);
+  const [customModelName, setCustomModelName] = useState<string>("");
+  const [studioToast, setStudioToast] = useState<string>("");
+  const exportGlbRef = useRef<(() => void) | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  // Real EPC Quote & BMS Underwriting States
+  const [qProject, setQProject] = useState<string>("Commercial Clinic Microgrid");
+  const [qVendor, setQVendor] = useState<string>("Submitted Solar EPC Quote");
+  const [qCurrency, setQCurrency] = useState<string>("USD");
+  const [qAmount, setQAmount] = useState<number>(36500);
+  const [qPvKwp, setQPvKwp] = useState<number>(15);
+  const [qBattKwh, setQBattKwh] = useState<number>(25);
+  const [qInvKva, setQInvKva] = useState<number>(15);
+  const [qChem, setQChem] = useState<string>("nmc_cell");
+  const [qLoad, setQLoad] = useState<number>(65);
+  const [qClaimedYrs, setQClaimedYrs] = useState<number>(5);
+  const [qRoomTemp, setQRoomTemp] = useState<number>(40);
+  const [qHasDiesel, setQHasDiesel] = useState<boolean>(true);
+  const [qBmsCsv, setQBmsCsv] = useState<string>("");
+  const [qBmsFileName, setQBmsFileName] = useState<string>("");
+  const [quoteResult, setQuoteResult] = useState<QuoteAuditResult | null>(null);
 
   // Dual-domain sub-mode selectors for compound tabs
   const [quantumSub, setQuantumSub] = useState<"quantum" | "chemistry">("quantum");
@@ -108,11 +144,119 @@ export const App: React.FC = () => {
   const [customPackId, setCustomPackId] = useState<string>("hypothesis_relativity");
 
   // Claim Ledger & Drawers
-  const [drawerMode, setDrawerMode] = useState<"claim" | "ledger" | "gap" | "connectors" | null>(null);
+  const [drawerMode, setDrawerMode] = useState<"claim" | "ledger" | "gap" | "connectors" | "cloud" | null>(null);
   const [selectedClaim, setSelectedClaim] = useState<Claim | null>(null);
   const [allClaims, setAllClaims] = useState<Claim[]>([]);
   const [claimsTotal, setClaimsTotal] = useState<number>(0);
   const [realityGaps, setRealityGaps] = useState<RealityGapEntry[]>([]);
+
+  const showStudioToast = useCallback((msg: string) => {
+    setStudioToast(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setStudioToast(""), 4200);
+  }, []);
+
+  const handleToggleWalkMode = useCallback(() => {
+    setWalkMode((prev) => {
+      const next = !prev;
+      showStudioToast(next ? "Walk Mode ON (Eye-level 1.65m · Drag to look · WASD/Arrows to walk · F to exit)" : "Orbital Camera restored");
+      return next;
+    });
+  }, [showStudioToast]);
+
+  const handleImportGlb = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (customModelUrl) URL.revokeObjectURL(customModelUrl);
+    const url = URL.createObjectURL(file);
+    setCustomModelUrl(url);
+    setCustomModelName(file.name);
+    e.target.value = "";
+  };
+
+  const handleClearCustomModel = () => {
+    if (customModelUrl) URL.revokeObjectURL(customModelUrl);
+    setCustomModelUrl(null);
+    setCustomModelName("");
+    showStudioToast("Removed custom 3D glTF model");
+  };
+
+  const handleQuotePreset = (kind: "overpriced_trap" | "bankable_lfp") => {
+    if (kind === "overpriced_trap") {
+      setQProject("Hospital Backup Quote (Trap Check)");
+      setQVendor("EPC Bid #A");
+      setQCurrency("USD");
+      setQAmount(38500);
+      setQPvKwp(15);
+      setQBattKwh(25);
+      setQInvKva(12);
+      setQChem("nmc_cell");
+      setQLoad(70);
+      setQClaimedYrs(5);
+      setQRoomTemp(42);
+      setQHasDiesel(true);
+    } else {
+      setQProject("Bankable Cooled LFP Microgrid");
+      setQVendor("EPC Bid #B");
+      setQCurrency("USD");
+      setQAmount(26500);
+      setQPvKwp(18);
+      setQBattKwh(35);
+      setQInvKva(18);
+      setQChem("lfp_cell");
+      setQLoad(60);
+      setQClaimedYrs(5);
+      setQRoomTemp(26);
+      setQHasDiesel(true);
+    }
+  };
+
+  const handleQuoteBmsFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      setQBmsCsv(String(reader.result || ""));
+      setQBmsFileName(file.name);
+    };
+    reader.readAsText(file);
+    e.target.value = "";
+  };
+
+  const handleAttachSampleBms = () => {
+    setQBmsCsv("month,soh_pct\n0,100.0\n6,94.1\n12,88.2\n18,82.5\n24,76.8\n");
+    setQBmsFileName("sample_site_bms_log.csv");
+  };
+
+  const handleRunQuoteAudit = async () => {
+    setBusy(true);
+    setErrorMsg("");
+    try {
+      const res = await api.auditQuote({
+        project_name: qProject,
+        epc_vendor: qVendor,
+        location_id: selectedLocId,
+        currency: qCurrency,
+        quoted_total_amount: qAmount,
+        pv_kwp: qPvKwp,
+        battery_kwh: qBattKwh,
+        inverter_kva: qInvKva,
+        chemistry: qChem,
+        daily_load_kwh: qLoad,
+        installer_claimed_life_years: qClaimedYrs,
+        inverter_room_temp_C: qRoomTemp,
+        has_diesel_backup: qHasDiesel,
+        bms_csv_text: qBmsCsv || null,
+      });
+      setQuoteResult(res);
+      refreshClaims();
+      if (qBmsCsv) api.realityGaps().then(setRealityGaps).catch(() => {});
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const refreshClaims = () => {
     api.listClaims(60).then(setAllClaims).catch(() => {});
@@ -357,7 +501,22 @@ export const App: React.FC = () => {
     return `LEO Orbit Phase ${(timeProgress * 360).toFixed(0)}°`;
   }, [sceneId, timeProgress]);
 
+  const activeWeatherLabel = useMemo(() => {
+    if (!currentLoc || sceneId === "earth") return "Clear";
+    if (currentLoc.ambient_temp_mean_C <= 10) return "Snow";
+    if (currentLoc.relative_humidity_pct >= 76) return "Rain";
+    if (currentLoc.dust_soiling_loss_pct >= 7 && currentLoc.relative_humidity_pct < 55) return "Dust";
+    return "Breeze";
+  }, [currentLoc, sceneId]);
+
+  const sunClockText = useMemo(() => {
+    const hh = Math.floor(sunHour) % 24;
+    const mm = Math.round((sunHour - Math.floor(sunHour)) * 60) % 60;
+    return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+  }, [sunHour]);
+
   const showEnergyWidgets = sceneId === "microgrid" && activeResult?.pack_id === "battery_electrochem";
+  const showQuotePanel = leftTab === "quote" && quoteResult !== null;
   const energyBaseline = energyCamp?.baseline as Record<string, unknown> | undefined;
   const energyEcon = energyBaseline?.economics as PackRunResult | undefined;
   const energyMicro = energyBaseline?.microgrid as PackRunResult | undefined;
@@ -376,6 +535,13 @@ export const App: React.FC = () => {
         activeResult={activeResult}
         underfillEnabled={underfill}
         aoaDeg={aoaDeg}
+        sunHour={sunHour}
+        weatherEnabled={weatherEnabled}
+        walkMode={walkMode}
+        onToggleWalkMode={handleToggleWalkMode}
+        customModelUrl={customModelUrl}
+        exportGlbRef={exportGlbRef}
+        onStudioToast={showStudioToast}
       />
 
       <header className="top-bar">
@@ -405,30 +571,38 @@ export const App: React.FC = () => {
         </nav>
 
         <div className="top-actions">
-          <button className="pill-btn" style={{ padding: "5px 8px", fontSize: 11 }} onClick={() => setDrawerMode("gap")} title="Public Reality-Gap Meter">
+          <button className="pill-btn" style={{ padding: "5px 7px", fontSize: 11 }} onClick={() => setDrawerMode("gap")} title="Public Reality-Gap Meter">
             <Gauge size={13} color="#4fd1e0" /> Gap ({realityGaps.length})
           </button>
-          <button className="pill-btn" style={{ padding: "5px 8px", fontSize: 11 }} onClick={() => setDrawerMode("ledger")} title="Append-Only Claim Ledger">
+          <button className="pill-btn" style={{ padding: "5px 7px", fontSize: 11 }} onClick={() => setDrawerMode("ledger")} title="Append-Only Claim Ledger">
             <Shield size={13} color="#34d399" /> Ledger ({claimsTotal})
           </button>
-          <button className="pill-btn" style={{ padding: "5px 8px", fontSize: 11 }} onClick={() => setDrawerMode("connectors")} title="External AI Agent MCP Connectors">
+          <button className="pill-btn" style={{ padding: "5px 7px", fontSize: 11 }} onClick={() => setDrawerMode("connectors")} title="External AI Agent MCP Connectors">
             <Plug size={13} color="#d48a28" /> MCP
           </button>
-          <button className="pill-btn" style={{ padding: "5px 8px" }} onClick={() => setHudVisible((v) => !v)} title="Toggle 3D Immersion Mode" aria-label="Toggle 3D Immersion Mode">
+          <button className="pill-btn" style={{ padding: "5px 7px", fontSize: 11 }} onClick={() => setDrawerMode("cloud")} title="API Keys & Public Cloud Alpha">
+            <KeyRound size={13} color="#c084fc" /> Keys
+          </button>
+          <button className="pill-btn" style={{ padding: "5px 7px" }} onClick={() => setHudVisible((v) => !v)} title="Toggle 3D Immersion Mode" aria-label="Toggle 3D Immersion Mode">
             {hudVisible ? <EyeOff size={13} /> : <Eye size={13} />}
           </button>
         </div>
       </header>
 
       <div className="center-hint font-mono">
-        DRAG TO ORBIT · SCROLL TO ZOOM · WASD TO FLY · {currentLoc ? `${currentLoc.name.toUpperCase()} (${currentLoc.ambient_temp_mean_C}°C · ${currentLoc.relative_humidity_pct}% RH)` : "EARTH"}
+        {walkMode
+          ? `WALK MODE (1.65m EYE LEVEL) · DRAG TO LOOK · WASD TO WALK · PRESS F TO EXIT`
+          : `DRAG TO ORBIT · WASD TO FLY · F TO WALK · ${currentLoc ? `${currentLoc.name.toUpperCase()} (${currentLoc.ambient_temp_mean_C}°C · ${activeWeatherLabel.toUpperCase()})` : "EARTH"}`}
       </div>
 
-      {/* LEFT FLOATING LAB CONTROLS / MULTI-AGENT CREW / DISCOVERY */}
+      {studioToast && <div className="studio-toast font-mono">{studioToast}</div>}
+
+      {/* LEFT FLOATING LAB CONTROLS / QUOTE AUDITOR / MULTI-AGENT CREW / DISCOVERY */}
       <aside className={`hud-left ${!hudVisible ? "hud-collapsed" : ""}`}>
         <div className="panel-tabs">
-          <button className={`tab-chip ${leftTab === "lab" ? "active" : ""}`} onClick={() => setLeftTab("lab")}>Physics Lab</button>
-          <button className={`tab-chip ${leftTab === "crew" ? "active" : ""}`} onClick={() => setLeftTab("crew")}>AI Crew</button>
+          <button className={`tab-chip ${leftTab === "lab" ? "active" : ""}`} onClick={() => setLeftTab("lab")}>Lab</button>
+          <button className={`tab-chip ${leftTab === "quote" ? "active" : ""}`} onClick={() => setLeftTab("quote")}>Quote</button>
+          <button className={`tab-chip ${leftTab === "crew" ? "active" : ""}`} onClick={() => setLeftTab("crew")}>Crew</button>
           <button className={`tab-chip ${leftTab === "discover" ? "active" : ""}`} onClick={() => setLeftTab("discover")}>Discover</button>
           <button className={`tab-chip ${leftTab === "all" ? "active" : ""}`} onClick={() => setLeftTab("all")}>17 Packs</button>
         </div>
@@ -625,6 +799,129 @@ export const App: React.FC = () => {
             </>
           )}
 
+          {leftTab === "quote" && (
+            <>
+              <div className="card">
+                <div className="card-title">
+                  <span><FileSpreadsheet size={12} /> Real EPC Quote &amp; BMS Underwriting</span>
+                  <span className="badge badge-verified">BANKABLE</span>
+                </div>
+                <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+                  <button className="pill-btn" style={{ flex: 1, fontSize: 10.5, padding: "4px 6px", justifyContent: "center" }} onClick={() => handleQuotePreset("overpriced_trap")}>
+                    Load Trap Quote
+                  </button>
+                  <button className="pill-btn" style={{ flex: 1, fontSize: 10.5, padding: "4px 6px", justifyContent: "center" }} onClick={() => handleQuotePreset("bankable_lfp")}>
+                    Load Bankable LFP
+                  </button>
+                </div>
+
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, marginBottom: 6 }}>
+                  <div>
+                    <div className="control-label"><span>Project Name</span></div>
+                    <input type="text" value={qProject} onChange={(e) => setQProject(e.target.value)} />
+                  </div>
+                  <div>
+                    <div className="control-label"><span>EPC Vendor</span></div>
+                    <input type="text" value={qVendor} onChange={(e) => setQVendor(e.target.value)} />
+                  </div>
+                </div>
+
+                <div style={{ display: "grid", gridTemplateColumns: "88px 1fr", gap: 6, marginBottom: 6 }}>
+                  <div>
+                    <div className="control-label"><span>Currency</span></div>
+                    <select value={qCurrency} onChange={(e) => setQCurrency(e.target.value)}>
+                      {Object.keys(boot?.currencies || { USD: 1, NGN: 1580, KES: 129, INR: 84.5, SAR: 3.75, GBP: 0.79, EUR: 0.92 }).map((cur) => (
+                        <option key={cur} value={cur}>{cur}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <div className="control-label"><span>Quoted Total ({qCurrency})</span></div>
+                    <input type="number" min={100} step={500} value={qAmount} onChange={(e) => setQAmount(Number(e.target.value))} />
+                  </div>
+                </div>
+
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6, marginBottom: 6 }}>
+                  <div>
+                    <div className="control-label"><span>PV kWp</span></div>
+                    <input type="number" min={0.5} step={1} value={qPvKwp} onChange={(e) => setQPvKwp(Number(e.target.value))} />
+                  </div>
+                  <div>
+                    <div className="control-label"><span>Batt kWh</span></div>
+                    <input type="number" min={1} step={1} value={qBattKwh} onChange={(e) => setQBattKwh(Number(e.target.value))} />
+                  </div>
+                  <div>
+                    <div className="control-label"><span>Inv kVA</span></div>
+                    <input type="number" min={1} step={1} value={qInvKva} onChange={(e) => setQInvKva(Number(e.target.value))} />
+                  </div>
+                </div>
+
+                <div className="control-row">
+                  <div className="control-label"><span>Battery Chemistry</span></div>
+                  <select value={qChem} onChange={(e) => setQChem(e.target.value)}>
+                    <option value="lfp_cell">LiFePO4 (LFP)</option>
+                    <option value="nmc_cell">NMC811 Li-ion</option>
+                    <option value="na_ion_cell">Sodium-Ion</option>
+                    <option value="lead_acid_tubular">Tubular Lead-Acid</option>
+                  </select>
+                </div>
+
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6, marginBottom: 6 }}>
+                  <div>
+                    <div className="control-label"><span>Load kWh/d</span></div>
+                    <input type="number" min={1} value={qLoad} onChange={(e) => setQLoad(Number(e.target.value))} />
+                  </div>
+                  <div>
+                    <div className="control-label"><span>Claimed Yrs</span></div>
+                    <input type="number" min={1} max={15} step={0.5} value={qClaimedYrs} onChange={(e) => setQClaimedYrs(Number(e.target.value))} />
+                  </div>
+                  <div>
+                    <div className="control-label"><span>Room °C</span></div>
+                    <input type="number" min={-5} max={58} value={qRoomTemp} onChange={(e) => setQRoomTemp(Number(e.target.value))} />
+                  </div>
+                </div>
+
+                <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 11.5, marginBottom: 8, cursor: "pointer" }}>
+                  <input type="checkbox" checked={qHasDiesel} onChange={(e) => setQHasDiesel(e.target.checked)} />
+                  Site includes diesel backup generator
+                </label>
+
+                <div style={{ display: "flex", gap: 6, marginBottom: 8, flexWrap: "wrap" }}>
+                  <label className="pill-btn" style={{ fontSize: 10.5, padding: "4px 8px" }}>
+                    <Upload size={11} /> BMS CSV
+                    <input type="file" accept=".csv" style={{ display: "none" }} onChange={handleQuoteBmsFile} />
+                  </label>
+                  <button className="pill-btn" style={{ fontSize: 10.5, padding: "4px 8px" }} onClick={handleAttachSampleBms}>
+                    Attach Sample BMS CSV
+                  </button>
+                  {qBmsFileName && (
+                    <button
+                      className="pill-btn"
+                      style={{ fontSize: 10, padding: "3px 6px", color: "var(--ymir-cyan)" }}
+                      onClick={() => { setQBmsCsv(""); setQBmsFileName(""); }}
+                    >
+                      {qBmsFileName} <X size={10} />
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  className="pill-btn primary"
+                  style={{ width: "100%", justifyContent: "center", padding: "9px 12px" }}
+                  disabled={busy}
+                  onClick={handleRunQuoteAudit}
+                >
+                  <Activity size={14} /> {busy ? "Auditing Quote..." : "Run Physics Underwriting Audit"}
+                </button>
+              </div>
+              {errorMsg && (
+                <div className="card" style={{ borderColor: "var(--ymir-red)", color: "var(--ymir-red)", fontSize: 11 }}>
+                  {errorMsg}
+                </div>
+              )}
+            </>
+          )}
+
           {leftTab === "crew" && (
             <>
               <div className="card">
@@ -723,31 +1020,143 @@ export const App: React.FC = () => {
         </div>
       </aside>
 
-      {/* RIGHT FLOATING TELEMETRY, NATIVE CHARTS & PROOF PACK */}
+      {/* RIGHT FLOATING TELEMETRY, QUOTE UNDERWRITING REPORT & PROOF PACK */}
       <aside className={`hud-right ${!hudVisible ? "hud-collapsed" : ""}`}>
         <div className="panel-header">
           <div>
             <div style={{ fontSize: 12, fontWeight: 700, color: "var(--ymir-amber)" }}>
-              {activeResult ? activeResult.pack_id.toUpperCase() : "WORLD TELEMETRY"}
+              {showQuotePanel ? `QUOTE AUDIT · ${quoteResult.audit_id}` : activeResult ? activeResult.pack_id.toUpperCase() : "WORLD TELEMETRY"}
             </div>
             <div style={{ fontSize: 10, color: "var(--ymir-cream-dim)" }}>
-              Click any metric to Zoom to Source · Proof Pack ready
+              {showQuotePanel ? "pvlib + PyBaMM + 1,000-Trial Monte Carlo Underwriting" : "Click any metric to Zoom to Source · Proof Pack ready"}
             </div>
           </div>
-          {activeResult && (
+          {showQuotePanel ? (
             <div style={{ display: "flex", gap: 5 }}>
-              <a className="pill-btn primary" style={{ padding: "4px 8px", fontSize: 11 }} href={api.proofPackPdfUrl(activeResult.run_id)} target="_blank" rel="noreferrer">
-                <Download size={12} /> PDF
+              <a className="pill-btn primary" style={{ padding: "4px 8px", fontSize: 11 }} href={api.quotePdfUrl(quoteResult.audit_id)} target="_blank" rel="noreferrer">
+                <Download size={12} /> Bank PDF
               </a>
-              <a className="pill-btn" style={{ padding: "4px 8px", fontSize: 11 }} href={api.proofPackJsonUrl(activeResult.run_id)} target="_blank" rel="noreferrer">
+              <a className="pill-btn" style={{ padding: "4px 8px", fontSize: 11 }} href={api.quoteJsonUrl(quoteResult.audit_id)} target="_blank" rel="noreferrer">
                 JSON
               </a>
             </div>
+          ) : (
+            activeResult && (
+              <div style={{ display: "flex", gap: 5 }}>
+                <a className="pill-btn primary" style={{ padding: "4px 8px", fontSize: 11 }} href={api.proofPackPdfUrl(activeResult.run_id)} target="_blank" rel="noreferrer">
+                  <Download size={12} /> PDF
+                </a>
+                <a className="pill-btn" style={{ padding: "4px 8px", fontSize: 11 }} href={api.proofPackJsonUrl(activeResult.run_id)} target="_blank" rel="noreferrer">
+                  JSON
+                </a>
+              </div>
+            )
           )}
         </div>
 
         <div className="panel-scroll">
-          {activeResult && (
+          {showQuotePanel && quoteResult && (
+            <>
+              <div className={`verdict-banner verdict-${quoteResult.verdict.toLowerCase()}`}>
+                <div>
+                  <div className="font-mono" style={{ fontSize: 10, opacity: 0.85 }}>BANKABILITY VERDICT</div>
+                  <div className="font-display" style={{ fontSize: 16, fontWeight: 700 }}>
+                    {quoteResult.verdict.replace(/_/g, " ")}
+                  </div>
+                </div>
+                <div style={{ textAlign: "right" }}>
+                  <div className="font-mono" style={{ fontSize: 13, fontWeight: 700 }}>
+                    {quoteResult.financials.overcharge_pct >= 0 ? "+" : ""}{quoteResult.financials.overcharge_pct}% vs Fair BOM
+                  </div>
+                  <div className="font-mono" style={{ fontSize: 10.5 }}>
+                    Save up to ${quoteResult.financials.max_5yr_savings_usd.toLocaleString()} (5 yr)
+                  </div>
+                </div>
+              </div>
+
+              <div className="kpi-grid">
+                <div className="kpi-tile" style={{ cursor: "default" }}>
+                  <span className="font-mono" style={{ fontSize: 9, color: "var(--ymir-amber)" }}>QUOTED VS FAIR CAPEX</span>
+                  <div className="kpi-val">${quoteResult.financials.quoted_usd.toLocaleString()}</div>
+                  <div className="kpi-label">Fair benchmark: ${quoteResult.financials.fair_capex_usd.toLocaleString()}</div>
+                </div>
+                <div className="kpi-tile" style={{ cursor: "default" }}>
+                  <span className="font-mono" style={{ fontSize: 9, color: "var(--ymir-amber)" }}>PYBAMM LIFE VS CLAIM</span>
+                  <div className="kpi-val">{quoteResult.physics_audit.physics_eol_months} mo</div>
+                  <div className="kpi-label">Claimed: {quoteResult.physics_audit.installer_claimed_life_months} mo ({quoteResult.physics_audit.peak_cell_temp_C}°C peak)</div>
+                </div>
+                <div className="kpi-tile" style={{ cursor: "default" }}>
+                  <span className="font-mono" style={{ fontSize: 9, color: "var(--ymir-amber)" }}>72H BLACKOUT SURVIVAL</span>
+                  <div className="kpi-val">{quoteResult.physics_audit.reliability_72h_blackout_pct}%</div>
+                  <div className="kpi-label">Solar {quoteResult.physics_audit.solar_fraction_pct}% · Diesel {quoteResult.physics_audit.diesel_liters_per_year} L/yr</div>
+                </div>
+                <div className="kpi-tile" style={{ cursor: "default" }}>
+                  <span className="font-mono" style={{ fontSize: 9, color: "var(--ymir-amber)" }}>5-YR TCO (P50 MC)</span>
+                  <div className="kpi-val">${quoteResult.financials.tco_5yr_p50_usd.toLocaleString()}</div>
+                  <div className="kpi-label">LCOE ${quoteResult.financials.lcoe_p50_usd_kwh}/kWh · {quoteResult.financials.replacements_in_horizon} repl.</div>
+                </div>
+              </div>
+
+              {Array.isArray(quoteResult.physics_audit.soh_trajectory_months) && (
+                <MiniLineChart
+                  title="PyBaMM Harsh-Room Battery SOH Trajectory"
+                  xData={quoteResult.physics_audit.soh_trajectory_months}
+                  series={[{ label: "SOH %", values: quoteResult.physics_audit.soh_trajectory_pct, color: "#f87171" }]}
+                  xLabel="mo"
+                  yUnit="%"
+                />
+              )}
+
+              <div className="card">
+                <div className="card-title">Engineering &amp; Pricing Red Flags</div>
+                {quoteResult.red_flags.map((rf, i) => (
+                  <div key={i} style={{ marginBottom: 7, paddingBottom: 7, borderBottom: "1px solid rgba(255,255,255,0.06)", fontSize: 11 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                      <strong>{rf.title}</strong>
+                      <span className={`badge ${rf.severity === "CRITICAL" ? "badge-rejected" : rf.severity === "WARN" ? "badge-warn" : "badge-verified"}`}>
+                        {rf.severity}
+                      </span>
+                    </div>
+                    <div style={{ color: "var(--ymir-cream-dim)", marginTop: 2 }}>{rf.detail}</div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="card">
+                <div className="card-title">Solver-Verified Counter-Specs</div>
+                {quoteResult.counter_specs.map((cs, i) => (
+                  <div key={i} style={{ marginBottom: 7, paddingBottom: 7, borderBottom: "1px solid rgba(255,255,255,0.06)", fontSize: 11 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                      <strong style={{ color: "var(--ymir-cyan)" }}>{cs.label}</strong>
+                      <span className="badge badge-verified">
+                        {cs.savings_vs_quote_5yr_usd >= 0 ? `Save $${cs.savings_vs_quote_5yr_usd.toLocaleString()}` : `+$${Math.abs(cs.savings_vs_quote_5yr_usd).toLocaleString()}`}
+                      </span>
+                    </div>
+                    <div style={{ color: "var(--ymir-cream-dim)", marginTop: 2 }}>{cs.changes}</div>
+                    <div className="font-mono" style={{ fontSize: 10.5, color: "var(--ymir-amber)", marginTop: 3 }}>
+                      CAPEX ${cs.capex_usd.toLocaleString()} · Life {cs.eol_months} mo · Rel {cs.reliability_pct}% · 5-Yr TCO ${cs.tco_5yr_usd.toLocaleString()}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {quoteResult.bms_calibration && typeof quoteResult.bms_calibration.mae_pct === "number" && (
+                <div className="card">
+                  <div className="card-title">
+                    <span>Uploaded BMS Field Telemetry Audit</span>
+                    <span className={`badge ${quoteResult.bms_calibration.calibrated ? "badge-calibrated" : "badge-warn"}`}>
+                      MAE {quoteResult.bms_calibration.mae_pct}%
+                    </span>
+                  </div>
+                  <div className="font-mono" style={{ fontSize: 11, color: "var(--ymir-cream-dim)" }}>
+                    Points: {quoteResult.bms_calibration.n_points} · Max Err: {quoteResult.bms_calibration.max_error_pct}% · Status: {quoteResult.bms_calibration.calibrated ? "CALIBRATED" : "OUT OF TOLERANCE"}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          {!showQuotePanel && activeResult && (
             <>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                 <span className={`badge ${activeResult.world_kind === "HYPOTHESIS" ? "badge-hypothesis" : "badge-verified"}`}>
@@ -977,32 +1386,90 @@ export const App: React.FC = () => {
       </aside>
 
       <footer className="time-hud">
-        <button className="pill-btn primary" onClick={() => setIsPlaying((p) => !p)} title="Play/Pause Time-Warp">
-          {isPlaying ? <Pause size={14} /> : <Play size={14} />}
-          {isPlaying ? "Pause" : "Time-Warp"}
-        </button>
-        <button className="pill-btn" onClick={() => setTimeProgress(0)} title="Reset Clock" aria-label="Reset Clock">
-          <RotateCcw size={14} />
-        </button>
+        <div className="time-row">
+          <button className="pill-btn primary" onClick={() => setIsPlaying((p) => !p)} title="Play/Pause Time-Warp">
+            {isPlaying ? <Pause size={14} /> : <Play size={14} />}
+            {isPlaying ? "Pause" : "Time-Warp"}
+          </button>
+          <button className="pill-btn" onClick={() => setTimeProgress(0)} title="Reset Clock" aria-label="Reset Clock">
+            <RotateCcw size={14} />
+          </button>
 
-        <div style={{ flex: 1 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, marginBottom: 3 }}>
-            <span className="font-mono" style={{ color: "var(--ymir-amber)", fontWeight: 700 }}>
-              SIM CLOCK: {simClockLabel}
-            </span>
-            <span className="font-mono" style={{ color: "var(--ymir-cream-dim)" }}>
-              WALL SOLVE: {activeResult ? `${activeResult.wall_time_ms} ms` : "—"} · DUAL CLOCK
-            </span>
+          <div style={{ flex: 1 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, marginBottom: 2 }}>
+              <span className="font-mono" style={{ color: "var(--ymir-amber)", fontWeight: 700 }}>
+                SIM CLOCK: {simClockLabel}
+              </span>
+              <span className="font-mono" style={{ color: "var(--ymir-cream-dim)" }}>
+                WALL SOLVE: {activeResult ? `${activeResult.wall_time_ms} ms` : "—"} · DUAL CLOCK
+              </span>
+            </div>
+            <input type="range" min={0} max={1} step={0.01} value={timeProgress} onChange={(e) => setTimeProgress(Number(e.target.value))} />
           </div>
-          <input type="range" min={0} max={1} step={0.01} value={timeProgress} onChange={(e) => setTimeProgress(Number(e.target.value))} />
+
+          <select style={{ width: 88 }} value={timeSpeed} onChange={(e) => setTimeSpeed(Number(e.target.value))} aria-label="Time speed">
+            <option value={0.4}>1x Real</option>
+            <option value={1}>10x</option>
+            <option value={2.5}>1 Mo/s</option>
+            <option value={5}>1 Yr/s</option>
+          </select>
         </div>
 
-        <select style={{ width: 92 }} value={timeSpeed} onChange={(e) => setTimeSpeed(Number(e.target.value))} aria-label="Time speed">
-          <option value={0.4}>1x Real</option>
-          <option value={1}>10x</option>
-          <option value={2.5}>1 Mo/s</option>
-          <option value={5}>1 Yr/s</option>
-        </select>
+        <div className="studio-row">
+          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+            <button
+              className={`pill-btn ${walkMode ? "primary" : ""}`}
+              style={{ padding: "4px 8px", fontSize: 11 }}
+              onClick={handleToggleWalkMode}
+              disabled={sceneId === "earth"}
+              title="First-Person Lab Walk Mode (Shortcut: F)"
+            >
+              <Footprints size={12} /> {walkMode ? "Walking (F)" : "Walk (F)"}
+            </button>
+            <button
+              className={`pill-btn ${weatherEnabled ? "active" : ""}`}
+              style={{ padding: "4px 8px", fontSize: 11, borderColor: weatherEnabled ? "var(--ymir-cyan)" : undefined }}
+              onClick={() => setWeatherEnabled((w) => !w)}
+              title="Toggle Dynamic Earth Climate Weather FX"
+            >
+              <CloudRain size={12} color={weatherEnabled ? "#4fd1e0" : undefined} /> {weatherEnabled ? `Weather: ${activeWeatherLabel}` : "Weather Off"}
+            </button>
+            <div className="studio-sun-ctrl font-mono" title="Dynamic Day/Night Sun Elevation">
+              <Sun size={12} color="#d48a28" />
+              <span>{sunClockText}</span>
+              <input
+                type="range"
+                min={0}
+                max={23.5}
+                step={0.5}
+                value={sunHour}
+                onChange={(e) => setSunHour(Number(e.target.value))}
+                style={{ width: 92 }}
+                aria-label="Sun hour"
+              />
+            </div>
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+            <label className="pill-btn" style={{ padding: "4px 8px", fontSize: 11 }} title="Drop in custom 3D CAD/glTF model (.glb / .gltf)">
+              <Upload size={12} /> {customModelName ? customModelName.slice(0, 14) : "Import .GLB"}
+              <input type="file" accept=".glb,.gltf" style={{ display: "none" }} onChange={handleImportGlb} />
+            </label>
+            {customModelUrl && (
+              <button className="pill-btn" style={{ padding: "4px 6px", fontSize: 11 }} onClick={handleClearCustomModel} title="Remove custom 3D model">
+                <X size={11} />
+              </button>
+            )}
+            <button
+              className="pill-btn"
+              style={{ padding: "4px 8px", fontSize: 11, borderColor: "rgba(212,138,40,0.55)" }}
+              onClick={() => exportGlbRef.current?.()}
+              title="Export active 3D scene as .glb for Unreal Engine 5 / Blender / Omniverse"
+            >
+              <Box size={12} color="#d48a28" /> Export UE5 .GLB
+            </button>
+          </div>
+        </div>
       </footer>
 
       <ClaimDrawer

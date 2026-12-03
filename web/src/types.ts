@@ -155,8 +155,107 @@ export interface BootstrapData {
   materials_count: number;
   constants_count: number;
   claims_total: number;
+  database_backend?: string;
+  auth_required?: boolean;
+  currencies?: Record<string, number>;
   reality_gaps: RealityGapEntry[];
   recent_runs: Array<Record<string, unknown>>;
+}
+
+export interface ApiKeyRecord {
+  key_id: string;
+  key_prefix: string;
+  api_key?: string;
+  owner_name: string;
+  organization: string;
+  tier: string;
+  calls_used: number;
+  active: boolean;
+  created_at: string;
+}
+
+export interface QuoteAuditResult {
+  audit_id: string;
+  bundle_sha256: string;
+  audited_at_utc: string;
+  project_name: string;
+  epc_vendor: string;
+  verdict: "BANKABLE_GO" | "NEGOTIATE_PRICE" | "REDESIGN_HARDWARE" | "REJECT_QUOTE";
+  location: {
+    location_id: string;
+    name: string;
+    country: string;
+    climate_tag: string;
+    grid_uptime_hours: number;
+  };
+  financials: {
+    currency: string;
+    fx_per_usd: number;
+    quoted_amount_local: number;
+    quoted_usd: number;
+    fair_capex_usd: number;
+    fair_capex_local: number;
+    overcharge_usd: number;
+    overcharge_pct: number;
+    tco_5yr_p10_usd: number;
+    tco_5yr_p50_usd: number;
+    tco_5yr_p90_usd: number;
+    lcoe_p50_usd_kwh: number;
+    payback_p50_years: number;
+    replacements_in_horizon: number;
+    bom_breakdown_usd: Record<string, number>;
+    max_5yr_savings_usd: number;
+  };
+  physics_audit: {
+    installer_claimed_life_months: number;
+    physics_eol_months: number;
+    life_gap_months: number;
+    peak_cell_temp_C: number;
+    soh_month_24_pct: number;
+    arrhenius_accel_x: number;
+    thermal_runaway_margin_C: number;
+    reliability_72h_blackout_pct: number;
+    solar_fraction_pct: number;
+    diesel_liters_per_year: number;
+    peak_pv_cell_temp_C: number;
+    effective_daily_cycles: number;
+    peak_load_kw: number;
+    soh_trajectory_months: number[];
+    soh_trajectory_pct: number[];
+  };
+  red_flags: Array<{
+    severity: "CRITICAL" | "WARN" | "PASS";
+    code: string;
+    title: string;
+    detail: string;
+  }>;
+  counter_specs: Array<{
+    label: string;
+    changes: string;
+    capex_usd: number;
+    capex_local: number;
+    eol_months: number;
+    reliability_pct: number;
+    tco_5yr_usd: number;
+    lcoe_usd_kwh: number;
+    savings_vs_quote_5yr_usd: number;
+    run_id: string;
+  }>;
+  bms_calibration?: {
+    mode: string;
+    mae_pct?: number;
+    max_error_pct?: number;
+    n_points?: number;
+    calibrated?: boolean;
+    error?: string;
+  } | null;
+  provenance: {
+    microgrid_run_id: string;
+    battery_run_id: string;
+    economics_run_id: string;
+    claim_ids: string[];
+    solvers: string[];
+  };
 }
 
 export type WorldSceneId =

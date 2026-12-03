@@ -6,12 +6,15 @@ services:
     environment:
       - YMIR_DATABASE_URL=postgresql://ymir:ymir_dev@postgres:5432/ymir_ledger
       - YMIR_REDIS_URL=redis://redis:6379/0
+      - YMIR_REQUIRE_AUTH=false
     volumes:
       - ymir_data:/app/data
       - ymir_exports:/app/exports
     depends_on:
-      - postgres
-      - redis
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
     restart: unless-stopped
 
   postgres:
@@ -20,6 +23,11 @@ services:
       POSTGRES_USER: ymir
       POSTGRES_PASSWORD: ymir_dev
       POSTGRES_DB: ymir_ledger
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ymir -d ymir_ledger"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
     volumes:
       - pg_data:/var/lib/postgresql/data
     restart: unless-stopped

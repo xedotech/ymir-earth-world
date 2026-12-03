@@ -1,10 +1,22 @@
-import React, { useState } from "react";
-import { CheckCircle2, Download, FileCheck, ShieldCheck, Upload, X, XCircle } from "lucide-react";
-import { api } from "../api";
-import type { Claim, RealityGapEntry } from "../types";
+import React, { useEffect, useState } from "react";
+import {
+  CheckCircle2,
+  Cloud,
+  Copy,
+  Download,
+  FileCheck,
+  KeyRound,
+  ShieldCheck,
+  Trash2,
+  Upload,
+  X,
+  XCircle,
+} from "lucide-react";
+import { api, getStoredApiKey, setStoredApiKey } from "../api";
+import type { ApiKeyRecord, Claim, RealityGapEntry } from "../types";
 
 interface ClaimDrawerProps {
-  mode: "claim" | "ledger" | "gap" | "connectors" | null;
+  mode: "claim" | "ledger" | "gap" | "connectors" | "cloud" | null;
   selectedClaim: Claim | null;
   allClaims: Claim[];
   realityGaps: RealityGapEntry[];
@@ -26,11 +38,65 @@ export const ClaimDrawer: React.FC<ClaimDrawerProps> = ({
   const [csvMsg, setCsvMsg] = useState<string>("");
   const [manifestJson, setManifestJson] = useState<string>("");
 
+  // Cloud & API Key Manager States
+  const [keysData, setKeysData] = useState<{
+    require_auth: boolean;
+    database_backend: string;
+    keys: ApiKeyRecord[];
+  } | null>(null);
+  const [ownerName, setOwnerName] = useState<string>("Lab Researcher");
+  const [orgName, setOrgName] = useState<string>("Ymir Partner Lab");
+  const [keyTier, setKeyTier] = useState<string>("T1_VERIFIED_PRO");
+  const [newlyCreatedKey, setNewlyCreatedKey] = useState<ApiKeyRecord | null>(null);
+  const [activeKeyInput, setActiveKeyInput] = useState<string>(() => getStoredApiKey());
+  const [cloudMsg, setCloudMsg] = useState<string>("");
+
+  const refreshKeys = () => {
+    api
+      .listApiKeys()
+      .then(setKeysData)
+      .catch((e) => setCloudMsg(`Error loading keys: ${String(e)}`));
+  };
+
+  useEffect(() => {
+    if (mode === "cloud") {
+      refreshKeys();
+    }
+  }, [mode]);
+
   if (!mode) return null;
 
   const loadManifest = async () => {
     const data = await api.agentToolsManifest();
     setManifestJson(JSON.stringify(data, null, 2));
+  };
+
+  const handleCreateKey = async () => {
+    try {
+      const created = await api.createApiKey(ownerName, orgName, keyTier);
+      setNewlyCreatedKey(created);
+      setCloudMsg(`Issued key ${created.key_id}. Copy and save it now — only the SHA-256 hash is stored.`);
+      refreshKeys();
+    } catch (e) {
+      setCloudMsg(`Failed to create key: ${String(e)}`);
+    }
+  };
+
+  const handleUseKeyInBrowser = (secret: string) => {
+    setStoredApiKey(secret);
+    setActiveKeyInput(secret);
+    navigator.clipboard?.writeText(secret).catch(() => {});
+    setCloudMsg("API key copied and activated for live browser requests (X-Ymir-API-Key).");
+  };
+
+  const handleRevokeKey = async (keyId: string) => {
+    try {
+      await api.revokeApiKey(keyId);
+      setCloudMsg(`Revoked key ${keyId}. Requests with this key will now return HTTP 401.`);
+      refreshKeys();
+    } catch (e) {
+      setCloudMsg(`Revoke failed: ${String(e)}`);
+    }
   };
 
   const handleTamperVerify = async (runId: string, tamper: boolean) => {
@@ -86,6 +152,7 @@ export const ClaimDrawer: React.FC<ClaimDrawerProps> = ({
               {mode === "ledger" && "Append-Only Claim Ledger"}
               {mode === "gap" && "Public Reality-Gap Meter & Field Calibration"}
               {mode === "connectors" && "External AI Agent Connectors (MCP / REST)"}
+              {mode === "cloud" && "API Keys, Multi-Tenant Auth & Cloud Alpha"}
             </div>
             <div style={{ fontSize: 11, color: "var(--ymir-cream-dim)" }}>
               Every numeric figure is solver-authored, unit-checked, and SHA-256 hashed.
@@ -234,7 +301,7 @@ export const ClaimDrawer: React.FC<ClaimDrawerProps> = ({
               </div>
               <p style={{ fontSize: 12, color: "var(--ymir-cream-dim)" }}>
                 External AI agents (Claude, Codex, Gemini, custom researcher agents) connect to{" "}
-                <code className="font-mono">GET /api/agents/tools</code> and execute governed physics packs via{" "}
+                <code className="font-mono">GET /api/agents/tools</code> and execute governed physics packs &amp; EPC quote audits via{" "}
                 <code className="font-mono">POST /api/agents/call</code>. Every tool call is tier-screened and committed to the append-only Claim Ledger.
               </p>
               <pre
@@ -252,9 +319,142 @@ export const ClaimDrawer: React.FC<ClaimDrawerProps> = ({
                   color: "var(--ymir-cyan)",
                 }}
               >
-                {manifestJson || 'Click "Load Live Manifest" to inspect all 19 registered scientific tool contracts.'}
+                {manifestJson || 'Click "Load Live Manifest" to inspect all 20 registered scientific tool contracts.'}
               </pre>
             </div>
+          )}
+
+          {mode === "cloud" && (
+            <>
+              <div className="card">
+                <div className="card-title">
+                  <span><Cloud size={12} /> Cloud Infrastructure Status</span>
+                  <span className="badge badge-calibrated">{keysData?.database_backend || "sqlite-wal"}</span>
+                </div>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
+                  <span className={`badge ${keysData?.require_auth ? "badge-verified" : "badge-warn"}`}>
+                    AUTH: {keysData?.require_auth ? "ENFORCED (YMIR_REQUIRE_AUTH=true)" : "OPEN ALPHA (OPTIONAL KEY)"}
+                  </span>
+                  <span className="badge badge-verified">POSTGRES + SQLITE WAL READY</span>
+                </div>
+                <div style={{ fontSize: 11.5, color: "var(--ymir-cream-dim)", lineHeight: 1.5 }}>
+                  One-click deploy manifests included: <code className="font-mono">render.yaml</code>,{" "}
+                  <code className="font-mono">fly.toml</code>, <code className="font-mono">Dockerfile</code>, and{" "}
+                  <code className="font-mono">docker-compose.yml</code> (PostgreSQL 16 + append-only trigger).
+                </div>
+              </div>
+
+              <div className="card">
+                <div className="card-title">
+                  <span><KeyRound size={12} /> Issue Multi-Tenant API Key</span>
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
+                  <div>
+                    <div className="control-label"><span>Owner</span></div>
+                    <input type="text" value={ownerName} onChange={(e) => setOwnerName(e.target.value)} placeholder="Owner name" />
+                  </div>
+                  <div>
+                    <div className="control-label"><span>Organization</span></div>
+                    <input type="text" value={orgName} onChange={(e) => setOrgName(e.target.value)} placeholder="Organization" />
+                  </div>
+                </div>
+                <div className="control-row">
+                  <div className="control-label"><span>Access Tier</span></div>
+                  <select value={keyTier} onChange={(e) => setKeyTier(e.target.value)}>
+                    <option value="T1_VERIFIED_PRO">T1_VERIFIED_PRO (Full R&D + Quote Audit)</option>
+                    <option value="T0_OPEN">T0_OPEN (Standard Public Quota)</option>
+                  </select>
+                </div>
+                <button className="pill-btn primary" style={{ width: "100%", justifyContent: "center" }} onClick={handleCreateKey}>
+                  <KeyRound size={13} /> Generate SHA-256 API Key
+                </button>
+
+                {newlyCreatedKey?.api_key && (
+                  <div style={{ marginTop: 10, padding: 8, borderRadius: 8, background: "rgba(52, 211, 153, 0.1)", border: "1px solid rgba(52, 211, 153, 0.4)" }}>
+                    <div style={{ fontSize: 10, color: "var(--ymir-green)", fontWeight: 700, marginBottom: 4 }}>
+                      NEW SECRET KEY (SHOWN ONCE):
+                    </div>
+                    <div className="font-mono" style={{ fontSize: 11, wordBreak: "break-all", marginBottom: 6 }}>
+                      {newlyCreatedKey.api_key}
+                    </div>
+                    <button className="pill-btn primary" style={{ fontSize: 11, padding: "4px 8px" }} onClick={() => handleUseKeyInBrowser(newlyCreatedKey.api_key!)}>
+                      <Copy size={12} /> Copy &amp; Activate in Browser
+                    </button>
+                  </div>
+                )}
+
+                <div style={{ marginTop: 10, paddingTop: 8, borderTop: "1px solid rgba(255,255,255,0.08)" }}>
+                  <div className="control-label"><span>Active Browser Header (X-Ymir-API-Key)</span></div>
+                  <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
+                    <input
+                      type="text"
+                      value={activeKeyInput}
+                      onChange={(e) => setActiveKeyInput(e.target.value)}
+                      placeholder="Optional ymir_... key"
+                    />
+                    <button
+                      className="pill-btn"
+                      onClick={() => {
+                        setStoredApiKey(activeKeyInput);
+                        setCloudMsg(activeKeyInput.trim() ? "Saved active X-Ymir-API-Key header." : "Cleared browser API key header.");
+                      }}
+                    >
+                      Apply
+                    </button>
+                  </div>
+                </div>
+                {cloudMsg && <div className="font-mono" style={{ marginTop: 8, fontSize: 11, color: "var(--ymir-cyan)" }}>{cloudMsg}</div>}
+              </div>
+
+              <div className="card">
+                <div className="card-title">
+                  <span>Registered Keys &amp; Call Metering ({keysData?.keys.length || 0})</span>
+                </div>
+                {(keysData?.keys || []).length === 0 ? (
+                  <div style={{ fontSize: 11.5, color: "var(--ymir-cream-dim)" }}>
+                    No API keys issued yet. Generate one above to test metered authentication.
+                  </div>
+                ) : (
+                  (keysData?.keys || []).map((k) => (
+                    <div
+                      key={k.key_id}
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: 8,
+                        padding: "7px 0",
+                        borderBottom: "1px solid rgba(255,255,255,0.06)",
+                        fontSize: 11.5,
+                      }}
+                    >
+                      <div>
+                        <div className="font-mono" style={{ fontSize: 11, color: "var(--ymir-amber)" }}>
+                          {k.key_prefix} · {k.owner_name} ({k.organization})
+                        </div>
+                        <div style={{ display: "flex", gap: 6, marginTop: 3 }}>
+                          <span className={`badge ${k.active ? "badge-verified" : "badge-rejected"}`}>
+                            {k.active ? "ACTIVE" : "REVOKED"}
+                          </span>
+                          <span className="badge badge-calibrated">{k.calls_used} CALLS</span>
+                          <span className="badge badge-speculative">{k.tier}</span>
+                        </div>
+                      </div>
+                      {k.active && (
+                        <button
+                          className="pill-btn"
+                          style={{ padding: "4px 7px", fontSize: 10.5 }}
+                          onClick={() => handleRevokeKey(k.key_id)}
+                          title="Revoke key"
+                        >
+                          <Trash2 size={12} color="#f87171" /> Revoke
+                        </button>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+            </>
           )}
         </div>
       </div>

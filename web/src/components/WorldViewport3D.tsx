@@ -5,7 +5,15 @@ import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { RGBELoader } from "three/examples/jsm/loaders/RGBELoader.js";
+import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type { EarthLocation, PackRunResult, WorldSceneId } from "../types";
+import { createCoastalCampus } from "./coastalCampus";
+
+// CC0 Poly Haven sky photography. Equipment and the surrounding campus are original scene geometry.
+const campusSkyUrl = new URL("../assets/coastal/daylight.hdr", import.meta.url).href;
 
 interface WorldViewport3DProps {
   sceneId: WorldSceneId;
@@ -17,6 +25,13 @@ interface WorldViewport3DProps {
   activeResult: PackRunResult | null;
   underfillEnabled?: boolean;
   aoaDeg?: number;
+  sunHour?: number;
+  weatherEnabled?: boolean;
+  walkMode?: boolean;
+  onToggleWalkMode?: () => void;
+  customModelUrl?: string | null;
+  exportGlbRef?: React.MutableRefObject<(() => void) | null>;
+  onStudioToast?: (msg: string) => void;
 }
 
 function latLonToVec3(lat: number, lon: number, radius: number): THREE.Vector3 {
@@ -347,8 +362,22 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
   activeResult,
   underfillEnabled = false,
   aoaDeg = 5.5,
+  sunHour = 13.5,
+  weatherEnabled = true,
+  walkMode = false,
+  onToggleWalkMode,
+  customModelUrl = null,
+  exportGlbRef,
+  onStudioToast,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
+  const customGroupRef = useRef<THREE.Group | null>(null);
+  const camControlsRef = useRef<{
+    camera: THREE.PerspectiveCamera;
+    controls: OrbitControls;
+    defaultPos: THREE.Vector3;
+    defaultTarget: THREE.Vector3;
+  } | null>(null);
   const stateRef = useRef({
     timeProgress,
     isPlaying,
@@ -356,47 +385,97 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     selectedLocation,
     underfillEnabled,
     aoaDeg,
+    sunHour,
+    weatherEnabled,
+    walkMode,
+    onToggleWalkMode,
+    onStudioToast,
   });
-  stateRef.current = { timeProgress, isPlaying, activeResult, selectedLocation, underfillEnabled, aoaDeg };
+  stateRef.current = {
+    timeProgress,
+    isPlaying,
+    activeResult,
+    selectedLocation,
+    underfillEnabled,
+    aoaDeg,
+    sunHour,
+    weatherEnabled,
+    walkMode,
+    onToggleWalkMode,
+    onStudioToast,
+  };
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
 
+    const outdoorCampus = sceneId === "microgrid";
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(el.clientWidth, el.clientHeight);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.15;
+    renderer.toneMappingExposure = outdoorCampus ? 1.02 : 1.15;
     el.innerHTML = "";
     el.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    scene.fog = new THREE.FogExp2(0x100905, sceneId === "earth" ? 0.012 : 0.028);
+    scene.fog = outdoorCampus ? new THREE.Fog(0xaabcc0, 20, 110) :
+      new THREE.FogExp2(0x100905, sceneId === "earth" ? 0.012 : 0.028);
 
-    // HDR Studio PBR reflections via RoomEnvironment!
     const pmrem = new THREE.PMREMGenerator(renderer);
-    scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    const room = new RoomEnvironment();
+    let environment = pmrem.fromScene(room, 0.04);
+    room.dispose();
+    scene.environment = environment.texture;
+    let sky: THREE.DataTexture | null = null;
+    let disposed = false;
+    let disposeCampus: (() => void) | undefined;
+    if (outdoorCampus) {
+      scene.background = new THREE.Color(0xacc2c8);
+      scene.backgroundIntensity = 0.94;
+      scene.backgroundRotation.y = -0.55;
+      scene.environmentRotation.y = -0.55;
+      scene.environmentIntensity = 0.52;
+      new RGBELoader().load(campusSkyUrl, (texture) => {
+        if (disposed) { texture.dispose(); return; }
+        sky = texture;
+        sky.mapping = THREE.EquirectangularReflectionMapping;
+        const daylight = pmrem.fromEquirectangular(sky);
+        environment.dispose();
+        environment = daylight;
+        scene.background = sky;
+        scene.environment = daylight.texture;
+      });
+    }
 
     const camera = new THREE.PerspectiveCamera(44, el.clientWidth / el.clientHeight, 0.1, 220);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.06;
     controls.maxDistance = 36;
-    controls.minDistance = 2.2;
+    controls.minDistance = 0.35;
 
     // Post-processing UnrealBloomPass for cinematic laser / thermal / plasma glow
     const composer = new EffectComposer(renderer);
+    if (outdoorCampus && renderer.getPixelRatio() <= 1.5) {
+      composer.renderTarget1.samples = Math.min(2, renderer.capabilities.maxSamples);
+      composer.renderTarget2.samples = composer.renderTarget1.samples;
+    }
     composer.addPass(new RenderPass(scene, camera));
-    const bloom = new UnrealBloomPass(new THREE.Vector2(el.clientWidth, el.clientHeight), 0.42, 0.45, 0.72);
+    const viewport = new THREE.Vector2(el.clientWidth, el.clientHeight);
+    const bloom = new UnrealBloomPass(viewport, outdoorCampus ? 0.13 : 0.42, 0.45, outdoorCampus ? 1.12 : 0.72);
     composer.addPass(bloom);
+    const outputPass = outdoorCampus ? new OutputPass() : undefined;
+    if (outputPass) composer.addPass(outputPass);
 
     // Three-point physical studio + sun shadows
-    scene.add(new THREE.HemisphereLight(0xffe7c2, 0x1a120b, 0.65));
-    const sun = new THREE.DirectionalLight(0xfff1d6, 2.4);
-    sun.position.set(10, 14, 9);
+    const hemi = new THREE.HemisphereLight(outdoorCampus ? 0xc7d8ef : 0xffe7c2, outdoorCampus ? 0x75644a : 0x1a120b, outdoorCampus ? 0.88 : 0.65);
+    scene.add(hemi);
+    const sun = new THREE.DirectionalLight(outdoorCampus ? 0xffe4bd : 0xfff1d6, outdoorCampus ? 2.55 : 2.4);
+    if (outdoorCampus) sun.position.set(-11, 9, 10);
+    else sun.position.set(10, 14, 9);
     sun.castShadow = true;
     sun.shadow.mapSize.set(1024, 1024);
     sun.shadow.camera.near = 1;
@@ -407,7 +486,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     sun.shadow.camera.bottom = -12;
     scene.add(sun);
 
-    const cyanRim = new THREE.DirectionalLight(0x4fd1e0, 1.1);
+    const cyanRim = new THREE.DirectionalLight(outdoorCampus ? 0xbacfe4 : 0x4fd1e0, outdoorCampus ? 0.24 : 1.1);
     cyanRim.position.set(-10, 6, -8);
     scene.add(cyanRim);
 
@@ -423,7 +502,51 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       starPos[i * 3 + 2] = r * Math.sin(ph) * Math.sin(th);
     }
     starGeo.setAttribute("position", new THREE.BufferAttribute(starPos, 3));
-    scene.add(new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xf9f0e0, size: 0.14, transparent: true, opacity: 0.55 })));
+    let starPoints: THREE.Points | null = null;
+    if (outdoorCampus) {
+      starGeo.dispose();
+    } else {
+      starPoints = new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xf9f0e0, size: 0.14, transparent: true, opacity: 0.55 }));
+      scene.add(starPoints);
+    }
+
+    // Dynamic Climate Weather System (Rain / Harmattan Desert Dust / Subpolar Snow / Breeze)
+    const locForWeather = selectedLocation;
+    const weatherKind: "rain" | "dust" | "snow" | "clear" = !locForWeather || sceneId === "earth"
+      ? "clear"
+      : locForWeather.ambient_temp_mean_C <= 10.0
+      ? "snow"
+      : locForWeather.relative_humidity_pct >= 76.0
+      ? "rain"
+      : locForWeather.dust_soiling_loss_pct >= 7.0 && locForWeather.relative_humidity_pct < 55.0
+      ? "dust"
+      : "clear";
+
+    const weatherCount = weatherKind === "clear" ? 180 : 680;
+    const weatherGeo = new THREE.BufferGeometry();
+    const weatherArr = new Float32Array(weatherCount * 3);
+    for (let i = 0; i < weatherCount; i++) {
+      weatherArr[i * 3] = (Math.random() - 0.5) * 24;
+      weatherArr[i * 3 + 1] = Math.random() * 11;
+      weatherArr[i * 3 + 2] = (Math.random() - 0.5) * 24;
+    }
+    weatherGeo.setAttribute("position", new THREE.BufferAttribute(weatherArr, 3));
+    const weatherMat = new THREE.PointsMaterial({
+      color: weatherKind === "rain" ? 0xa5e8ff : weatherKind === "dust" ? 0xd9a05b : weatherKind === "snow" ? 0xeef8ff : 0xf9e6c4,
+      size: weatherKind === "rain" ? 0.085 : weatherKind === "dust" ? 0.11 : weatherKind === "snow" ? 0.12 : 0.055,
+      transparent: true,
+      opacity: weatherKind === "clear" ? 0.25 : weatherKind === "rain" ? 0.62 : 0.54,
+      depthWrite: false,
+    });
+    const weatherPoints = new THREE.Points(weatherGeo, weatherMat);
+    weatherPoints.visible = sceneId !== "earth";
+    scene.add(weatherPoints);
+
+    // Custom User-Dropped .GLB/.GLTF Model Mount Group
+    const customGroup = new THREE.Group();
+    customGroup.name = "YmirCustomImportedModel";
+    scene.add(customGroup);
+    customGroupRef.current = customGroup;
 
     let onTick: (t: number, dt: number) => void = () => {};
     const clickableMeshes: Array<{ mesh: THREE.Object3D; locId: string }> = [];
@@ -515,28 +638,20 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         satGroup.lookAt(0, 0, 0);
       };
     } else if (sceneId === "microgrid") {
-      // Unobstructed heroic elevated architectural angle — NO giant foreground box!
-      camera.position.set(0.4, 6.2, 11.4);
-      controls.target.set(0, 0.7, -0.4);
-
-      const floorTex = createConcreteFloorTexture("#d48a28");
-      const ground = new THREE.Mesh(
-        new THREE.PlaneGeometry(28, 28),
-        new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.78, metalness: 0.15 })
-      );
-      ground.rotation.x = -Math.PI / 2;
-      ground.receiveShadow = true;
-      scene.add(ground);
+      camera.position.set(6.8, 3.45, 11.9);
+      controls.target.set(0, 1.15, -1.1);
+      disposeCampus = createCoastalCampus(scene, Math.min(8, renderer.capabilities.getMaxAnisotropy()));
 
       // Detailed Solar PV Farm (center-left, textured mono-Si cells + brushed aluminum racking)
       const pvTex = createSolarCellTexture();
-      const pvMat = new THREE.MeshStandardMaterial({ map: pvTex, metalness: 0.6, roughness: 0.22 });
+      const pvMat = new THREE.MeshStandardMaterial({ map: pvTex, metalness: 0.24, roughness: 0.29 });
       const frameMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.85, roughness: 0.25 });
       for (let row = 0; row < 2; row++) {
         for (let col = 0; col < 3; col++) {
           const px = -3.4 + col * 1.85;
           const pz = -0.3 + row * 1.9;
-          const panel = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.07, 1.05), pvMat);
+          const panel = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.07, 1.05),
+            [frameMat, frameMat, pvMat, frameMat, frameMat, frameMat]);
           panel.position.set(px, 0.82, pz);
           panel.rotation.x = 0.34;
           panel.castShadow = true;
@@ -565,34 +680,35 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         roughness: 0.2,
       });
       for (let i = 0; i < 4; i++) {
-        const strip = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.95, 0.06), rackGlowMat);
+        const strip = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.38, 0.037), rackGlowMat);
         strip.position.set(1.4 + i * 0.6, 0.8, 1.34);
         scene.add(strip);
       }
 
-      // Glass-fronted R&D Clinic Facility tucked cleanly in the BACK (-Z) so it frames the scene!
+      // Recessed glass and a light roof frame the equipment yard.
       const clinicBody = new THREE.Mesh(
         new THREE.BoxGeometry(5.6, 2.2, 2.4),
-        new THREE.MeshStandardMaterial({ color: 0x2d241e, roughness: 0.6, metalness: 0.2 })
+        new THREE.MeshStandardMaterial({ color: 0xb4ac9b, roughness: 0.74, metalness: 0.04 })
       );
       clinicBody.position.set(0.2, 1.1, -4.0);
       clinicBody.castShadow = true;
       clinicBody.receiveShadow = true;
       const glassFacade = new THREE.Mesh(
         new THREE.BoxGeometry(4.8, 1.3, 0.08),
-        new THREE.MeshStandardMaterial({ color: 0x4fd1e0, emissive: 0x164e63, emissiveIntensity: 0.65, roughness: 0.1, metalness: 0.85 })
+        new THREE.MeshPhysicalMaterial({ color: 0x344953, roughness: 0.22, metalness: 0.35, clearcoat: 0.8 })
       );
       glassFacade.position.set(0.2, 1.15, -2.79);
-      const roofBeacon = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.12, 2.6), new THREE.MeshStandardMaterial({ color: 0xd48a28, metalness: 0.7, roughness: 0.25 }));
-      roofBeacon.position.set(0.2, 2.25, -4.0);
-      scene.add(clinicBody, glassFacade, roofBeacon);
+      const roofCap = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.12, 2.6), new THREE.MeshStandardMaterial({ color: 0xbcb9a7, metalness: 0.2, roughness: 0.65 }));
+      roofCap.position.set(0.2, 2.25, -4.0);
+      roofCap.castShadow = true;
+      scene.add(clinicBody, glassFacade, roofCap);
 
       // Inverter & Diesel Backup Station cleanly positioned at front-left & center
       const invMat = new THREE.MeshStandardMaterial({ color: 0xd48a28, metalness: 0.7, roughness: 0.25 });
       const inverter = new THREE.Mesh(new THREE.BoxGeometry(0.85, 1.15, 0.65), invMat);
       inverter.position.set(0.2, 0.58, 2.2);
       inverter.castShadow = true;
-      const genMat = new THREE.MeshStandardMaterial({ color: 0xc75b17, emissive: 0x000000, metalness: 0.5, roughness: 0.4 });
+      const genMat = new THREE.MeshStandardMaterial({ color: 0x9d713b, emissive: 0x000000, metalness: 0.32, roughness: 0.55 });
       const dieselGen = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.9, 0.85), genMat);
       dieselGen.position.set(-2.4, 0.45, 3.1);
       dieselGen.castShadow = true;
@@ -609,7 +725,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       });
       const pulseSpheres: THREE.Mesh[] = [];
       for (let i = 0; i < 14; i++) {
-        const sp = new THREE.Mesh(new THREE.SphereGeometry(0.08, 12, 12), new THREE.MeshBasicMaterial({ color: 0x4fd1e0 }));
+        const sp = new THREE.Mesh(new THREE.SphereGeometry(0.046, 10, 8), new THREE.MeshBasicMaterial({ color: 0x4fd1e0 }));
         scene.add(sp);
         pulseSpheres.push(sp);
       }
@@ -973,10 +1089,53 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       };
     }
 
+    const defaultPos = camera.position.clone();
+    const defaultTarget = controls.target.clone();
+    camControlsRef.current = { camera, controls, defaultPos, defaultTarget };
+
+    if (exportGlbRef) {
+      exportGlbRef.current = () => {
+        const exporter = new GLTFExporter();
+        const prevStar = starPoints ? starPoints.visible : false;
+        const prevWeather = weatherPoints.visible;
+        if (starPoints) starPoints.visible = false;
+        weatherPoints.visible = false;
+        exporter.parse(
+          scene,
+          (result) => {
+            if (starPoints) starPoints.visible = prevStar;
+            weatherPoints.visible = prevWeather;
+            if (result instanceof ArrayBuffer) {
+              const blob = new Blob([result], { type: "model/gltf-binary" });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = `ymir_world_${sceneId}.glb`;
+              a.click();
+              window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+              stateRef.current.onStudioToast?.(`Exported ymir_world_${sceneId}.glb for Unreal Engine 5 / Blender`);
+            }
+          },
+          (err) => {
+            if (starPoints) starPoints.visible = prevStar;
+            weatherPoints.visible = prevWeather;
+            stateRef.current.onStudioToast?.(`GLB export error: ${String(err)}`);
+          },
+          { binary: true, onlyVisible: true }
+        );
+      };
+    }
+
     const keys = new Set<string>();
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.tagName === "INPUT" || (e.target as HTMLElement)?.tagName === "SELECT") return;
-      keys.add(e.key.toLowerCase());
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+      const k = e.key.toLowerCase();
+      if (k === "f" && !e.repeat) {
+        stateRef.current.onToggleWalkMode?.();
+        return;
+      }
+      keys.add(k);
     };
     const onKeyUp = (e: KeyboardEvent) => keys.delete(e.key.toLowerCase());
     window.addEventListener("keydown", onKeyDown);
@@ -1011,31 +1170,125 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     const clock = new THREE.Clock();
     const forward = new THREE.Vector3();
     const right = new THREE.Vector3();
+    const dayFogColor = new THREE.Color(0xaabcc0);
+    const dustFogColor = new THREE.Color(0xc5a882);
+    const duskFogColor = new THREE.Color(0xc7895c);
+    const nightFogColor = new THREE.Color(0x0b1220);
+    const workColor = new THREE.Color();
 
     const animate = () => {
       rafId = requestAnimationFrame(animate);
       const dt = Math.min(clock.getDelta(), 0.05);
       const t = clock.elapsedTime;
+      const st = stateRef.current;
 
-      const moveSpeed = 5.5 * dt;
+      // 1. Dynamic Day / Night Solar Elevation & Atmosphere Lighting
+      if (sceneId !== "earth") {
+        const hr = st.sunHour ?? 13.5;
+        const sunAngle = ((hr - 6.0) / 12.0) * Math.PI; // 0 at 6:00, PI/2 at 12:00, PI at 18:00
+        const elev = Math.sin(sunAngle);
+        const daylight = THREE.MathUtils.clamp((elev + 0.12) / 1.12, 0, 1);
+        const twilight = Math.exp(-Math.pow((elev - 0.06) / 0.24, 2));
+
+        const sunR = 16.0;
+        sun.position.set(
+          -Math.cos(sunAngle) * sunR,
+          Math.max(1.8, elev * sunR + 2.5),
+          8.5 + Math.sin(sunAngle) * 3.5
+        );
+
+        if (outdoorCampus) {
+          sun.intensity = 0.28 + daylight * 2.45;
+          hemi.intensity = 0.22 + daylight * 0.72;
+          cyanRim.intensity = 0.18 + (1 - daylight) * 0.48;
+          scene.backgroundIntensity = 0.12 + daylight * 0.88;
+          scene.environmentIntensity = 0.16 + daylight * 0.42;
+          renderer.toneMappingExposure = 0.86 + daylight * 0.20;
+          sun.color.setRGB(
+            1.0 - (1 - daylight) * 0.35 + twilight * 0.15,
+            0.76 + daylight * 0.16 - twilight * 0.18,
+            0.62 + daylight * 0.18 - twilight * 0.28 + (1 - daylight) * 0.3
+          );
+          if (scene.fog instanceof THREE.Fog) {
+            const baseDay = weatherKind === "dust" && st.weatherEnabled ? dustFogColor : dayFogColor;
+            workColor.copy(nightFogColor).lerp(baseDay, daylight).lerp(duskFogColor, twilight * 0.55);
+            scene.fog.color.copy(workColor);
+          }
+        } else {
+          sun.intensity = 0.8 + daylight * 1.85;
+          hemi.intensity = 0.35 + daylight * 0.38;
+        }
+      }
+
+      // 2. Dynamic Earth Climate Weather Particles (Rain / Harmattan Dust / Snow / Breeze)
+      const showWeather = Boolean(st.weatherEnabled) && sceneId !== "earth";
+      weatherPoints.visible = showWeather;
+      if (showWeather) {
+        const posAttr = weatherGeo.getAttribute("position") as THREE.BufferAttribute;
+        const arr = posAttr.array as Float32Array;
+        const wind = (st.selectedLocation?.wind_speed_m_s ?? 3.5) * 0.35;
+        for (let i = 0; i < weatherCount; i++) {
+          const idx = i * 3;
+          if (weatherKind === "rain") {
+            arr[idx] += wind * dt * 1.1;
+            arr[idx + 1] -= 13.5 * dt;
+          } else if (weatherKind === "dust") {
+            arr[idx] += (wind * 2.4 + 1.2) * dt;
+            arr[idx + 1] += Math.sin(t * 1.6 + i) * 0.22 * dt - 0.18 * dt;
+            arr[idx + 2] += Math.cos(t * 0.9 + i) * 0.45 * dt;
+          } else if (weatherKind === "snow") {
+            arr[idx] += (wind * 0.6 + Math.sin(t + i) * 0.3) * dt;
+            arr[idx + 1] -= 1.45 * dt;
+          } else {
+            arr[idx] += wind * 0.22 * dt;
+            arr[idx + 1] += Math.sin(t * 0.8 + i) * 0.08 * dt;
+          }
+          if (arr[idx + 1] < 0.05) arr[idx + 1] = 10.5;
+          if (arr[idx + 1] > 11.2) arr[idx + 1] = 0.2;
+          if (arr[idx] > 12) arr[idx] = -12;
+          if (arr[idx] < -12) arr[idx] = 12;
+          if (arr[idx + 2] > 12) arr[idx + 2] = -12;
+          if (arr[idx + 2] < -12) arr[idx + 2] = 12;
+        }
+        posAttr.needsUpdate = true;
+      }
+
+      // 3. Camera Navigation (Orbit Fly vs First-Person Eye-Level Walk Mode)
+      const isWalk = Boolean(st.walkMode) && sceneId !== "earth";
+      const moveSpeed = (isWalk ? 3.8 : 5.5) * dt;
       if (keys.size > 0) {
         camera.getWorldDirection(forward);
+        if (isWalk) {
+          forward.y = 0;
+          if (forward.lengthSq() > 1e-6) forward.normalize();
+        }
         right.crossVectors(forward, camera.up).normalize();
-        if (keys.has("w")) {
+        let moved = false;
+        if (keys.has("w") || keys.has("arrowup")) {
           camera.position.addScaledVector(forward, moveSpeed);
           controls.target.addScaledVector(forward, moveSpeed);
+          moved = true;
         }
-        if (keys.has("s")) {
+        if (keys.has("s") || keys.has("arrowdown")) {
           camera.position.addScaledVector(forward, -moveSpeed);
           controls.target.addScaledVector(forward, -moveSpeed);
+          moved = true;
         }
-        if (keys.has("a")) {
+        if (keys.has("a") || keys.has("arrowleft")) {
           camera.position.addScaledVector(right, -moveSpeed);
           controls.target.addScaledVector(right, -moveSpeed);
+          moved = true;
         }
-        if (keys.has("d")) {
+        if (keys.has("d") || keys.has("arrowright")) {
           camera.position.addScaledVector(right, moveSpeed);
           controls.target.addScaledVector(right, moveSpeed);
+          moved = true;
+        }
+        if (isWalk) {
+          const bob = moved ? Math.sin(t * 9.5) * 0.035 : 0;
+          const prevY = camera.position.y;
+          camera.position.y = 1.65 + bob;
+          controls.target.y += camera.position.y - prevY;
         }
       }
 
@@ -1051,11 +1304,91 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("resize", onResize);
       renderer.domElement.removeEventListener("click", onClick);
+      disposed = true;
+      camControlsRef.current = null;
+      customGroupRef.current = null;
+      if (exportGlbRef) exportGlbRef.current = null;
+      weatherGeo.dispose();
+      weatherMat.dispose();
       controls.dispose();
+      disposeCampus?.();
+      bloom.dispose();
+      outputPass?.dispose();
+      composer.dispose();
+      sky?.dispose();
+      environment.dispose();
       pmrem.dispose();
       renderer.dispose();
+      renderer.domElement.remove();
     };
   }, [sceneId, locations, selectedLocation?.location_id]);
+
+  // Smooth First-Person Lab Walk-Around Mode toggle (without rebuilding Three.js scene)
+  useEffect(() => {
+    const cc = camControlsRef.current;
+    if (!cc || sceneId === "earth") return;
+    if (walkMode) {
+      cc.camera.position.set(sceneId === "microgrid" ? 0.8 : 0.0, 1.65, sceneId === "microgrid" ? 5.6 : 4.6);
+      cc.controls.target.set(sceneId === "microgrid" ? 0.4 : 0.0, 1.45, sceneId === "microgrid" ? 3.8 : 2.8);
+      cc.controls.maxDistance = 4.5;
+      cc.controls.minDistance = 0.25;
+      cc.controls.update();
+    } else {
+      cc.camera.position.copy(cc.defaultPos);
+      cc.controls.target.copy(cc.defaultTarget);
+      cc.controls.maxDistance = 36;
+      cc.controls.minDistance = 0.35;
+      cc.controls.update();
+    }
+  }, [walkMode, sceneId]);
+
+  // Custom .GLB / .GLTF 3D Asset Loader (auto-scaled & grounded in the live scene!)
+  useEffect(() => {
+    const grp = customGroupRef.current;
+    if (!grp) return;
+    while (grp.children.length > 0) {
+      grp.remove(grp.children[0]);
+    }
+    if (!customModelUrl) return;
+
+    let cancelled = false;
+    const loader = new GLTFLoader();
+    loader.load(
+      customModelUrl,
+      (gltf) => {
+        if (cancelled) return;
+        const model = gltf.scene;
+        const box = new THREE.Box3().setFromObject(model);
+        const size = box.getSize(new THREE.Vector3());
+        const center = box.getCenter(new THREE.Vector3());
+        const maxDim = Math.max(size.x, size.y, size.z, 0.01);
+        const scale = 2.6 / maxDim;
+        model.scale.setScalar(scale);
+        model.position.set(
+          -center.x * scale + (sceneId === "microgrid" ? 0.0 : 0.0),
+          -box.min.y * scale + 0.02,
+          -center.z * scale + (sceneId === "microgrid" ? 3.2 : 1.6)
+        );
+        model.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) {
+            obj.castShadow = true;
+            obj.receiveShadow = true;
+          }
+        });
+        grp.add(model);
+        stateRef.current.onStudioToast?.("Loaded custom 3D .GLB/.GLTF asset into live Ymir World viewport");
+      },
+      undefined,
+      (err) => {
+        if (!cancelled) {
+          stateRef.current.onStudioToast?.(`Could not load 3D model: ${String(err)}`);
+        }
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [customModelUrl, sceneId]);
 
   return <div ref={containerRef} className="viewport-layer" />;
 };
