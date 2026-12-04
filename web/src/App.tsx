@@ -67,6 +67,8 @@ import type {
   PackRunResult,
   PerfMetrics,
   PhotorealisticDiagnostics,
+  PhotorealisticPreset,
+  PhotorealisticQuality,
   QuoteAuditResult,
   RealEarthSiteTwin,
   RealityGapEntry,
@@ -144,11 +146,13 @@ export const App: React.FC = () => {
   >("none");
   const [photoAssetId, setPhotoAssetId] = useState<number>(DEFAULT_GOOGLE_3D_TILES_ASSET_ID);
   const [photoRetryNonce, setPhotoRetryNonce] = useState<number>(0);
+  const [photoQuality, setPhotoQuality] = useState<PhotorealisticQuality>("balanced");
   const [photoDiag, setPhotoDiag] = useState<PhotorealisticDiagnostics>(() =>
     createMissingTokenDiagnostics()
   );
   const photoFlyToStationRef = useRef<((station: InspectableStation) => void) | null>(null);
   const photoFlyToWaypointRef = useRef<((idx: number) => void) | null>(null);
+  const photoFlyToPresetRef = useRef<((preset: PhotorealisticPreset) => void) | null>(null);
   const photoResetViewRef = useRef<(() => void) | null>(null);
 
   // Real EPC Quote & BMS Underwriting States
@@ -220,6 +224,16 @@ export const App: React.FC = () => {
   const [customPackId, setCustomPackId] = useState<string>("cfd_navier_stokes_2d");
   const [earthSearch, setEarthSearch] = useState<string>("San Francisco — Embarcadero & Ferry Building");
   const [siteTwin, setSiteTwin] = useState<RealEarthSiteTwin | null>(null);
+  const districtGeometry = siteTwin?.geometry_source ??
+    (siteTwin?.district_id === "sf_embarcadero" ? "curated_osm" : siteTwin?.osm_live ? "live_osm" : "synthetic_preview");
+  const districtHasMappedGeometry = districtGeometry === "curated_osm" || districtGeometry === "live_osm";
+  const districtHasSolverStation = Boolean(siteTwin?.inspectable_stations?.length);
+  const districtGeometryLabel = {
+    curated_osm: "Curated OSM district",
+    live_osm: "Mapped OSM geometry",
+    no_mapped_features: "No mapped geometry in this area",
+    synthetic_preview: "Generated preview geometry",
+  }[districtGeometry];
   const [siteLabel, setSiteLabel] = useState<string>("San Francisco — Embarcadero & Ferry Building");
   const [coupledChains, setCoupledChains] = useState<CoupledChainMeta[]>([]);
   const [selectedChain, setSelectedChain] = useState<string>("atomic_to_grid_economics");
@@ -446,30 +460,20 @@ export const App: React.FC = () => {
         if (mySeq !== reqSeqRef.current) return;
         setActiveResult(res);
       } else if (sc === "real_earth") {
-        const twin =
-          twinOverride ||
-          (await api.siteTwin(siteTwin?.lat ?? 37.7953, siteTwin?.lon ?? -122.3942, 340));
+        const twin = twinOverride ?? siteTwin ?? (await api.siteTwin(37.7953, -122.3942, 340));
         if (mySeq !== reqSeqRef.current) return;
         setSiteTwin(twin);
         const primaryStation = twin.inspectable_stations?.[0];
-        const res = primaryStation
-          ? await api.runPack(primaryStation.pack_id, {
-              ...primaryStation.spec,
-              ambient_temp_C: twin.ambient_temp_C,
-              wind_speed_m_s: twin.wind_speed_m_s,
-            })
-          : await api.runPack("energy_microgrid", {
-              location_id: `custom_${twin.lat.toFixed(2)}_${twin.lon.toFixed(2)}`,
-              location_name: twin.name || siteLabel,
-              latitude: twin.lat,
-              longitude: twin.lon,
-              altitude_m: twin.elevation_m,
-              ambient_temp_C: twin.ambient_temp_C,
-              wind_speed_m_s: twin.wind_speed_m_s,
-              pv_kwp: Math.max(10, Math.min(450, Math.round((twin.total_rooftop_pv_kwp || 85) * 0.25))),
-              battery_kwh: Math.max(20, Math.min(900, Math.round((twin.total_rooftop_pv_kwp || 85) * 0.5))),
-              daily_load_kwh: Math.max(30, Math.min(1200, Math.round((twin.total_rooftop_pv_kwp || 85) * 0.85))),
-            });
+        if (!primaryStation) {
+          setActiveResult(null);
+          showStudioToast("This location has no site solver station.");
+          return;
+        }
+        const res = await api.runPack(primaryStation.pack_id, {
+          ...primaryStation.spec,
+          ambient_temp_C: twin.ambient_temp_C,
+          wind_speed_m_s: twin.wind_speed_m_s,
+        });
         if (mySeq !== reqSeqRef.current) return;
         setActiveResult(res);
       } else if (sc === "earth") {
@@ -534,52 +538,56 @@ export const App: React.FC = () => {
     runCurrentScene(nextScene, selectedLocId);
   };
 
+  const showEarthDistrict = (twin: RealEarthSiteTwin, name: string) => {
+    setSiteTwin(twin);
+    setSiteLabel(name);
+    setSceneId("real_earth");
+    setLeftTab("lab");
+    setAutoWalk(false);
+    setActiveResult(null);
+  };
+
   const handleSelectLocation = async (locId: string, fetchLive = false) => {
+    const mySeq = ++reqSeqRef.current;
     setSelectedLocId(locId);
+    setBusy(true);
+    setErrorMsg("");
     try {
       const loc = await api.location(locId, fetchLive);
+      if (mySeq !== reqSeqRef.current) return;
       setLiveLoc(loc);
-      setSiteLabel(`${loc.name}, ${loc.country}`);
-      api.siteTwin(loc.latitude, loc.longitude, 200).then(setSiteTwin).catch(() => {});
-    } catch {
-      /* fallback to boot list */
+      if (sceneId === "real_earth") {
+        const twin = await api.siteTwin(loc.latitude, loc.longitude, 200);
+        if (mySeq !== reqSeqRef.current) return;
+        showEarthDistrict(twin, loc.country ? `${loc.name}, ${loc.country}` : loc.name);
+      }
+    } catch (e) {
+      if (sceneId === "real_earth" && mySeq === reqSeqRef.current) setErrorMsg(String(e));
+    } finally {
+      if (mySeq === reqSeqRef.current) setBusy(false);
     }
-    runCurrentScene(sceneId, locId);
+    if (sceneId !== "real_earth" && mySeq === reqSeqRef.current) await runCurrentScene(sceneId, locId);
   };
 
   const handleLoadEarthPlace = async (queryOverride?: string) => {
     const q = (queryOverride ?? earthSearch).trim();
     if (!q) return;
+    const mySeq = ++reqSeqRef.current;
     setBusy(true);
     setErrorMsg("");
     try {
       const geo = await api.geocode(q);
+      if (mySeq !== reqSeqRef.current) return;
       const top = geo.results[0];
       if (!top) throw new Error("No coordinates found.");
       const twin = await api.siteTwin(top.lat, top.lon, 200);
-      setSiteTwin(twin);
-      setSiteLabel(top.name);
-      setSceneId("real_earth");
-      const sitePv = Math.max(5, Math.min(450, Math.round((twin.total_rooftop_pv_kwp || 60) * 0.25)));
-      const res = await api.runPack("energy_microgrid", {
-        location_id: `custom_${twin.lat.toFixed(2)}_${twin.lon.toFixed(2)}`,
-        location_name: top.name,
-        latitude: twin.lat,
-        longitude: twin.lon,
-        altitude_m: twin.elevation_m,
-        ambient_temp_C: twin.ambient_temp_C,
-        wind_speed_m_s: twin.wind_speed_m_s,
-        pv_kwp: sitePv,
-        battery_kwh: sitePv * 2,
-        daily_load_kwh: sitePv * 3.8,
-      });
-      setActiveResult(res);
-      refreshClaims();
-      showStudioToast(`Loaded 3D Real-Earth twin for ${top.name} (${twin.building_count} buildings)`);
+      if (mySeq !== reqSeqRef.current) return;
+      showEarthDistrict(twin, top.name);
+      showStudioToast(`Loaded ${top.name}`);
     } catch (e) {
-      setErrorMsg(String(e));
+      if (mySeq === reqSeqRef.current) setErrorMsg(String(e));
     } finally {
-      setBusy(false);
+      if (mySeq === reqSeqRef.current) setBusy(false);
     }
   };
 
@@ -926,7 +934,7 @@ export const App: React.FC = () => {
       const next = !prev;
       if (next) {
         setWalkMode(true);
-        showStudioToast("Continuous Ground-Level Walkthrough started along Embarcadero route");
+        showStudioToast("Guided district walkthrough started");
       } else {
         showStudioToast("Guided Walkthrough paused");
       }
@@ -1055,11 +1063,13 @@ export const App: React.FC = () => {
             tokenSource={activeIonTokenSource === "none" ? "masked_input" : activeIonTokenSource}
             assetId={photoAssetId}
             sunHour={sunHour}
+            sseQuality={photoQuality}
             selectedStationId={inspectedStation?.id ?? null}
             onInspectStation={handleInspectStation}
             onDiagnosticsChange={setPhotoDiag}
             flyToStationRef={photoFlyToStationRef}
             flyToWaypointRef={photoFlyToWaypointRef}
+            flyToPresetRef={photoFlyToPresetRef}
             resetViewRef={photoResetViewRef}
           />
         </Suspense>
@@ -1082,7 +1092,7 @@ export const App: React.FC = () => {
           autoWalk={autoWalk}
           onAutoWalkEnd={() => {
             setAutoWalk(false);
-            showStudioToast("Continuous Embarcadero walkthrough complete");
+            showStudioToast("Guided district walkthrough complete");
           }}
           audioEnabled={audioEnabled}
           selectedStationId={inspectedStation?.id ?? null}
@@ -1159,16 +1169,76 @@ export const App: React.FC = () => {
                 ? `${photoDiag.visibleContentTiles} visible tiles · Google attribution shown`
                 : `${siteTwin?.lat.toFixed(4) ?? "37.7953"}°, ${siteTwin?.lon.toFixed(4) ?? "-122.3942"}°`}
             </span>
-            <div style={{ display: "inline-flex", gap: 4, marginLeft: "auto" }}>
+            <div style={{ display: "inline-flex", flexWrap: "wrap", gap: 4, marginLeft: "auto" }}>
               {isPhotorealisticCanvasActive && (
-                <button
-                  className="pill-btn"
-                  style={{ padding: "2px 7px", fontSize: 10 }}
-                  onClick={() => photoResetViewRef.current?.()}
-                  title="Re-center camera on San Francisco Embarcadero & Ferry Building"
-                >
-                  <MapPin size={10} color="#4fd1e0" /> Embarcadero
-                </button>
+                <>
+                  {siteTwin?.district_id === "sf_embarcadero" ? (
+                    <>
+                      <button
+                        className="pill-btn"
+                        style={{ padding: "2px 7px", fontSize: 10 }}
+                        onClick={() => photoFlyToPresetRef.current?.("skyline")}
+                        title="Frame Ferry Building & Downtown SF Skyline"
+                        data-testid="btn-photo-preset-skyline"
+                      >
+                        <MapPin size={10} color="#4fd1e0" /> Skyline
+                      </button>
+                      <button
+                        className="pill-btn"
+                        style={{ padding: "2px 7px", fontSize: 10 }}
+                        onClick={() => photoFlyToPresetRef.current?.("street_plaza")}
+                        title="Eye-level plaza view looking up at the Ferry Building arches"
+                        data-testid="btn-photo-preset-street"
+                      >
+                        Street Plaza
+                      </button>
+                      <button
+                        className="pill-btn"
+                        style={{ padding: "2px 7px", fontSize: 10 }}
+                        onClick={() => photoFlyToPresetRef.current?.("bay_bridge")}
+                        title="Waterfront view toward the Bay Bridge suspension span"
+                        data-testid="btn-photo-preset-bay"
+                      >
+                        Bay Bridge
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      className="pill-btn"
+                      style={{ padding: "2px 7px", fontSize: 10 }}
+                      onClick={() => photoResetViewRef.current?.()}
+                      title="Recenter camera on the current district"
+                      data-testid="btn-photo-preset-skyline"
+                    >
+                      <MapPin size={10} color="#4fd1e0" /> Recenter
+                    </button>
+                  )}
+                  <button
+                    className="pill-btn"
+                    style={{ padding: "2px 7px", fontSize: 10 }}
+                    onClick={() =>
+                      setPhotoQuality((q) =>
+                        q === "balanced" ? "sharp" : q === "sharp" ? "fast" : "balanced"
+                      )
+                    }
+                    title="Cycle Google 3D Tiles detail sharpness (SSE 8 / Ultra SSE 4 / Fast SSE 16)"
+                    data-testid="btn-photo-quality"
+                  >
+                    {photoQuality === "sharp"
+                      ? "Ultra SSE 4"
+                      : photoQuality === "fast"
+                      ? "Fast SSE 16"
+                      : "SSE 8"}
+                  </button>
+                  <button
+                    className="pill-btn"
+                    style={{ padding: "2px 7px", fontSize: 10 }}
+                    onClick={() => setHudVisible((v) => !v)}
+                    title={hudVisible ? "Collapse sidebars for Full View" : "Show Studio HUD"}
+                  >
+                    {hudVisible ? <EyeOff size={10} /> : <Eye size={10} />} {hudVisible ? "Full View" : "Show HUD"}
+                  </button>
+                </>
               )}
               <button
                 className="pill-btn"
@@ -1197,6 +1267,11 @@ export const App: React.FC = () => {
                   <Activity size={10} /> {st.short_label}
                 </button>
               ))}
+              {isPhotorealisticCanvasActive && (
+                <span className="font-mono" style={{ fontSize: 9, color: "var(--ymir-cream-dim)", marginLeft: "auto" }}>
+                  Drag orbit · Scroll zoom · WASD/QE glide · Shift boost
+                </span>
+              )}
             </div>
           )}
         </div>
@@ -1407,7 +1482,7 @@ export const App: React.FC = () => {
               <div className="card">
                 <div className="card-title">
                   <span>{sceneId === "real_earth" ? "Real-World District Twin" : "Real Solver Parameters"}</span>
-                  <span className="badge badge-verified">{sceneId === "real_earth" ? "1:1 METER" : "NO MOCKS"}</span>
+                  {sceneId !== "real_earth" && <span className="badge badge-verified">NO MOCKS</span>}
                 </div>
 
                 {sceneId === "real_earth" && (
@@ -1563,9 +1638,16 @@ export const App: React.FC = () => {
                         <div className="font-mono" style={{ fontSize: 10.5, lineHeight: 1.5, color: "var(--ymir-cream-dim)", background: "rgba(0,0,0,0.35)", padding: 8, borderRadius: 8, marginBottom: 8 }}>
                           <div style={{ color: "var(--ymir-cyan)", fontWeight: 700 }}>{siteLabel}</div>
                           <div>GPS: {siteTwin.lat}°, {siteTwin.lon}° · Elev {siteTwin.elevation_m} m</div>
-                          <div>OSM 3D Geometry: <strong>{siteTwin.building_count}</strong> tiers · <strong>{siteTwin.road_count}</strong> streets · <strong>{siteTwin.trees?.length ?? 0}</strong> trees</div>
-                          <div>Rooftop PV Potential: <strong>{siteTwin.total_rooftop_pv_kwp} kWp</strong> ({siteTwin.total_rooftop_m2} m²)</div>
-                          <div>Weather ({siteTwin.weather_live ? "Live Open-Meteo" : "Baseline"}): {siteTwin.ambient_temp_C}°C · {siteTwin.relative_humidity_pct}% RH · {siteTwin.wind_speed_m_s} m/s</div>
+                          <div data-testid="district-geometry-source" style={{ color: districtHasMappedGeometry ? "var(--ymir-cream)" : "var(--ymir-amber)" }}>
+                            {districtGeometryLabel}
+                            {districtHasMappedGeometry && (
+                              <> · <strong>{siteTwin.building_count}</strong> building parts · <strong>{siteTwin.road_count}</strong> streets · <strong>{siteTwin.trees?.length ?? 0}</strong> trees</>
+                            )}
+                          </div>
+                          {districtHasMappedGeometry && siteTwin.building_count > 0 && (
+                            <div>Footprint-based PV estimate: <strong>{siteTwin.total_rooftop_pv_kwp} kWp</strong> ({siteTwin.total_rooftop_m2} m²)</div>
+                          )}
+                          <div>Weather ({siteTwin.weather_live ? "Open-Meteo current conditions" : "Modeled baseline"}): {siteTwin.ambient_temp_C}°C · {siteTwin.relative_humidity_pct}% RH · {siteTwin.wind_speed_m_s} m/s</div>
                           {perfMetrics?.audioSummary && (
                             <div style={{ color: "var(--ymir-amber)", marginTop: 2 }}>{perfMetrics.audioSummary}</div>
                           )}
@@ -1820,10 +1902,10 @@ export const App: React.FC = () => {
                 <button
                   className="pill-btn primary"
                   style={{ width: "100%", justifyContent: "center", padding: "9px 12px" }}
-                  disabled={busy}
+                  disabled={busy || (sceneId === "real_earth" && !districtHasSolverStation)}
                   onClick={() => runCurrentScene()}
                 >
-                  <Activity size={14} /> {busy ? "Solving Physics..." : "Run Real Solver & Commit Ledger"}
+                  <Activity size={14} /> {busy ? "Working..." : sceneId === "real_earth" && !districtHasSolverStation ? "No Site Solver Station" : "Run Real Solver & Commit Ledger"}
                 </button>
               </div>
 
@@ -2601,7 +2683,7 @@ export const App: React.FC = () => {
                   title="Toggle optional local Cesium ion Google Photorealistic 3D Tiles view vs OSM Fallback"
                   data-testid="studio-photorealistic-toggle"
                 >
-                  <Satellite size={11} /> {districtRenderMode === "photorealistic" ? "3D Tiles" : "OSM 3D"}
+                  <Satellite size={11} /> {districtRenderMode === "photorealistic" ? "3D Tiles" : !siteTwin || districtHasMappedGeometry ? "OSM 3D" : districtGeometryLabel}
                 </button>
                 <button
                   className={`pill-btn ${autoWalk ? "primary" : ""}`}

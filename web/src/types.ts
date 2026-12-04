@@ -366,6 +366,7 @@ export interface RealEarthSiteTwin {
   cloud_cover_pct?: number;
   weather_live: boolean;
   osm_live: boolean;
+  geometry_source?: "curated_osm" | "live_osm" | "no_mapped_features" | "synthetic_preview";
   osm_snapshot_utc?: string;
   osm_attribution?: string;
   dem_attribution?: string;
@@ -445,6 +446,10 @@ export type WorldSceneId =
   | "bio_health";
 
 export type DistrictRenderMode = "osm_fallback" | "photorealistic";
+
+export type PhotorealisticQuality = "balanced" | "sharp" | "fast";
+
+export type PhotorealisticPreset = "skyline" | "street_plaza" | "bay_bridge";
 
 export type PhotorealisticTileState =
   | "missing_token"

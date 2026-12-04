@@ -542,13 +542,13 @@ input[type="number"] {
 /* Always-visible provider attribution container (never collapsed in immersion mode) */
 .cesium-attribution-dock {
   position: absolute;
-  bottom: 116px;
+  bottom: 134px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 28;
   max-width: min(860px, calc(100vw - 28px));
-  min-height: 28px;
-  padding: 4px 12px;
+  min-height: 24px;
+  padding: 3px 10px;
   border-radius: 9px;
   background: rgba(14, 9, 5, 0.9);
   backdrop-filter: blur(10px);
@@ -618,7 +618,7 @@ input[type="number"] {
   left: 50%;
   transform: translateX(-50%);
   z-index: 22;
-  width: min(516px, calc(100vw - 28px));
+  width: min(640px, calc(100vw - 28px));
   padding: 7px 10px;
   border-radius: 12px;
   background: rgba(16, 10, 6, 0.9);

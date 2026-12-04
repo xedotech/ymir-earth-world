@@ -4,8 +4,11 @@ import "cesium/Build/Cesium/Widgets/widgets.css";
 import type {
   InspectableStation,
   PhotorealisticDiagnostics,
+  PhotorealisticPreset,
+  PhotorealisticQuality,
   RealEarthSiteTwin,
 } from "../types";
+export type { PhotorealisticPreset, PhotorealisticQuality };
 import {
   createStationPinSvgDataUrl,
   DEFAULT_GOOGLE_3D_TILES_ASSET_ID,
@@ -28,12 +31,20 @@ interface PhotorealisticDistrictViewportProps {
   tokenSource: "masked_input" | "local_config_file" | "env";
   assetId?: number;
   sunHour: number;
+  sseQuality?: PhotorealisticQuality;
   selectedStationId: string | null;
   onInspectStation: (station: InspectableStation) => void;
   onDiagnosticsChange: (diag: PhotorealisticDiagnostics) => void;
   flyToStationRef: React.MutableRefObject<((station: InspectableStation) => void) | null>;
   flyToWaypointRef: React.MutableRefObject<((idx: number) => void) | null>;
+  flyToPresetRef?: React.MutableRefObject<((preset: PhotorealisticPreset) => void) | null>;
   resetViewRef: React.MutableRefObject<(() => void) | null>;
+}
+
+function sseForQuality(quality?: PhotorealisticQuality): number {
+  if (quality === "sharp") return 4;
+  if (quality === "fast") return 16;
+  return 8;
 }
 
 interface ContentPayloadStats {
@@ -77,16 +88,19 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
   tokenSource,
   assetId = DEFAULT_GOOGLE_3D_TILES_ASSET_ID,
   sunHour,
+  sseQuality = "balanced",
   selectedStationId,
   onInspectStation,
   onDiagnosticsChange,
   flyToStationRef,
   flyToWaypointRef,
+  flyToPresetRef,
   resetViewRef,
 }) => {
   const viewerContainerRef = useRef<HTMLDivElement>(null);
   const creditContainerRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<Cesium.Viewer | null>(null);
+  const tilesetRef = useRef<Cesium.Cesium3DTileset | null>(null);
   const stationEntitiesRef = useRef<
     Map<
       string,
@@ -105,12 +119,14 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
     onDiagnosticsChange,
     selectedStationId,
     sunHour,
+    sseQuality,
   });
   callbacksRef.current = {
     onInspectStation,
     onDiagnosticsChange,
     selectedStationId,
     sunHour,
+    sseQuality,
   };
 
   const siteKey = `${siteTwin.district_id ?? "gps"}:${siteTwin.lat.toFixed(5)}:${siteTwin.lon.toFixed(5)}:${siteTwin.inspectable_stations?.length ?? 0}`;
@@ -146,6 +162,7 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
     let removePreRender: (() => void) | undefined;
     let removePostRender: (() => void) | undefined;
     let removeRenderError: (() => void) | undefined;
+    let detachKeyboard: (() => void) | undefined;
 
     // Reset Cesium credit container cleanly before Viewer mounts into it.
     creditEl.innerHTML = "";
@@ -161,6 +178,7 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
     let failedTilesCount = 0;
     let frameVisibleContentTiles = 0;
     let frameVisibleTriangles = 0;
+    let allTilesLoaded = false;
     let timedOutWithNoContent = false;
     let lastEmitSignature = "";
     let lastCheckMs = 0;
@@ -184,7 +202,11 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
 
       let detail = "";
       if (state === "live_tiles") {
-        detail = `Rendering ${frameVisibleContentTiles} visible Google 3D content tile${frameVisibleContentTiles === 1 ? "" : "s"} (${frameVisibleTriangles.toLocaleString()} tris) with verified on-screen Google attribution.`;
+        const refiningSuffix =
+          frameVisibleTriangles < 15000 && !allTilesLoaded && !tileset?.tilesLoaded
+            ? " (refining high-detail buildings...)"
+            : "";
+        detail = `Rendering ${frameVisibleContentTiles} visible Google 3D content tile${frameVisibleContentTiles === 1 ? "" : "s"} (${frameVisibleTriangles.toLocaleString()} tris) with verified on-screen Google attribution.${refiningSuffix}`;
       } else if (state === "tiles_visible_no_attribution") {
         detail = `${frameVisibleContentTiles} visible tile${frameVisibleContentTiles === 1 ? "" : "s"} rendered, but on-screen Google attribution is not yet confirmed (${attr.summary}). Not claiming live tiles until attribution is visible.`;
       } else if (state === "provider_error") {
@@ -218,30 +240,61 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
       });
     };
 
-    const frameDistrictOverview = (v: Cesium.Viewer, instant: boolean) => {
-      const targetLat = isSF ? 37.79545 : siteTwin.lat;
-      const targetLon = isSF ? -122.39365 : siteTwin.lon;
-      const targetPos = Cesium.Cartesian3.fromDegrees(
-        targetLon,
-        targetLat,
-        initialEllipsoidalGround + 10.0
-      );
+    const flyToPreset = (v: Cesium.Viewer, preset: PhotorealisticPreset, instant: boolean) => {
+      let targetLat = siteTwin.lat;
+      let targetLon = siteTwin.lon;
+      let targetHeight = initialEllipsoidalGround + 12.0;
+      let headingDeg = 35;
+      let pitchDeg = -24;
+      let rangeM = 260;
+
+      if (isSF) {
+        if (preset === "street_plaza") {
+          targetLat = 37.7955;
+          targetLon = -122.39375;
+          targetHeight = initialEllipsoidalGround + 12.0;
+          headingDeg = 54;
+          pitchDeg = -6;
+          rangeM = 92;
+        } else if (preset === "bay_bridge") {
+          targetLat = 37.7949;
+          targetLon = -122.3924;
+          targetHeight = initialEllipsoidalGround + 20.0;
+          headingDeg = 116;
+          pitchDeg = -12;
+          rangeM = 260;
+        } else {
+          // Default SF Skyline view: face SW across Ferry Building directly into Downtown SF towers
+          targetLat = 37.79555;
+          targetLon = -122.39375;
+          targetHeight = initialEllipsoidalGround + 18.0;
+          headingDeg = 236;
+          pitchDeg = -20;
+          rangeM = 295;
+        }
+      }
+
+      const targetPos = Cesium.Cartesian3.fromDegrees(targetLon, targetLat, targetHeight);
       const offset = new Cesium.HeadingPitchRange(
-        Cesium.Math.toRadians(isSF ? 52 : 35),
-        Cesium.Math.toRadians(-24),
-        isSF ? 255 : 260
+        Cesium.Math.toRadians(headingDeg),
+        Cesium.Math.toRadians(pitchDeg),
+        rangeM
       );
 
       if (instant) {
         v.camera.lookAt(targetPos, offset);
         v.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
       } else {
-        const sphere = new Cesium.BoundingSphere(targetPos, 45);
+        const sphere = new Cesium.BoundingSphere(targetPos, 38);
         v.camera.flyToBoundingSphere(sphere, {
           offset,
-          duration: 1.1,
+          duration: 1.0,
         });
       }
+    };
+
+    const frameDistrictOverview = (v: Cesium.Viewer, instant: boolean) => {
+      flyToPreset(v, "skyline", instant);
     };
 
     try {
@@ -268,6 +321,8 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
 
       viewer.scene.backgroundColor = Cesium.Color.fromCssColorString("#0c1420");
       viewer.scene.screenSpaceCameraController.enableCollisionDetection = true;
+      viewer.scene.postProcessStages.fxaa.enabled = true;
+      viewer.resolutionScale = Math.min(window.devicePixelRatio || 1, 1.25);
       viewer.clock.currentTime = computeJulianDateForSunHour(
         callbacksRef.current.sunHour,
         siteTwin.lon
@@ -389,9 +444,9 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
         const target = Cesium.Cartesian3.fromDegrees(coords.lon, coords.lat, coords.h + 6.0);
         viewer.camera.flyToBoundingSphere(new Cesium.BoundingSphere(target, 28), {
           offset: new Cesium.HeadingPitchRange(
-            Cesium.Math.toRadians(42),
-            Cesium.Math.toRadians(-26),
-            98
+            Cesium.Math.toRadians(isSF ? 236 : 42),
+            Cesium.Math.toRadians(-22),
+            118
           ),
           duration: 1.0,
         });
@@ -417,17 +472,73 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
         });
       };
 
+      if (flyToPresetRef) {
+        flyToPresetRef.current = (preset: PhotorealisticPreset) => {
+          if (!viewer || viewer.isDestroyed()) return;
+          flyToPreset(viewer, preset, false);
+        };
+      }
+
       resetViewRef.current = () => {
         if (!viewer || viewer.isDestroyed()) return;
         frameDistrictOverview(viewer, false);
       };
 
-      // Per-frame tile visibility & attribution audit listeners.
-      // Reset counters on preRender (only when a render pass actually executes)
-      // and inspect creditContainer after creditDisplay.endFrame() flushes to DOM.
+      // Smooth keyboard navigation (WASD / Arrows / Q-E vertical / Shift boost)
+      const pressedKeys = new Set<string>();
+      const isTextInputFocused = () => {
+        const active = document.activeElement;
+        if (!active) return false;
+        const tag = active.tagName;
+        return (
+          tag === "INPUT" ||
+          tag === "TEXTAREA" ||
+          tag === "SELECT" ||
+          (active as HTMLElement).isContentEditable
+        );
+      };
+      const onKeyDown = (ev: KeyboardEvent) => {
+        if (isTextInputFocused()) return;
+        pressedKeys.add(ev.code);
+      };
+      const onKeyUp = (ev: KeyboardEvent) => {
+        pressedKeys.delete(ev.code);
+      };
+      const onWindowBlur = () => {
+        pressedKeys.clear();
+      };
+      window.addEventListener("keydown", onKeyDown);
+      window.addEventListener("keyup", onKeyUp);
+      window.addEventListener("blur", onWindowBlur);
+      detachKeyboard = () => {
+        window.removeEventListener("keydown", onKeyDown);
+        window.removeEventListener("keyup", onKeyUp);
+        window.removeEventListener("blur", onWindowBlur);
+        pressedKeys.clear();
+      };
+
+      // Per-frame tile visibility, keyboard flight & attribution audit listeners.
+      let lastFrameTimeMs = performance.now();
       removePreRender = viewer.scene.preRender.addEventListener(() => {
         frameVisibleContentTiles = 0;
         frameVisibleTriangles = 0;
+        const nowMs = performance.now();
+        const dt = Math.min(0.08, Math.max(0.001, (nowMs - lastFrameTimeMs) / 1000));
+        lastFrameTimeMs = nowMs;
+
+        if (viewer && !viewer.isDestroyed() && pressedKeys.size > 0 && !isTextInputFocused()) {
+          const carto = viewer.camera.positionCartographic;
+          const heightAboveGround = carto ? Math.max(2, carto.height - initialEllipsoidalGround) : 40;
+          const boost = pressedKeys.has("ShiftLeft") || pressedKeys.has("ShiftRight") ? 2.5 : 1.0;
+          const step = Math.max(12, Math.min(180, heightAboveGround * 0.55)) * boost * dt;
+
+          if (pressedKeys.has("KeyW") || pressedKeys.has("ArrowUp")) viewer.camera.moveForward(step);
+          if (pressedKeys.has("KeyS") || pressedKeys.has("ArrowDown")) viewer.camera.moveBackward(step);
+          if (pressedKeys.has("KeyA") || pressedKeys.has("ArrowLeft")) viewer.camera.moveLeft(step);
+          if (pressedKeys.has("KeyD") || pressedKeys.has("ArrowRight")) viewer.camera.moveRight(step);
+          if (pressedKeys.has("KeyQ")) viewer.camera.moveUp(step * 0.7);
+          if (pressedKeys.has("KeyE")) viewer.camera.moveDown(step * 0.7);
+        }
       });
 
       removePostRender = viewer.scene.postRender.addEventListener(() => {
@@ -488,10 +599,21 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
 
           const ts = await Cesium.Cesium3DTileset.fromUrl(resource, {
             showCreditsOnScreen: true,
+            maximumScreenSpaceError: sseForQuality(callbacksRef.current.sseQuality),
+            skipLevelOfDetail: true,
+            baseScreenSpaceError: 1024,
+            skipScreenSpaceErrorFactor: 16,
+            skipLevels: 1,
+            preferLeaves: true,
+            foveatedScreenSpaceError: true,
+            foveatedConeSize: 0.2,
+            foveatedTimeDelay: 0.15,
+            dynamicScreenSpaceError: true,
+            dynamicScreenSpaceErrorDensity: 2.0e-4,
+            dynamicScreenSpaceErrorFactor: 18.0,
             cacheBytes: 1536 * 1024 * 1024,
             maximumCacheOverflowBytes: 1024 * 1024 * 1024,
             enableCollision: true,
-            maximumScreenSpaceError: 16,
           });
           if (disposed || !viewer || viewer.isDestroyed()) {
             ts.destroy();
@@ -499,6 +621,7 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
           }
 
           tileset = ts;
+          tilesetRef.current = ts;
           ts.showCreditsOnScreen = true;
 
           ts.tileLoad.addEventListener((tile: Cesium.Cesium3DTile) => {
@@ -532,6 +655,11 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
             emitDiagnostics(true);
           });
 
+          ts.allTilesLoaded.addEventListener(() => {
+            allTilesLoaded = true;
+            emitDiagnostics(true);
+          });
+
           viewer.scene.primitives.add(ts);
           emitDiagnostics(true);
         } catch (err) {
@@ -551,9 +679,14 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
       removePreRender?.();
       removePostRender?.();
       removeRenderError?.();
+      detachKeyboard?.();
       flyToStationRef.current = null;
       flyToWaypointRef.current = null;
+      if (flyToPresetRef) {
+        flyToPresetRef.current = null;
+      }
       resetViewRef.current = null;
+      tilesetRef.current = null;
       stationEntitiesRef.current.clear();
       if (handler && !handler.isDestroyed()) {
         handler.destroy();
@@ -567,7 +700,14 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
       viewerRef.current = null;
       Cesium.Ion.defaultAccessToken = "";
     };
-  }, [token, tokenSource, assetId, siteKey, flyToStationRef, flyToWaypointRef, resetViewRef]);
+  }, [token, tokenSource, assetId, siteKey, flyToStationRef, flyToWaypointRef, flyToPresetRef, resetViewRef]);
+
+  // Live SSE sharpness updates without rebuilding Cesium Viewer.
+  useEffect(() => {
+    const ts = tilesetRef.current;
+    if (!ts || ts.isDestroyed()) return;
+    ts.maximumScreenSpaceError = sseForQuality(sseQuality);
+  }, [sseQuality]);
 
   // Sync Sun Hour lighting without rebuilding Cesium Viewer.
   useEffect(() => {
