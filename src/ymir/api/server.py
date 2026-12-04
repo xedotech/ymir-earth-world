@@ -27,11 +27,23 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from ymir.engines.agent_crew import AGENTS, run_multi_agent_mission
+from ymir.engines.cesium_local import (
+    get_local_cesium_status,
+    is_localhost_request,
+    resolve_local_cesium_token,
+)
+from ymir.engines.coupled_worlds import COUPLED_CHAINS, run_coupled_world_chain
 from ymir.engines.discovery import (
     CIVILIAN_SYNTHESIS_PRESETS,
     NIST_SPECIES,
     evaluate_chemical_synthesis,
     run_inverse_design_search,
+)
+from ymir.engines.earth_twin import (
+    FEATURED_DISTRICTS,
+    fetch_real_earth_site_twin,
+    fetch_satellite_tile_bytes,
+    geocode_place,
 )
 from ymir.engines.environment import (
     EARTH_LOCATIONS,
@@ -41,6 +53,7 @@ from ymir.engines.environment import (
     get_location,
     isa_atmosphere,
 )
+from ymir.engines.iot_stream import IoTTelemetryHub
 from ymir.engines.matter import CONSTANTS, MATERIALS
 from ymir.engines.quote_audit import (
     CURRENCY_FX_PER_USD,
@@ -58,6 +71,11 @@ from ymir.kernel.runtime import ComputeFabric
 from ymir.kernel.spec import AccessTier
 from ymir.packs import PACK_REGISTRY, get_pack
 from ymir.packs.battery import NASA_B0005_ANCHOR, run_nasa_b0005_anchor_prediction
+from ymir.packs.cfd_navier_stokes_2d import GHIA_1982_RE100, run_ghia_1982_anchor_prediction
+from ymir.packs.human_physiology import WEST_ALTITUDE_ANCHOR, run_west_altitude_pao2_anchor
+from ymir.packs.molecular_quantum_chem import SZABO_OSTLUND_ANCHOR, run_szabo_ostlund_hf_anchor
+from ymir.packs.psychology_cognitive import RATCLIFF_DDM_ANCHOR, run_ratcliff_prospect_anchor
+from ymir.packs.structural_fea_2d import run_timoshenko_beam_anchor
 from ymir.proofpack.builder import (
     build_proof_pack_json,
     build_proof_pack_pdf,
@@ -69,61 +87,159 @@ LEDGER = ClaimLedger("data/ymir_ledger.sqlite")
 AUTH = AuthManager("data/ymir_ledger.sqlite")
 GAP_METER = RealityGapMeter()
 FABRIC = ComputeFabric(ledger=LEDGER)
+IOT_HUB = IoTTelemetryHub()
 _QUOTE_AUDIT_DIR = Path("data/quote_audits")
 _QUOTE_AUDIT_DIR.mkdir(parents=True, exist_ok=True)
 _QUOTE_AUDITS: dict[str, dict[str, Any]] = {}
 
 
 def _seed_reality_gap_anchors() -> None:
-    """Compute real blind anchor scores once on startup if table is empty."""
-    if LEDGER.list_reality_gaps():
-        return
-    pred, meas = run_nasa_b0005_anchor_prediction()
-    GAP_METER.evaluate(
-        pack_id="battery_electrochem",
-        anchor_name="NASA PCoE B0005 18650 Capacity Fade (168 cycles)",
-        anchor_source=NASA_B0005_ANCHOR["source"],
-        predicted=pred,
-        measured=meas,
-        tolerance_pct=3.5,
-        envelope_note="24°C, 2A discharge, 18650 Li-ion cycling envelope",
-        ledger=LEDGER,
-    )
-    q_res = get_pack("quantum_states").execute({"omega_THz": 5.0, "quantum_n": 2}, ledger=LEDGER)
-    GAP_METER.evaluate(
-        pack_id="quantum_states",
-        anchor_name="1D Quantum Harmonic Oscillator Eigenstates (n=0..5)",
-        anchor_source="Exact analytical eigenvalues E_n = (n + 1/2) hbar*omega",
-        predicted=q_res.series["eigvals_natural"],
-        measured=[0.5, 1.5, 2.5, 3.5, 4.5, 5.5],
-        tolerance_pct=0.05,
-        envelope_note="Non-relativistic 1D Schrödinger tridiagonal grid (N=601)",
-        ledger=LEDGER,
-    )
-    alts = [0.0, 2000.0, 5000.0, 10000.0]
-    isa_pred = [round(isa_atmosphere(a)["pressure_Pa"] / 1000.0, 3) for a in alts]
-    isa_ref = [101.325, 79.495, 54.020, 26.436]
-    GAP_METER.evaluate(
-        pack_id="earth_environment",
-        anchor_name="US Standard Atmosphere 1976 Pressure Profile (0–10 km)",
-        anchor_source="NOAA / NASA / USAF US Standard Atmosphere 1976 Table",
-        predicted=isa_pred,
-        measured=isa_ref,
-        tolerance_pct=0.5,
-        envelope_note="Troposphere hydrostatic equilibrium (0–11 km)",
-        ledger=LEDGER,
-    )
-    bio_res = get_pack("biology_biophysics").execute({"stimulus_uA_cm2": 10.0}, ledger=LEDGER)
-    GAP_METER.evaluate(
-        pack_id="biology_biophysics",
-        anchor_name="Hodgkin-Huxley (1952) Squid Giant Axon Action Potential Peak",
-        anchor_source="Hodgkin & Huxley (1952) J. Physiol. 117:500-544 (+40.0 mV peak overshoot at 10 uA/cm^2)",
-        predicted=[bio_res.claims[2].quantity.value],
-        measured=[40.0],
-        tolerance_pct=5.0,
-        envelope_note="6.3°C squid giant axon 4-state membrane conductance model",
-        ledger=LEDGER,
-    )
+    """Compute real blind anchor scores for any unseeded benchmarks on startup."""
+    existing = {g["anchor_name"] for g in LEDGER.list_reality_gaps()}
+
+    def _add_if_missing(
+        pack_id: str,
+        anchor_name: str,
+        anchor_source: str,
+        predicted: list[float],
+        measured: list[float],
+        tolerance_pct: float,
+        envelope_note: str,
+    ) -> None:
+        if anchor_name in existing:
+            return
+        GAP_METER.evaluate(
+            pack_id=pack_id,
+            anchor_name=anchor_name,
+            anchor_source=anchor_source,
+            predicted=predicted,
+            measured=measured,
+            tolerance_pct=tolerance_pct,
+            envelope_note=envelope_note,
+            ledger=LEDGER,
+        )
+
+    if "NASA PCoE B0005 18650 Capacity Fade (168 cycles)" not in existing:
+        pred, meas = run_nasa_b0005_anchor_prediction()
+        _add_if_missing(
+            "battery_electrochem",
+            "NASA PCoE B0005 18650 Capacity Fade (168 cycles)",
+            NASA_B0005_ANCHOR["source"],
+            pred,
+            meas,
+            3.5,
+            "24°C, 2A discharge, 18650 Li-ion cycling envelope",
+        )
+
+    if "1D Quantum Harmonic Oscillator Eigenstates (n=0..5)" not in existing:
+        q_res = get_pack("quantum_states").execute({"omega_THz": 5.0, "quantum_n": 2}, ledger=LEDGER)
+        _add_if_missing(
+            "quantum_states",
+            "1D Quantum Harmonic Oscillator Eigenstates (n=0..5)",
+            "Exact analytical eigenvalues E_n = (n + 1/2) hbar*omega",
+            q_res.series["eigvals_natural"],
+            [0.5, 1.5, 2.5, 3.5, 4.5, 5.5],
+            0.05,
+            "Non-relativistic 1D Schrödinger tridiagonal grid (N=601)",
+        )
+
+    if "US Standard Atmosphere 1976 Pressure Profile (0–10 km)" not in existing:
+        alts = [0.0, 2000.0, 5000.0, 10000.0]
+        isa_pred = [round(isa_atmosphere(a)["pressure_Pa"] / 1000.0, 3) for a in alts]
+        isa_ref = [101.325, 79.495, 54.020, 26.436]
+        _add_if_missing(
+            "earth_environment",
+            "US Standard Atmosphere 1976 Pressure Profile (0–10 km)",
+            "NOAA / NASA / USAF US Standard Atmosphere 1976 Table",
+            isa_pred,
+            isa_ref,
+            0.5,
+            "Troposphere hydrostatic equilibrium (0–11 km)",
+        )
+
+    if "Hodgkin-Huxley (1952) Squid Giant Axon Action Potential Peak" not in existing:
+        bio_res = get_pack("biology_biophysics").execute({"stimulus_uA_cm2": 10.0}, ledger=LEDGER)
+        _add_if_missing(
+            "biology_biophysics",
+            "Hodgkin-Huxley (1952) Squid Giant Axon Action Potential Peak",
+            "Hodgkin & Huxley (1952) J. Physiol. 117:500-544 (+40.0 mV peak overshoot at 10 uA/cm^2)",
+            [bio_res.claims[2].quantity.value],
+            [40.0],
+            5.0,
+            "6.3°C squid giant axon 4-state membrane conductance model",
+        )
+
+    if "Szabo & Ostlund STO-3G Restricted Hartree-Fock (H2 & HeH+)" not in existing:
+        hf_pred, hf_meas = run_szabo_ostlund_hf_anchor()
+        _add_if_missing(
+            "molecular_quantum_chem",
+            "Szabo & Ostlund STO-3G Restricted Hartree-Fock (H2 & HeH+)",
+            SZABO_OSTLUND_ANCHOR["source"],
+            hf_pred,
+            hf_meas,
+            0.5,
+            "Gaussian STO-3G minimal basis Roothaan-Hall SCF energy",
+        )
+
+    if "Ghia et al. (1982) Re=100 2D Lid-Driven Cavity Centerline" not in existing:
+        cfd_pred, cfd_meas = run_ghia_1982_anchor_prediction()
+        _add_if_missing(
+            "cfd_navier_stokes_2d",
+            "Ghia et al. (1982) Re=100 2D Lid-Driven Cavity Centerline",
+            GHIA_1982_RE100["source"],
+            cfd_pred,
+            cfd_meas,
+            12.0,
+            "25x25 staggered MAC Chorin Navier-Stokes projection at Re=100",
+        )
+
+    if "Timoshenko Analytical Cantilever Deflection (4 Slenderness Ratios)" not in existing:
+        fem_pred, fem_meas = run_timoshenko_beam_anchor()
+        _add_if_missing(
+            "structural_fea_2d",
+            "Timoshenko Analytical Cantilever Deflection (4 Slenderness Ratios)",
+            "Exact Timoshenko shear-deformable beam formula across L=0.6–1.5 m",
+            fem_pred,
+            fem_meas,
+            8.0,
+            "2D plane-stress Q4 bilinear finite element mesh",
+        )
+
+    if "ISS Mean Low-Earth Orbit Velocity & Period (408 km)" not in existing:
+        iss = get_pack("orbital_satellite").execute({"altitude_km": 408.0}, ledger=LEDGER)
+        _add_if_missing(
+            "orbital_satellite",
+            "ISS Mean Low-Earth Orbit Velocity & Period (408 km)",
+            "NASA ISS Flight Dynamics mean circular orbit telemetry (408 km)",
+            [iss.claims[0].quantity.value, iss.claims[1].quantity.value],
+            [7660.0, 92.68],
+            0.5,
+            "WGS84 two-body circular LEO kinematics",
+        )
+
+    if "Ratcliff (1978) Two-Choice Drift-Diffusion Cognitive Accuracy" not in existing:
+        ddm_pred, ddm_meas = run_ratcliff_prospect_anchor()
+        _add_if_missing(
+            "psychology_cognitive_dynamics",
+            "Ratcliff (1978) Two-Choice Drift-Diffusion Cognitive Accuracy",
+            RATCLIFF_DDM_ANCHOR["source"],
+            ddm_pred,
+            ddm_meas,
+            3.5,
+            "2,500-trial Euler-Maruyama Monte Carlo vs analytical Wiener DDM",
+        )
+
+    if "West Respiratory High-Altitude Alveolar PaO2 (0–5,000 m)" not in existing:
+        west_pred, west_meas = run_west_altitude_pao2_anchor()
+        _add_if_missing(
+            "human_physiology_cardio",
+            "West Respiratory High-Altitude Alveolar PaO2 (0–5,000 m)",
+            WEST_ALTITUDE_ANCHOR["source"],
+            west_pred,
+            west_meas,
+            5.0,
+            "ISA-1976 alveolar gas equation across 0–5 km ascent",
+        )
 
 
 @asynccontextmanager
@@ -134,7 +250,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title="Ymir Labs · Ymir World API",
-    version="0.1.0",
+    version="1.0.0",
     description="Physics-first virtual R&D operating system with Claim Ledger, real solvers, Virtual Company, and Proof Packs.",
     lifespan=lifespan,
 )
@@ -174,6 +290,21 @@ def _load_quote_audit(audit_id: str) -> dict[str, Any]:
         _QUOTE_AUDITS[audit_id] = data
         return data
     raise HTTPException(status_code=404, detail=f"Quote underwriting audit '{audit_id}' not found.")
+
+
+class CoupledChainRequest(BaseModel):
+    chain_id: str = "atomic_to_grid_economics"
+    location_id: str = "lagos"
+    spec_overrides: dict[str, Any] = Field(default_factory=dict)
+
+
+class IoTIngestRequest(BaseModel):
+    site_id: str = "lagos-site-01"
+    soh_measured_pct: float = 95.5
+    temp_C: float = 36.0
+    pv_kw: float = 7.8
+    load_kw: float = 4.6
+    predicted_soh_pct: float | None = None
 
 
 class ApiKeyCreateRequest(BaseModel):
@@ -223,7 +354,7 @@ class ExternalAgentToolCall(BaseModel):
 def health() -> dict[str, Any]:
     return {
         "status": "ok",
-        "version": "0.2.0",
+        "version": "1.0.0",
         "database_backend": LEDGER.backend_name,
         "auth_required": AUTH.require_auth,
         "packs_installed": len(PACK_REGISTRY),
@@ -448,6 +579,13 @@ def mcp_agent_tools_manifest() -> dict[str, Any]:
             "domain": "economics",
         }
     )
+    tools.append(
+        {
+            "name": "ymir_run_coupled_chain",
+            "description": "Execute a coupled multi-scale DAG across Quantum, Continuum CFD/FEA, Physiology, Psychology, and Grid Economics.",
+            "domain": "coupling",
+        }
+    )
     return {
         "protocol": "ymir.agent_connector.v1 (MCP / REST compatible)",
         "endpoint": "/api/agents/call",
@@ -461,6 +599,14 @@ def call_external_agent_tool(req: ExternalAgentToolCall, request: Request) -> di
     _enforce_rate_limit(request, AccessTier.T1_VERIFIED_PRO)
     if req.tool_name.startswith("ymir_run_"):
         pid = req.tool_name.removeprefix("ymir_run_")
+        if pid == "coupled_chain":
+            out = run_coupled_world_chain(
+                chain_id=str(req.arguments.get("chain_id", "atomic_to_grid_economics")),
+                location_id=str(req.arguments.get("location_id", "lagos")),
+                spec_overrides=req.arguments.get("spec_overrides") or {},
+                ledger=LEDGER,
+            )
+            return {"agent_name": req.agent_name, "tool": req.tool_name, "result": out}
         if pid not in PACK_REGISTRY:
             raise HTTPException(status_code=404, detail=f"Unknown solver tool '{req.tool_name}'.")
         res, cache_hit = FABRIC.execute_pack(
@@ -495,6 +641,118 @@ def call_external_agent_tool(req: ExternalAgentToolCall, request: Request) -> di
         (_QUOTE_AUDIT_DIR / f"{audit['audit_id']}.json").write_text(json.dumps(audit, indent=2), encoding="utf-8")
         return {"agent_name": req.agent_name, "tool": req.tool_name, "result": audit}
     raise HTTPException(status_code=404, detail=f"Unknown tool '{req.tool_name}'.")
+
+
+@app.get("/api/earth/districts")
+def earth_featured_districts() -> dict[str, Any]:
+    return {"districts": FEATURED_DISTRICTS}
+
+
+@app.get("/api/earth/geocode")
+def earth_geocode(q: str = "") -> dict[str, Any]:
+    return {"query": q, "results": geocode_place(q)}
+
+
+@app.get("/api/earth/site-twin")
+def earth_site_twin(lat: float = 37.7953, lon: float = -122.3942, radius_m: float = 340.0) -> dict[str, Any]:
+    return fetch_real_earth_site_twin(lat, lon, radius_m=radius_m)
+
+
+@app.get("/api/earth/satellite-tile")
+def earth_satellite_tile(lat: float = 37.7953, lon: float = -122.3942, zoom: int = 16) -> Response:
+    tile = fetch_satellite_tile_bytes(lat, lon, zoom=zoom)
+    if tile is None:
+        raise HTTPException(status_code=503, detail="Live ESRI satellite imagery tile unavailable.")
+    return Response(content=tile, media_type="image/jpeg")
+
+
+@app.get("/api/earth/photorealistic/status")
+def earth_photorealistic_status(request: Request) -> JSONResponse:
+    localhost_ok = is_localhost_request(
+        request.client.host if request.client else None,
+        request.headers.get("host"),
+        request.headers.get("x-forwarded-for"),
+    )
+    payload = get_local_cesium_status(localhost_allowed=localhost_ok)
+    return JSONResponse(
+        content=payload,
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+            "Pragma": "no-cache",
+        },
+    )
+
+
+@app.post("/api/earth/photorealistic/local-token")
+def earth_photorealistic_local_token(request: Request) -> JSONResponse:
+    localhost_ok = is_localhost_request(
+        request.client.host if request.client else None,
+        request.headers.get("host"),
+        request.headers.get("x-forwarded-for"),
+    )
+    if not localhost_ok:
+        raise HTTPException(
+            status_code=403,
+            detail="Local Cesium ion token config is strictly restricted to localhost evaluation.",
+        )
+    payload = resolve_local_cesium_token()
+    return JSONResponse(
+        content=payload,
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+            "Pragma": "no-cache",
+            "X-Robots-Tag": "noindex",
+        },
+    )
+
+
+@app.get("/api/world/coupled-chains")
+def list_coupled_chains() -> dict[str, Any]:
+    return {"chains": [{"chain_id": cid, **meta} for cid, meta in COUPLED_CHAINS.items()]}
+
+
+@app.post("/api/world/coupled-run")
+def execute_coupled_chain(req: CoupledChainRequest, request: Request) -> dict[str, Any]:
+    _enforce_rate_limit(request, AccessTier.T1_VERIFIED_PRO)
+    try:
+        return run_coupled_world_chain(
+            chain_id=req.chain_id,
+            location_id=req.location_id,
+            spec_overrides=req.spec_overrides,
+            ledger=LEDGER,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/iot/ingest")
+def iot_ingest(req: IoTIngestRequest) -> dict[str, Any]:
+    return IOT_HUB.ingest(
+        site_id=req.site_id,
+        soh_measured_pct=req.soh_measured_pct,
+        temp_C=req.temp_C,
+        pv_kw=req.pv_kw,
+        load_kw=req.load_kw,
+        predicted_soh_pct=req.predicted_soh_pct,
+    )
+
+
+@app.get("/api/iot/stream/{site_id}")
+def iot_stream(site_id: str) -> dict[str, Any]:
+    return IOT_HUB.get_stream(site_id)
+
+
+@app.post("/api/iot/simulate-pulse/{site_id}")
+def iot_simulate_pulse(site_id: str, location_id: str = "lagos") -> dict[str, Any]:
+    return IOT_HUB.simulate_hil_pulse(site_id=site_id, location_id=location_id)
+
+
+@app.post("/api/iot/calibrate/{site_id}")
+def iot_calibrate(site_id: str) -> dict[str, Any]:
+    try:
+        return IOT_HUB.commit_to_reality_gap(site_id=site_id, ledger=LEDGER)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/quote/currencies")

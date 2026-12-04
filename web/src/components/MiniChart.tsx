@@ -146,3 +146,76 @@ export const WaferDieMap: React.FC<{ grid: number[][] }> = ({ grid }) => {
     </div>
   );
 };
+
+function thermalColor(t: number): string {
+  const x = Math.max(0, Math.min(1, t));
+  if (x < 0.33) {
+    const k = x / 0.33;
+    const r = Math.round(14 + k * 25);
+    const g = Math.round(24 + k * 140);
+    const b = Math.round(62 + k * 155);
+    return `rgb(${r},${g},${b})`;
+  }
+  if (x < 0.66) {
+    const k = (x - 0.33) / 0.33;
+    const r = Math.round(39 + k * 195);
+    const g = Math.round(164 - k * 20);
+    const b = Math.round(217 - k * 175);
+    return `rgb(${r},${g},${b})`;
+  }
+  const k = (x - 0.66) / 0.34;
+  const r = Math.round(234 + k * 21);
+  const g = Math.round(144 + k * 90);
+  const b = Math.round(42 + k * 130);
+  return `rgb(${r},${g},${b})`;
+}
+
+export const FieldHeatmap2D: React.FC<{ title: string; grid: number[][]; unit: string }> = ({
+  title,
+  grid,
+  unit,
+}) => {
+  const rows = grid.length;
+  const cols = grid[0]?.length || 1;
+  const flat = grid.flat().filter((v) => Number.isFinite(v));
+  const minVal = flat.length ? Math.min(...flat) : 0;
+  const maxVal = flat.length ? Math.max(...flat) : 1;
+  const span = Math.max(maxVal - minVal, 1e-9);
+
+  return (
+    <div className="card">
+      <div className="card-title">
+        <span>{title}</span>
+        <span className="font-mono" style={{ color: "var(--ymir-cyan)", fontSize: 10 }}>
+          {unit}
+        </span>
+      </div>
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: `repeat(${cols}, 1fr)`,
+          gap: 0,
+          borderRadius: 6,
+          overflow: "hidden",
+          border: "1px solid rgba(212, 138, 40, 0.3)",
+          aspectRatio: `${cols} / ${Math.max(rows, 1)}`,
+          maxHeight: 155,
+          width: "100%",
+        }}
+      >
+        {grid.flatMap((row, r) =>
+          row.map((val, c) => (
+            <div
+              key={`${r}-${c}`}
+              style={{ background: thermalColor((val - minVal) / span), width: "100%", height: "100%" }}
+            />
+          ))
+        )}
+      </div>
+      <div className="font-mono" style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: "var(--ymir-cream-dim)", marginTop: 5 }}>
+        <span>min {minVal.toFixed(3)} {unit}</span>
+        <span>max {maxVal.toFixed(3)} {unit}</span>
+      </div>
+    </div>
+  );
+};

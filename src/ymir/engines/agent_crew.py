@@ -203,7 +203,17 @@ def run_multi_agent_mission(
         primary_result = camp
 
     # Audit every narrative with Design Principle #1 ("AI never authors a number")
-    ledger_claims = ledger.list_claims(limit=200) if ledger is not None else all_claims
+    claim_by_id = {c.claim_id: c for c in all_claims}
+    if ledger is not None:
+        for entry in transcript:
+            for cid in entry["claim_ids"]:
+                if cid not in claim_by_id:
+                    fetched = ledger.get_claim(cid)
+                    if fetched is not None:
+                        claim_by_id[cid] = fetched
+        for c in ledger.list_claims(limit=200):
+            claim_by_id.setdefault(c.claim_id, c)
+    ledger_claims = list(claim_by_id.values())
     audited_passed = True
     if ledger_claims:
         for entry in transcript:

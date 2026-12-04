@@ -258,7 +258,183 @@ export interface QuoteAuditResult {
   };
 }
 
+export interface BuildingFootprint {
+  id: string;
+  osm_id?: number;
+  kind: string;
+  name?: string | null;
+  archetype?: string;
+  roof_shape?: string;
+  height_m: number;
+  min_height_m?: number;
+  footprint_m2: number;
+  rooftop_kwp: number;
+  polygon_m: number[][];
+  center_m: number[];
+}
+
+export interface TypedRoad {
+  id: string;
+  name?: string | null;
+  highway: string;
+  width_m: number;
+  lanes: number;
+  oneway: boolean;
+  points_m: number[][];
+}
+
+export interface TramWay {
+  id: string;
+  name?: string | null;
+  points_m: number[][];
+}
+
+export interface WaterfrontPier {
+  id: string;
+  name?: string | null;
+  polygon_m: number[][];
+}
+
+export interface MappedTree {
+  x: number;
+  z: number;
+  kind: "palm" | "deciduous";
+}
+
+export interface WalkWaypoint {
+  id: string;
+  label: string;
+  pos_m: [number, number];
+  look_m: [number, number];
+  note: string;
+}
+
+export interface InspectableStation {
+  id: string;
+  name: string;
+  short_label: string;
+  pos_m: [number, number];
+  pack_id: string;
+  secondary_pack_id?: string;
+  spec: Record<string, unknown>;
+  description: string;
+  analytics_hint: string;
+}
+
+export interface ApproximationNote {
+  layer: string;
+  source: string;
+  approximation: string;
+}
+
+export interface DemGrid {
+  grid_n: number;
+  width_m: number;
+  depth_m: number;
+  center_m: [number, number];
+  elevation_m: number[][];
+}
+
+export type WeatherOverride = "auto" | "clear" | "rain" | "fog" | "dust" | "snow";
+
+export interface PerfMetrics {
+  fps: number;
+  avgFps: number;
+  p1LowFps: number;
+  frameTimeMs: number;
+  drawCalls: number;
+  triangles: number;
+  rendererName: string;
+  audioSummary: string;
+  walkProgressPct: number;
+  nearbyStationId: string | null;
+}
+
+export interface RealEarthSiteTwin {
+  district_id?: string | null;
+  name?: string;
+  lat: number;
+  lon: number;
+  radius_m: number;
+  elevation_m: number;
+  ambient_temp_C: number;
+  relative_humidity_pct: number;
+  wind_speed_m_s: number;
+  shortwave_radiation_W_m2: number;
+  surface_pressure_hpa: number;
+  precipitation_mm?: number;
+  cloud_cover_pct?: number;
+  weather_live: boolean;
+  osm_live: boolean;
+  osm_snapshot_utc?: string;
+  osm_attribution?: string;
+  dem_attribution?: string;
+  imagery_attribution?: string;
+  material_attribution?: string;
+  building_count: number;
+  road_count: number;
+  total_rooftop_m2: number;
+  total_rooftop_pv_kwp: number;
+  tile_zoom: number;
+  tile_span_m: number;
+  tile_offset_m?: [number, number];
+  dem?: DemGrid | null;
+  buildings: BuildingFootprint[];
+  roads: number[][][];
+  roads_typed?: TypedRoad[];
+  trams?: TramWay[];
+  piers?: WaterfrontPier[];
+  coastline?: number[][][];
+  trees?: MappedTree[];
+  walk_route?: WalkWaypoint[];
+  inspectable_stations?: InspectableStation[];
+  approximations?: ApproximationNote[];
+  fetched_at_utc: string;
+}
+
+export interface CoupledChainMeta {
+  chain_id: string;
+  name: string;
+  description: string;
+  nodes: string[];
+}
+
+export interface CoupledRunResult {
+  chain_id: string;
+  chain_name: string;
+  location: string;
+  nodes_executed: number;
+  steps: Array<{
+    node_id: string;
+    pack_id: string;
+    domain: string;
+    run_id: string;
+    summary: string;
+    claims_count: number;
+    envelope_inside: boolean;
+    parent_claim_ids: string[];
+  }>;
+}
+
+export interface IoTStreamStatus {
+  site_id: string;
+  points_count: number;
+  anomalies_count: number;
+  mean_drift_pct: number;
+  points: Array<{
+    timestamp_utc: string;
+    temp_C: number;
+    pv_kw: number;
+    load_kw: number;
+    predicted_soh_pct: number;
+    measured_soh_pct: number;
+    drift_pct: number;
+    anomaly: boolean;
+  }>;
+}
+
 export type WorldSceneId =
+  | "real_earth"
   | "earth"
   | "microgrid"
   | "ev_lab"
@@ -267,3 +443,47 @@ export type WorldSceneId =
   | "quantum_atoms"
   | "wind_tunnel"
   | "bio_health";
+
+export type DistrictRenderMode = "osm_fallback" | "photorealistic";
+
+export type PhotorealisticTileState =
+  | "missing_token"
+  | "loading"
+  | "provider_error"
+  | "tiles_visible_no_attribution"
+  | "live_tiles";
+
+export interface LocalCesiumStatus {
+  local_only: boolean;
+  localhost_allowed: boolean;
+  configured: boolean;
+  source: string;
+  config_path: string;
+  config_exists: boolean;
+  config_error?: string | null;
+  asset_id: number;
+  provider: string;
+}
+
+export interface LocalCesiumTokenResponse {
+  available: boolean;
+  source: string;
+  config_path: string;
+  config_error?: string | null;
+  asset_id: number;
+  token: string | null;
+}
+
+export interface PhotorealisticDiagnostics {
+  state: PhotorealisticTileState;
+  detail: string;
+  visibleContentTiles: number;
+  visibleTriangles: number;
+  totalLoadedContentTiles: number;
+  failedTilesCount: number;
+  googleAttributionVisible: boolean;
+  attributionSummary: string;
+  tokenSource: "masked_input" | "local_config_file" | "env" | "none";
+  assetId: number;
+  lastUpdatedUtc: string;
+}

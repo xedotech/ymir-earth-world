@@ -20,6 +20,14 @@ UREG.define("NGN = [local_currency]")
 UREG.define("ppm = 1e-6 * dimensionless")
 UREG.define("percent = 1e-2 * dimensionless")
 UREG.define("millistrain = 1e-3 * dimensionless")
+for _u_def, _u_name in [
+    ("bpm = 1 / minute", "bpm"),
+    ("hartree = 4.3597447222071e-18 * joule", "hartree"),
+    ("bohr = 5.29177210903e-11 * meter", "bohr"),
+    ("mmHg = 133.322387415 * pascal", "mmHg"),
+]:
+    if _u_name not in UREG:
+        UREG.define(_u_def)
 
 
 def _normalize_for_hash(obj: Any) -> Any:
@@ -53,9 +61,11 @@ class Domain(str, Enum):
     PHYSICS = "physics"
     CHEMISTRY = "chemistry"
     BIOLOGY = "biology"
+    PSYCHOLOGY = "psychology"
     MATHEMATICS = "mathematics"
     TECHNOLOGY = "technology"
     ENERGY = "energy"
+    INFRASTRUCTURE = "infrastructure"
     ECONOMICS = "economics"
     HYPOTHESIS = "hypothesis"
 

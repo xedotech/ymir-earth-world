@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import pvlib
 
-from ymir.engines.environment import custom_location, get_location
+from ymir.engines.environment import EARTH_LOCATIONS, custom_location, get_location
 from ymir.engines.matter import get_material
 from ymir.kernel.pack_contract import PhysicsPack
 from ymir.kernel.spec import (
@@ -59,8 +59,12 @@ class EnergyMicrogridPack(PhysicsPack):
 
     def build_input(self, spec: dict[str, Any]) -> dict[str, Any]:
         loc_id = str(spec.get("location_id", "lagos"))
-        if "latitude" in spec and "longitude" in spec and loc_id.startswith("custom"):
-            loc = custom_location(float(spec["latitude"]), float(spec["longitude"]), str(spec.get("location_name", "Custom Earth Point")))
+        if "latitude" in spec and "longitude" in spec and loc_id.lower().strip() not in EARTH_LOCATIONS:
+            loc = custom_location(
+                float(spec["latitude"]),
+                float(spec["longitude"]),
+                str(spec.get("location_name", loc_id)),
+            )
         else:
             loc = get_location(loc_id)
 

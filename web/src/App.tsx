@@ -1,10 +1,13 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  AlertTriangle,
   Atom,
   Bot,
   Box,
+  Building2,
   Car,
+  CheckCircle2,
   CloudRain,
   Cpu,
   Dna,
@@ -16,64 +19,137 @@ import {
   Footprints,
   Gauge,
   Globe,
+  Info,
   KeyRound,
+  Layers,
+  Loader2,
+  MapPin,
   Pause,
   Play,
   Plug,
+  Radio,
   RefreshCw,
   RotateCcw,
+  Satellite,
+  Search,
   Shield,
   Smartphone,
   Sparkles,
   Sun,
   Upload,
+  Video,
+  Volume2,
+  VolumeX,
   Wind,
   X,
   Zap,
 } from "lucide-react";
 import { api } from "./api";
 import { ClaimDrawer } from "./components/ClaimDrawer";
-import { MiniLineChart, WaferDieMap } from "./components/MiniChart";
+import { FieldHeatmap2D, MiniLineChart, WaferDieMap } from "./components/MiniChart";
+import {
+  DEFAULT_GOOGLE_3D_TILES_ASSET_ID,
+  isLocalhostOrigin,
+  sanitizeTokenMessage,
+} from "./components/photorealisticHelpers";
 import { WorldViewport3D } from "./components/WorldViewport3D";
 import type {
   AgentTurn,
   BootstrapData,
   Claim,
+  CoupledChainMeta,
+  CoupledRunResult,
+  DistrictRenderMode,
   EarthLocation,
+  InspectableStation,
+  IoTStreamStatus,
+  LocalCesiumStatus,
   PackRunResult,
+  PerfMetrics,
+  PhotorealisticDiagnostics,
   QuoteAuditResult,
+  RealEarthSiteTwin,
   RealityGapEntry,
+  WeatherOverride,
   WorldSceneId,
 } from "./types";
 
+const PhotorealisticDistrictViewport = lazy(() => import("./components/PhotorealisticDistrictViewport"));
+
+function createMissingTokenDiagnostics(detail?: string, assetId = DEFAULT_GOOGLE_3D_TILES_ASSET_ID): PhotorealisticDiagnostics {
+  return {
+    state: "missing_token",
+    detail:
+      detail ||
+      "Enter a read-only Cesium ion token in the masked local input or configure gitignored config/cesium.local.json. Existing OSM Real District stays active as fallback.",
+    visibleContentTiles: 0,
+    visibleTriangles: 0,
+    totalLoadedContentTiles: 0,
+    failedTilesCount: 0,
+    googleAttributionVisible: false,
+    attributionSummary: "No Photorealistic tiles loaded (OSM fallback active)",
+    tokenSource: "none",
+    assetId,
+    lastUpdatedUtc: new Date().toISOString(),
+  };
+}
+
 const SCENES: Array<{ id: WorldSceneId; label: string; icon: React.ReactNode }> = [
-  { id: "earth", label: "Earth & Orbit", icon: <Globe size={13} /> },
-  { id: "microgrid", label: "Energy & Grid", icon: <Zap size={13} /> },
-  { id: "ev_lab", label: "EV Vehicle", icon: <Car size={13} /> },
-  { id: "euv_foundry", label: "EUV Foundry", icon: <Cpu size={13} /> },
-  { id: "device_qual", label: "Device Qual", icon: <Smartphone size={13} /> },
-  { id: "quantum_atoms", label: "Quantum & MD", icon: <Atom size={13} /> },
-  { id: "wind_tunnel", label: "Aero & EM", icon: <Wind size={13} /> },
-  { id: "bio_health", label: "Bio & Health", icon: <Dna size={13} /> },
+  { id: "real_earth", label: "Real District", icon: <Building2 size={12} /> },
+  { id: "earth", label: "Globe", icon: <Globe size={12} /> },
+  { id: "microgrid", label: "Energy", icon: <Zap size={12} /> },
+  { id: "ev_lab", label: "EV", icon: <Car size={12} /> },
+  { id: "euv_foundry", label: "EUV", icon: <Cpu size={12} /> },
+  { id: "device_qual", label: "Devices", icon: <Smartphone size={12} /> },
+  { id: "quantum_atoms", label: "Quantum", icon: <Atom size={12} /> },
+  { id: "wind_tunnel", label: "CFD/EM", icon: <Wind size={12} /> },
+  { id: "bio_health", label: "Bio/Psych", icon: <Dna size={12} /> },
 ];
 
 export const App: React.FC = () => {
   const [boot, setBoot] = useState<BootstrapData | null>(null);
-  const [sceneId, setSceneId] = useState<WorldSceneId>("microgrid");
+  const [sceneId, setSceneId] = useState<WorldSceneId>("real_earth");
   const [leftTab, setLeftTab] = useState<"lab" | "quote" | "crew" | "discover" | "all">("lab");
-  const [selectedLocId, setSelectedLocId] = useState<string>("lagos");
+  const [selectedLocId, setSelectedLocId] = useState<string>("london");
   const [liveLoc, setLiveLoc] = useState<EarthLocation | null>(null);
   const [hudVisible, setHudVisible] = useState<boolean>(true);
 
-  // 3D Studio Controls (Day/Night Sun, Weather Particles, First-Person Walk, Custom glTF Import/UE5 Export)
+  // 3D Studio Controls (Day/Night Sun, Weather FX, Eye-Level Walk, Auto Walkthrough, Spatial Audio, WebM Recording, glTF Bridge)
   const [sunHour, setSunHour] = useState<number>(13.5);
   const [weatherEnabled, setWeatherEnabled] = useState<boolean>(true);
-  const [walkMode, setWalkMode] = useState<boolean>(false);
+  const [weatherOverride, setWeatherOverride] = useState<WeatherOverride>("auto");
+  const [walkMode, setWalkMode] = useState<boolean>(true);
+  const [autoWalk, setAutoWalk] = useState<boolean>(false);
+  const [audioEnabled, setAudioEnabled] = useState<boolean>(false);
+  const [isRecording, setIsRecording] = useState<boolean>(false);
+  const [perfMetrics, setPerfMetrics] = useState<PerfMetrics | null>(null);
+  const [inspectedStation, setInspectedStation] = useState<InspectableStation | null>(null);
+  const [showApprox, setShowApprox] = useState<boolean>(false);
   const [customModelUrl, setCustomModelUrl] = useState<string | null>(null);
   const [customModelName, setCustomModelName] = useState<string>("");
   const [studioToast, setStudioToast] = useState<string>("");
   const exportGlbRef = useRef<(() => void) | null>(null);
+  const jumpWaypointRef = useRef<((idx: number) => void) | null>(null);
+  const recordWalkthroughRef = useRef<((active: boolean) => void) | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+
+  // Optional Localhost-Only Cesium ion + Google Photorealistic 3D Tiles State (in-memory only; never persisted or logged)
+  const localhostAllowedClient = useMemo(() => isLocalhostOrigin(), []);
+  const [districtRenderMode, setDistrictRenderMode] = useState<DistrictRenderMode>("osm_fallback");
+  const [localCesiumStatus, setLocalCesiumStatus] = useState<LocalCesiumStatus | null>(null);
+  const [maskedIonTokenInput, setMaskedIonTokenInput] = useState<string>("");
+  const [activeIonToken, setActiveIonToken] = useState<string>("");
+  const [activeIonTokenSource, setActiveIonTokenSource] = useState<
+    "masked_input" | "local_config_file" | "env" | "none"
+  >("none");
+  const [photoAssetId, setPhotoAssetId] = useState<number>(DEFAULT_GOOGLE_3D_TILES_ASSET_ID);
+  const [photoRetryNonce, setPhotoRetryNonce] = useState<number>(0);
+  const [photoDiag, setPhotoDiag] = useState<PhotorealisticDiagnostics>(() =>
+    createMissingTokenDiagnostics()
+  );
+  const photoFlyToStationRef = useRef<((station: InspectableStation) => void) | null>(null);
+  const photoFlyToWaypointRef = useRef<((idx: number) => void) | null>(null);
+  const photoResetViewRef = useRef<(() => void) | null>(null);
 
   // Real EPC Quote & BMS Underwriting States
   const [qProject, setQProject] = useState<string>("Commercial Clinic Microgrid");
@@ -136,12 +212,19 @@ export const App: React.FC = () => {
   const [bioTempC, setBioTempC] = useState<number>(45);
   const [pkDoseMg, setPkDoseMg] = useState<number>(500);
 
-  // Discovery Lab States
+  // Discovery Lab, Real-Earth Site Twin, Coupled DAGs & Live IoT Telemetry States
   const [synthPreset, setSynthPreset] = useState<string>("co2_to_methanol");
   const [synthTempK, setSynthTempK] = useState<number>(500);
   const [synthResult, setSynthResult] = useState<Record<string, unknown> | null>(null);
   const [invResult, setInvResult] = useState<Record<string, unknown> | null>(null);
-  const [customPackId, setCustomPackId] = useState<string>("hypothesis_relativity");
+  const [customPackId, setCustomPackId] = useState<string>("cfd_navier_stokes_2d");
+  const [earthSearch, setEarthSearch] = useState<string>("San Francisco — Embarcadero & Ferry Building");
+  const [siteTwin, setSiteTwin] = useState<RealEarthSiteTwin | null>(null);
+  const [siteLabel, setSiteLabel] = useState<string>("San Francisco — Embarcadero & Ferry Building");
+  const [coupledChains, setCoupledChains] = useState<CoupledChainMeta[]>([]);
+  const [selectedChain, setSelectedChain] = useState<string>("atomic_to_grid_economics");
+  const [coupledResult, setCoupledResult] = useState<CoupledRunResult | null>(null);
+  const [iotStatus, setIotStatus] = useState<IoTStreamStatus | null>(null);
 
   // Claim Ledger & Drawers
   const [drawerMode, setDrawerMode] = useState<"claim" | "ledger" | "gap" | "connectors" | "cloud" | null>(null);
@@ -270,10 +353,28 @@ export const App: React.FC = () => {
       setBoot(d);
       setRealityGaps(d.reality_gaps);
       setClaimsTotal(d.claims_total || 0);
-      const def = d.locations.find((l) => l.location_id === "lagos") || d.locations[0];
+      const def = d.locations.find((l) => l.location_id === "london") || d.locations[0];
       if (def) setLiveLoc(def);
-      runCurrentScene("microgrid", "lagos");
+      // Launch directly into flagship playable ground-level Real District (SF Embarcadero & Ferry Building)
+      api
+        .siteTwin(37.7953, -122.3942, 340)
+        .then((twin) => {
+          setSiteTwin(twin);
+          setSiteLabel(twin.name || "San Francisco — Embarcadero & Ferry Building");
+          runCurrentScene("real_earth", def?.location_id || "london", undefined, twin);
+        })
+        .catch(() => {
+          runCurrentScene("real_earth", def?.location_id || "london");
+        });
     });
+    api.coupledChains().then((c) => setCoupledChains(c.chains)).catch(() => {});
+    api
+      .photorealisticStatus()
+      .then((st) => {
+        setLocalCesiumStatus(st);
+        if (st.asset_id) setPhotoAssetId(st.asset_id);
+      })
+      .catch(() => {});
     refreshClaims();
   }, []);
 
@@ -293,7 +394,8 @@ export const App: React.FC = () => {
   const runCurrentScene = async (
     overrideScene?: WorldSceneId,
     overrideLocId?: string,
-    subOverride?: { quantum?: "quantum" | "chemistry"; aero?: "aero" | "em"; bio?: "bio" | "health" }
+    subOverride?: { quantum?: "quantum" | "chemistry"; aero?: "aero" | "em"; bio?: "bio" | "health" },
+    twinOverride?: RealEarthSiteTwin
   ) => {
     const sc = overrideScene || sceneId;
     const lid = overrideLocId || selectedLocId;
@@ -341,6 +443,33 @@ export const App: React.FC = () => {
           numerical_aperture: euvNA,
           resist_dose_mJ_cm2: euvDose,
         });
+        if (mySeq !== reqSeqRef.current) return;
+        setActiveResult(res);
+      } else if (sc === "real_earth") {
+        const twin =
+          twinOverride ||
+          (await api.siteTwin(siteTwin?.lat ?? 37.7953, siteTwin?.lon ?? -122.3942, 340));
+        if (mySeq !== reqSeqRef.current) return;
+        setSiteTwin(twin);
+        const primaryStation = twin.inspectable_stations?.[0];
+        const res = primaryStation
+          ? await api.runPack(primaryStation.pack_id, {
+              ...primaryStation.spec,
+              ambient_temp_C: twin.ambient_temp_C,
+              wind_speed_m_s: twin.wind_speed_m_s,
+            })
+          : await api.runPack("energy_microgrid", {
+              location_id: `custom_${twin.lat.toFixed(2)}_${twin.lon.toFixed(2)}`,
+              location_name: twin.name || siteLabel,
+              latitude: twin.lat,
+              longitude: twin.lon,
+              altitude_m: twin.elevation_m,
+              ambient_temp_C: twin.ambient_temp_C,
+              wind_speed_m_s: twin.wind_speed_m_s,
+              pv_kwp: Math.max(10, Math.min(450, Math.round((twin.total_rooftop_pv_kwp || 85) * 0.25))),
+              battery_kwh: Math.max(20, Math.min(900, Math.round((twin.total_rooftop_pv_kwp || 85) * 0.5))),
+              daily_load_kwh: Math.max(30, Math.min(1200, Math.round((twin.total_rooftop_pv_kwp || 85) * 0.85))),
+            });
         if (mySeq !== reqSeqRef.current) return;
         setActiveResult(res);
       } else if (sc === "earth") {
@@ -410,10 +539,93 @@ export const App: React.FC = () => {
     try {
       const loc = await api.location(locId, fetchLive);
       setLiveLoc(loc);
+      setSiteLabel(`${loc.name}, ${loc.country}`);
+      api.siteTwin(loc.latitude, loc.longitude, 200).then(setSiteTwin).catch(() => {});
     } catch {
       /* fallback to boot list */
     }
     runCurrentScene(sceneId, locId);
+  };
+
+  const handleLoadEarthPlace = async (queryOverride?: string) => {
+    const q = (queryOverride ?? earthSearch).trim();
+    if (!q) return;
+    setBusy(true);
+    setErrorMsg("");
+    try {
+      const geo = await api.geocode(q);
+      const top = geo.results[0];
+      if (!top) throw new Error("No coordinates found.");
+      const twin = await api.siteTwin(top.lat, top.lon, 200);
+      setSiteTwin(twin);
+      setSiteLabel(top.name);
+      setSceneId("real_earth");
+      const sitePv = Math.max(5, Math.min(450, Math.round((twin.total_rooftop_pv_kwp || 60) * 0.25)));
+      const res = await api.runPack("energy_microgrid", {
+        location_id: `custom_${twin.lat.toFixed(2)}_${twin.lon.toFixed(2)}`,
+        location_name: top.name,
+        latitude: twin.lat,
+        longitude: twin.lon,
+        altitude_m: twin.elevation_m,
+        ambient_temp_C: twin.ambient_temp_C,
+        wind_speed_m_s: twin.wind_speed_m_s,
+        pv_kwp: sitePv,
+        battery_kwh: sitePv * 2,
+        daily_load_kwh: sitePv * 3.8,
+      });
+      setActiveResult(res);
+      refreshClaims();
+      showStudioToast(`Loaded 3D Real-Earth twin for ${top.name} (${twin.building_count} buildings)`);
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePickGlobeCoords = async (lat: number, lon: number) => {
+    const coordStr = `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
+    setEarthSearch(coordStr);
+    await handleLoadEarthPlace(coordStr);
+  };
+
+  const handleRunCoupledChain = async () => {
+    setBusy(true);
+    setErrorMsg("");
+    try {
+      const out = await api.runCoupledChain(selectedChain, selectedLocId);
+      setCoupledResult(out);
+      refreshClaims();
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleIotPulse = async () => {
+    setBusy(true);
+    try {
+      const st = await api.iotSimulatePulse(`${selectedLocId}-site-01`, selectedLocId);
+      setIotStatus(st);
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleIotCalibrate = async () => {
+    setBusy(true);
+    try {
+      await api.iotCalibrate(`${selectedLocId}-site-01`);
+      api.realityGaps().then(setRealityGaps).catch(() => {});
+      showStudioToast("Live IoT stream calibrated against PyBaMM & committed to Reality-Gap Meter");
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleRunCrew = async (mission: string) => {
@@ -490,7 +702,275 @@ export const App: React.FC = () => {
     setDrawerMode("claim");
   };
 
+  const isLocalEvaluationAllowed =
+    localhostAllowedClient && (localCesiumStatus ? localCesiumStatus.localhost_allowed : true);
+
+  const isPhotorealisticCanvasActive =
+    sceneId === "real_earth" &&
+    districtRenderMode === "photorealistic" &&
+    isLocalEvaluationAllowed &&
+    Boolean(siteTwin) &&
+    activeIonToken.trim().length > 0;
+
+  const handleLoadIgnoredLocalConfigToken = useCallback(
+    async (activatePhotorealistic = true) => {
+      if (!localhostAllowedClient) {
+        setPhotoDiag(
+          createMissingTokenDiagnostics(
+            "Photorealistic Cesium ion evaluation is strictly limited to localhost."
+          )
+        );
+        return false;
+      }
+      try {
+        const status = await api.photorealisticStatus();
+        setLocalCesiumStatus(status);
+        if (status.asset_id) setPhotoAssetId(status.asset_id);
+        if (!status.localhost_allowed) {
+          setPhotoDiag(
+            createMissingTokenDiagnostics(
+              "Localhost-only policy blocked local Cesium ion config from a non-localhost origin.",
+              status.asset_id
+            )
+          );
+          return false;
+        }
+        const resolved = await api.resolveLocalCesiumToken();
+        if (resolved.asset_id) setPhotoAssetId(resolved.asset_id);
+        if (resolved.available && resolved.token) {
+          const src = resolved.source === "env" ? "env" : "local_config_file";
+          setActiveIonToken(resolved.token);
+          setActiveIonTokenSource(src);
+          setPhotoDiag({
+            state: "loading",
+            detail: `Loaded read-only token from ${src === "env" ? "local env" : resolved.config_path}; authenticating with Cesium ion & awaiting visible Google 3D Tiles...`,
+            visibleContentTiles: 0,
+            visibleTriangles: 0,
+            totalLoadedContentTiles: 0,
+            failedTilesCount: 0,
+            googleAttributionVisible: false,
+            attributionSummary: "Waiting for provider attribution credits",
+            tokenSource: src,
+            assetId: resolved.asset_id || DEFAULT_GOOGLE_3D_TILES_ASSET_ID,
+            lastUpdatedUtc: new Date().toISOString(),
+          });
+          if (activatePhotorealistic) {
+            setAutoWalk(false);
+            setDistrictRenderMode("photorealistic");
+          }
+          showStudioToast(`Loaded local Cesium ion config (${resolved.config_path}) — streaming tiles...`);
+          return true;
+        }
+        setPhotoDiag(
+          createMissingTokenDiagnostics(
+            resolved.config_error ||
+              `No token found in ${resolved.config_path}. Paste a read-only Cesium ion token in the masked input or create ${resolved.config_path}.`,
+            resolved.asset_id
+          )
+        );
+        return false;
+      } catch (err) {
+        setPhotoDiag(
+          createMissingTokenDiagnostics(
+            `Local config check unavailable (${sanitizeTokenMessage(err)}). Use the masked input or OSM fallback district.`
+          )
+        );
+        return false;
+      }
+    },
+    [localhostAllowedClient, showStudioToast]
+  );
+
+  const handleSelectDistrictRenderMode = useCallback(
+    async (mode: DistrictRenderMode) => {
+      if (mode === "osm_fallback") {
+        setDistrictRenderMode("osm_fallback");
+        showStudioToast("Real District: Existing OSM + DEM + PBR Fallback View active");
+        return;
+      }
+
+      setAutoWalk(false);
+      setDistrictRenderMode("photorealistic");
+
+      if (!localhostAllowedClient) {
+        setPhotoDiag(
+          createMissingTokenDiagnostics(
+            "Photorealistic Cesium ion view is restricted to localhost Community evaluation. Showing OSM fallback district."
+          )
+        );
+        return;
+      }
+
+      if (activeIonToken.trim().length > 0) {
+        return;
+      }
+
+      // If user already typed into the masked input, apply it cleanly in memory.
+      if (maskedIonTokenInput.trim().length > 0) {
+        const tok = maskedIonTokenInput.trim();
+        setActiveIonToken(tok);
+        setActiveIonTokenSource("masked_input");
+        setPhotoDiag({
+          state: "loading",
+          detail: "Authenticating read-only Cesium ion token from masked input & awaiting visible Google 3D Tiles...",
+          visibleContentTiles: 0,
+          visibleTriangles: 0,
+          totalLoadedContentTiles: 0,
+          failedTilesCount: 0,
+          googleAttributionVisible: false,
+          attributionSummary: "Waiting for provider attribution credits",
+          tokenSource: "masked_input",
+          assetId: photoAssetId,
+          lastUpdatedUtc: new Date().toISOString(),
+        });
+        return;
+      }
+
+      // Otherwise check ignored local config (`config/cesium.local.json`) on localhost.
+      await handleLoadIgnoredLocalConfigToken(true);
+    },
+    [
+      localhostAllowedClient,
+      activeIonToken,
+      maskedIonTokenInput,
+      photoAssetId,
+      handleLoadIgnoredLocalConfigToken,
+      showStudioToast,
+    ]
+  );
+
+  const handleApplyMaskedIonToken = useCallback(() => {
+    if (!localhostAllowedClient) {
+      showStudioToast("Photorealistic Cesium ion token entry is strictly localhost-only");
+      return;
+    }
+    const tok = maskedIonTokenInput.trim();
+    if (!tok) {
+      setActiveIonToken("");
+      setActiveIonTokenSource("none");
+      setPhotoDiag(
+        createMissingTokenDiagnostics(
+          "Masked token input is empty. Paste a read-only Cesium ion token or configure config/cesium.local.json.",
+          photoAssetId
+        )
+      );
+      return;
+    }
+    setAutoWalk(false);
+    setActiveIonToken(tok);
+    setActiveIonTokenSource("masked_input");
+    setPhotoRetryNonce((n) => n + 1);
+    setDistrictRenderMode("photorealistic");
+    setPhotoDiag({
+      state: "loading",
+      detail: "Authenticating read-only Cesium ion token (in-memory only) & streaming Google Photorealistic 3D Tiles...",
+      visibleContentTiles: 0,
+      visibleTriangles: 0,
+      totalLoadedContentTiles: 0,
+      failedTilesCount: 0,
+      googleAttributionVisible: false,
+      attributionSummary: "Waiting for provider attribution credits",
+      tokenSource: "masked_input",
+      assetId: photoAssetId,
+      lastUpdatedUtc: new Date().toISOString(),
+    });
+    showStudioToast("Connecting Cesium ion (read-only token held in memory only)...");
+  }, [localhostAllowedClient, maskedIonTokenInput, photoAssetId, showStudioToast]);
+
+  const handleClearIonToken = useCallback(() => {
+    setMaskedIonTokenInput("");
+    setActiveIonToken("");
+    setActiveIonTokenSource("none");
+    setPhotoDiag(
+      createMissingTokenDiagnostics(
+        "Token cleared from memory. Existing OSM Real District is active as fallback.",
+        photoAssetId
+      )
+    );
+    showStudioToast("Cleared in-memory Cesium ion token · OSM fallback active");
+  }, [photoAssetId, showStudioToast]);
+
+  const handleInspectStation = useCallback(
+    async (station: InspectableStation) => {
+      setInspectedStation(station);
+      if (isPhotorealisticCanvasActive) {
+        photoFlyToStationRef.current?.(station);
+      }
+      setBusy(true);
+      setErrorMsg("");
+      try {
+        const spec = {
+          ...station.spec,
+          ...(siteTwin
+            ? {
+                ambient_temp_C: siteTwin.ambient_temp_C,
+                wind_speed_m_s: siteTwin.wind_speed_m_s,
+              }
+            : {}),
+        };
+        const res = await api.runPack(station.pack_id, spec);
+        setActiveResult(res);
+        refreshClaims();
+        showStudioToast(`Inspected ${station.short_label} · Solved ${station.pack_id} (${res.wall_time_ms} ms)`);
+      } catch (e) {
+        setErrorMsg(String(e));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [siteTwin, showStudioToast, isPhotorealisticCanvasActive]
+  );
+
+  const handleToggleAutoWalk = useCallback(() => {
+    setAutoWalk((prev) => {
+      const next = !prev;
+      if (next) {
+        setWalkMode(true);
+        showStudioToast("Continuous Ground-Level Walkthrough started along Embarcadero route");
+      } else {
+        showStudioToast("Guided Walkthrough paused");
+      }
+      return next;
+    });
+  }, [showStudioToast]);
+
+  const handleToggleRecording = useCallback(() => {
+    setIsRecording((prev) => {
+      const next = !prev;
+      recordWalkthroughRef.current?.(next);
+      return next;
+    });
+  }, []);
+
+  // Expose clean React UI bridge for walkthrough benchmark automation (never exposes any secret token)
+  useEffect(() => {
+    const wAny = window as unknown as Record<string, unknown>;
+    wAny.__ymirUI = {
+      setSunHour,
+      setWeatherOverride,
+      setWeatherEnabled,
+      setWalkMode,
+      setAutoWalk,
+      setHudVisible,
+      setAudioEnabled,
+      setSceneId,
+      setDistrictRenderMode: (mode: DistrictRenderMode) => {
+        void handleSelectDistrictRenderMode(mode);
+      },
+      getDistrictRenderMode: () => districtRenderMode,
+      getPhotorealisticDiagnostics: () => ({ ...photoDiag }),
+      inspectStationById: (id: string) => {
+        const found = siteTwin?.inspectable_stations?.find((s) => s.id === id);
+        if (found) void handleInspectStation(found);
+      },
+      clearInspectedStation: () => setInspectedStation(null),
+    };
+  }, [siteTwin, handleInspectStation, handleSelectDistrictRenderMode, districtRenderMode, photoDiag]);
+
   const simClockLabel = useMemo(() => {
+    if (sceneId === "real_earth") {
+      return `${siteTwin?.district_id === "sf_embarcadero" ? "SF Embarcadero" : "Real Earth"} (${siteTwin?.lat.toFixed(4) ?? "37.7953"}°, ${siteTwin?.lon.toFixed(4) ?? "-122.3942"}°)`;
+    }
     if (sceneId === "microgrid") return `Year ${(timeProgress * 5).toFixed(2)} / 5.00`;
     if (sceneId === "ev_lab") return `Year ${(timeProgress * 10).toFixed(1)} / 10.0`;
     if (sceneId === "euv_foundry") return `Wafer Exposure Scan ${Math.round(timeProgress * 100)}%`;
@@ -499,21 +979,36 @@ export const App: React.FC = () => {
     if (sceneId === "wind_tunnel") return `Flow & FDTD Pulse ${(timeProgress * 100).toFixed(0)} ms`;
     if (sceneId === "bio_health") return `t = ${(timeProgress * 12).toFixed(1)} hr`;
     return `LEO Orbit Phase ${(timeProgress * 360).toFixed(0)}°`;
-  }, [sceneId, timeProgress]);
+  }, [sceneId, timeProgress, siteTwin?.lat, siteTwin?.lon, siteTwin?.district_id]);
 
   const activeWeatherLabel = useMemo(() => {
+    if (weatherOverride !== "auto") {
+      return weatherOverride.charAt(0).toUpperCase() + weatherOverride.slice(1);
+    }
+    if (sceneId === "real_earth" && siteTwin) {
+      if ((siteTwin.precipitation_mm ?? 0) >= 0.4) return "Rain";
+      if (siteTwin.ambient_temp_C <= 4) return "Snow";
+      if (siteTwin.relative_humidity_pct >= 82 && siteTwin.ambient_temp_C <= 19) return "Fog";
+      if (siteTwin.relative_humidity_pct >= 78) return "Rain";
+      return "Clear";
+    }
     if (!currentLoc || sceneId === "earth") return "Clear";
     if (currentLoc.ambient_temp_mean_C <= 10) return "Snow";
     if (currentLoc.relative_humidity_pct >= 76) return "Rain";
     if (currentLoc.dust_soiling_loss_pct >= 7 && currentLoc.relative_humidity_pct < 55) return "Dust";
     return "Breeze";
-  }, [currentLoc, sceneId]);
+  }, [currentLoc, sceneId, siteTwin, weatherOverride]);
 
   const sunClockText = useMemo(() => {
     const hh = Math.floor(sunHour) % 24;
     const mm = Math.round((sunHour - Math.floor(sunHour)) * 60) % 60;
     return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
   }, [sunHour]);
+
+  const nearbyStation = useMemo(() => {
+    if (!perfMetrics?.nearbyStationId || !siteTwin?.inspectable_stations) return null;
+    return siteTwin.inspectable_stations.find((s) => s.id === perfMetrics.nearbyStationId) || null;
+  }, [perfMetrics?.nearbyStationId, siteTwin?.inspectable_stations]);
 
   const showEnergyWidgets = sceneId === "microgrid" && activeResult?.pack_id === "battery_electrochem";
   const showQuotePanel = leftTab === "quote" && quoteResult !== null;
@@ -523,26 +1018,85 @@ export const App: React.FC = () => {
   const energyFixes = (energyCamp?.counterfactuals as Array<Record<string, unknown>> | undefined) || [];
   const deviceFixes = (deviceCamp?.counterfactuals as Array<Record<string, unknown>> | undefined) || [];
 
+  const photoStatusBadge = useMemo(() => {
+    if (districtRenderMode !== "photorealistic") {
+      return { label: "OSM FALLBACK ACTIVE", cls: "badge-calibrated" };
+    }
+    switch (photoDiag.state) {
+      case "live_tiles":
+        return { label: "LIVE GOOGLE 3D TILES", cls: "badge-verified" };
+      case "tiles_visible_no_attribution":
+        return { label: "TILES VISIBLE · AWAITING ATTRIBUTION", cls: "badge-warn" };
+      case "loading":
+        return { label: "LOADING 3D TILES", cls: "badge-calibrated" };
+      case "provider_error":
+        return { label: "PROVIDER ERROR", cls: "badge-rejected" };
+      default:
+        return { label: "MISSING TOKEN · OSM FALLBACK", cls: "badge-warn" };
+    }
+  }, [districtRenderMode, photoDiag.state]);
+
   return (
     <div className="app-shell">
-      <WorldViewport3D
-        sceneId={sceneId}
-        locations={boot?.locations || []}
-        selectedLocation={currentLoc}
-        onSelectLocation={(id) => handleSelectLocation(id, false)}
-        timeProgress={timeProgress}
-        isPlaying={isPlaying}
-        activeResult={activeResult}
-        underfillEnabled={underfill}
-        aoaDeg={aoaDeg}
-        sunHour={sunHour}
-        weatherEnabled={weatherEnabled}
-        walkMode={walkMode}
-        onToggleWalkMode={handleToggleWalkMode}
-        customModelUrl={customModelUrl}
-        exportGlbRef={exportGlbRef}
-        onStudioToast={showStudioToast}
-      />
+      {isPhotorealisticCanvasActive && siteTwin ? (
+        <Suspense
+          fallback={
+            <div className="viewport-layer cesium-loading-backdrop">
+              <div className="font-mono" style={{ color: "var(--ymir-cyan)", fontSize: 12 }}>
+                Loading CesiumJS Photorealistic 3D Tiles renderer...
+              </div>
+            </div>
+          }
+        >
+          <PhotorealisticDistrictViewport
+            key={`cesium-${photoRetryNonce}-${photoAssetId}`}
+            siteTwin={siteTwin}
+            token={activeIonToken}
+            tokenSource={activeIonTokenSource === "none" ? "masked_input" : activeIonTokenSource}
+            assetId={photoAssetId}
+            sunHour={sunHour}
+            selectedStationId={inspectedStation?.id ?? null}
+            onInspectStation={handleInspectStation}
+            onDiagnosticsChange={setPhotoDiag}
+            flyToStationRef={photoFlyToStationRef}
+            flyToWaypointRef={photoFlyToWaypointRef}
+            resetViewRef={photoResetViewRef}
+          />
+        </Suspense>
+      ) : (
+        <WorldViewport3D
+          sceneId={sceneId}
+          locations={boot?.locations || []}
+          selectedLocation={currentLoc}
+          onSelectLocation={(id) => handleSelectLocation(id, false)}
+          timeProgress={timeProgress}
+          isPlaying={isPlaying}
+          activeResult={activeResult}
+          underfillEnabled={underfill}
+          aoaDeg={aoaDeg}
+          sunHour={sunHour}
+          weatherEnabled={weatherEnabled}
+          weatherOverride={weatherOverride}
+          walkMode={walkMode}
+          onToggleWalkMode={handleToggleWalkMode}
+          autoWalk={autoWalk}
+          onAutoWalkEnd={() => {
+            setAutoWalk(false);
+            showStudioToast("Continuous Embarcadero walkthrough complete");
+          }}
+          audioEnabled={audioEnabled}
+          selectedStationId={inspectedStation?.id ?? null}
+          onInspectStation={handleInspectStation}
+          onPerfUpdate={setPerfMetrics}
+          jumpWaypointRef={jumpWaypointRef}
+          recordWalkthroughRef={recordWalkthroughRef}
+          customModelUrl={customModelUrl}
+          exportGlbRef={exportGlbRef}
+          onStudioToast={showStudioToast}
+          siteTwin={siteTwin}
+          onPickGlobeCoords={handlePickGlobeCoords}
+        />
+      )}
 
       <header className="top-bar">
         <div className="brand-lockup">
@@ -589,11 +1143,230 @@ export const App: React.FC = () => {
         </div>
       </header>
 
-      <div className="center-hint font-mono">
-        {walkMode
-          ? `WALK MODE (1.65m EYE LEVEL) · DRAG TO LOOK · WASD TO WALK · PRESS F TO EXIT`
-          : `DRAG TO ORBIT · WASD TO FLY · F TO WALK · ${currentLoc ? `${currentLoc.name.toUpperCase()} (${currentLoc.ambient_temp_mean_C}°C · ${activeWeatherLabel.toUpperCase()})` : "EARTH"}`}
-      </div>
+      {sceneId === "real_earth" && districtRenderMode === "photorealistic" ? (
+        <div className="photo-station-dock" data-testid="photorealistic-station-dock">
+          <div className="photo-dock-row">
+            <span className={`badge ${photoStatusBadge.cls}`} data-testid="photorealistic-state-badge">
+              {photoDiag.state === "live_tiles" && <CheckCircle2 size={10} />}
+              {photoDiag.state === "loading" && <Loader2 size={10} className="spin-icon" />}
+              {(photoDiag.state === "missing_token" ||
+                photoDiag.state === "provider_error" ||
+                photoDiag.state === "tiles_visible_no_attribution") && <AlertTriangle size={10} />}
+              {photoStatusBadge.label}
+            </span>
+            <span className="font-mono" style={{ fontSize: 10, color: "var(--ymir-cream-dim)" }}>
+              {photoDiag.state === "live_tiles"
+                ? `${photoDiag.visibleContentTiles} visible tiles · Google attribution shown`
+                : `${siteTwin?.lat.toFixed(4) ?? "37.7953"}°, ${siteTwin?.lon.toFixed(4) ?? "-122.3942"}°`}
+            </span>
+            <div style={{ display: "inline-flex", gap: 4, marginLeft: "auto" }}>
+              {isPhotorealisticCanvasActive && (
+                <button
+                  className="pill-btn"
+                  style={{ padding: "2px 7px", fontSize: 10 }}
+                  onClick={() => photoResetViewRef.current?.()}
+                  title="Re-center camera on San Francisco Embarcadero & Ferry Building"
+                >
+                  <MapPin size={10} color="#4fd1e0" /> Embarcadero
+                </button>
+              )}
+              <button
+                className="pill-btn"
+                style={{ padding: "2px 7px", fontSize: 10 }}
+                onClick={() => void handleSelectDistrictRenderMode("osm_fallback")}
+                title="Switch back to existing OSM + DEM + PBR Real District"
+              >
+                <Building2 size={10} color="#d48a28" /> OSM Fallback
+              </button>
+            </div>
+          </div>
+
+          {siteTwin?.inspectable_stations && siteTwin.inspectable_stations.length > 0 && (
+            <div className="photo-dock-stations">
+              <span className="font-mono" style={{ fontSize: 9.5, color: "var(--ymir-amber)", marginRight: 2 }}>
+                STATIONS:
+              </span>
+              {siteTwin.inspectable_stations.map((st) => (
+                <button
+                  key={st.id}
+                  className={`pill-btn ${inspectedStation?.id === st.id ? "primary" : ""}`}
+                  style={{ padding: "2px 7px", fontSize: 10 }}
+                  onClick={() => void handleInspectStation(st)}
+                  title={`${st.name} (${st.pack_id})`}
+                >
+                  <Activity size={10} /> {st.short_label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="center-hint font-mono">
+          {sceneId === "real_earth"
+            ? autoWalk
+              ? `WALKTHROUGH ${perfMetrics?.walkProgressPct ?? 0}% · 1.65m EYE LEVEL · ${activeWeatherLabel.toUpperCase()} · ${sunClockText}`
+              : walkMode
+              ? `EYE-LEVEL WALK (1.65m) · WASD MOVE · DRAG LOOK · [E] INSPECT · [F] ORBIT`
+              : `ORBIT VIEW · WASD FLY · [F] EYE-LEVEL WALK · CLICK STATIONS TO SOLVE`
+            : walkMode
+            ? `WALK MODE (1.65m EYE LEVEL) · DRAG TO LOOK · WASD TO WALK · PRESS F TO EXIT`
+            : `DRAG TO ORBIT · WASD TO FLY · F TO WALK · ${currentLoc ? `${currentLoc.name.toUpperCase()} (${currentLoc.ambient_temp_mean_C}°C · ${activeWeatherLabel.toUpperCase()})` : "EARTH"}`}
+          {perfMetrics && perfMetrics.avgFps > 0 && (
+            <span className="perf-pill" title={`${perfMetrics.rendererName} · ${perfMetrics.drawCalls} draw calls · ${perfMetrics.triangles.toLocaleString()} tris`}>
+              {perfMetrics.avgFps} FPS ({perfMetrics.frameTimeMs}ms · {perfMetrics.drawCalls} DC)
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Honest Photorealistic State Banner (Missing Token / Loading / Provider Error / Awaiting Attribution) */}
+      {sceneId === "real_earth" &&
+        districtRenderMode === "photorealistic" &&
+        photoDiag.state !== "live_tiles" && (
+          <div className="cesium-status-overlay" data-testid="photorealistic-status-overlay">
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 6 }}>
+              <div style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 700 }}>
+                <Satellite size={14} color={photoDiag.state === "provider_error" ? "#f87171" : "#4fd1e0"} />
+                <span>
+                  {photoDiag.state === "missing_token" && "Cesium ion Read-Only Token Required (Localhost)"}
+                  {photoDiag.state === "loading" && "Streaming Google Photorealistic 3D Tiles..."}
+                  {photoDiag.state === "provider_error" && "Photorealistic 3D Tiles Provider Error"}
+                  {photoDiag.state === "tiles_visible_no_attribution" && "Visible Tiles Loaded · Verifying Google Attribution"}
+                </span>
+              </div>
+              <span className={`badge ${photoStatusBadge.cls}`}>{photoStatusBadge.label}</span>
+            </div>
+
+            <div style={{ fontSize: 11.5, lineHeight: 1.45, color: "var(--ymir-cream-dim)", marginBottom: 8 }}>
+              {photoDiag.detail}
+            </div>
+
+            {(photoDiag.state === "missing_token" || photoDiag.state === "provider_error") && (
+              <>
+                {isLocalEvaluationAllowed ? (
+                  <div style={{ display: "flex", gap: 6, marginBottom: 7 }}>
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={maskedIonTokenInput}
+                      onChange={(e) => setMaskedIonTokenInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") handleApplyMaskedIonToken();
+                      }}
+                      placeholder="Paste read-only Cesium ion token (in-memory only)"
+                      aria-label="Masked Cesium ion token"
+                      data-testid="cesium-ion-token-overlay-input"
+                    />
+                    <button
+                      className="pill-btn primary"
+                      style={{ padding: "5px 10px", fontSize: 11, whiteSpace: "nowrap" }}
+                      onClick={handleApplyMaskedIonToken}
+                    >
+                      {photoDiag.state === "provider_error" ? "Retry" : "Load Tiles"}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="font-mono" style={{ fontSize: 10.5, color: "var(--ymir-amber)", marginBottom: 8 }}>
+                    Localhost-only guard active: token entry disabled on non-localhost host.
+                  </div>
+                )}
+
+                <div className="font-mono" style={{ fontSize: 10, color: "var(--ymir-cream-dim)", marginBottom: 8 }}>
+                  Ignored local config path: <strong style={{ color: "var(--ymir-cyan)" }}>{localCesiumStatus?.config_path || "config/cesium.local.json"}</strong>
+                  {" · "}Never logged, committed, or included in <code className="font-mono">web/dist</code>.
+                </div>
+              </>
+            )}
+
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              <button
+                className="pill-btn primary"
+                style={{ fontSize: 11, padding: "5px 10px" }}
+                onClick={() => void handleSelectDistrictRenderMode("osm_fallback")}
+              >
+                <Building2 size={12} /> Fallback to Existing OSM District
+              </button>
+              {isLocalEvaluationAllowed && (
+                <button
+                  className="pill-btn"
+                  style={{ fontSize: 11, padding: "5px 10px" }}
+                  onClick={() => void handleLoadIgnoredLocalConfigToken(true)}
+                >
+                  <RefreshCw size={11} /> Load Ignored Config File
+                </button>
+              )}
+              {activeIonToken && (
+                <button
+                  className="pill-btn"
+                  style={{ fontSize: 11, padding: "5px 10px" }}
+                  onClick={handleClearIonToken}
+                >
+                  <X size={11} /> Clear Token
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+      {/* Diegetic In-Scene Station Inspector & Nearby Prompt */}
+      {sceneId === "real_earth" && inspectedStation && (
+        <div className={`station-prompt ${isPhotorealisticCanvasActive ? "photo-mode" : ""}`}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 4 }}>
+            <div style={{ fontSize: 12, fontWeight: 700, color: "var(--ymir-cyan)" }}>
+              {inspectedStation.name}
+            </div>
+            <button className="pill-btn" style={{ padding: "2px 6px", fontSize: 10 }} onClick={() => setInspectedStation(null)}>
+              <X size={11} />
+            </button>
+          </div>
+          <div style={{ fontSize: 11, color: "var(--ymir-cream-dim)", marginBottom: 6 }}>
+            {inspectedStation.description}
+          </div>
+          {activeResult && activeResult.pack_id === inspectedStation.pack_id && (
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, marginBottom: 8 }}>
+              {activeResult.claims.slice(0, 2).map((c) => (
+                <div key={c.claim_id} className="font-mono" style={{ background: "rgba(0,0,0,0.4)", padding: "5px 7px", borderRadius: 7, fontSize: 10.5 }}>
+                  <div style={{ color: "var(--ymir-amber)", fontSize: 9 }}>{c.claim_id}</div>
+                  <div style={{ fontWeight: 700, color: "var(--ymir-cream)" }}>
+                    {c.quantity.value} {c.quantity.unit}
+                  </div>
+                  <div style={{ color: "var(--ymir-cream-dim)", fontSize: 9.5 }}>{c.statement.slice(0, 42)}</div>
+                </div>
+              ))}
+            </div>
+          )}
+          <div style={{ display: "flex", gap: 6 }}>
+            <button
+              className="pill-btn primary"
+              style={{ flex: 1, justifyContent: "center", padding: "5px 8px", fontSize: 11 }}
+              onClick={() => {
+                setHudVisible(true);
+                if (activeResult?.claims[0]) openClaimDetail(activeResult.claims[0]);
+              }}
+            >
+              <Activity size={12} /> Open Full Solver Analytics &amp; Claim Ledger
+            </button>
+          </div>
+        </div>
+      )}
+
+      {sceneId === "real_earth" && !isPhotorealisticCanvasActive && !inspectedStation && nearbyStation && (
+        <div className="station-prompt" style={{ padding: "7px 12px" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, fontSize: 11 }}>
+            <span className="font-mono">
+              NEAR <strong style={{ color: "var(--ymir-cyan)" }}>{nearbyStation.short_label.toUpperCase()}</strong> · Press <strong>[E]</strong> or click to inspect live solver
+            </span>
+            <button
+              className="pill-btn primary"
+              style={{ padding: "3px 8px", fontSize: 10.5 }}
+              onClick={() => handleInspectStation(nearbyStation)}
+            >
+              Inspect
+            </button>
+          </div>
+        </div>
+      )}
 
       {studioToast && <div className="studio-toast font-mono">{studioToast}</div>}
 
@@ -604,7 +1377,7 @@ export const App: React.FC = () => {
           <button className={`tab-chip ${leftTab === "quote" ? "active" : ""}`} onClick={() => setLeftTab("quote")}>Quote</button>
           <button className={`tab-chip ${leftTab === "crew" ? "active" : ""}`} onClick={() => setLeftTab("crew")}>Crew</button>
           <button className={`tab-chip ${leftTab === "discover" ? "active" : ""}`} onClick={() => setLeftTab("discover")}>Discover</button>
-          <button className={`tab-chip ${leftTab === "all" ? "active" : ""}`} onClick={() => setLeftTab("all")}>17 Packs</button>
+          <button className={`tab-chip ${leftTab === "all" ? "active" : ""}`} onClick={() => setLeftTab("all")}>23 Packs</button>
         </div>
 
         <div className="panel-scroll">
@@ -633,9 +1406,272 @@ export const App: React.FC = () => {
             <>
               <div className="card">
                 <div className="card-title">
-                  <span>Real Solver Parameters</span>
-                  <span className="badge badge-verified">NO MOCKS</span>
+                  <span>{sceneId === "real_earth" ? "Real-World District Twin" : "Real Solver Parameters"}</span>
+                  <span className="badge badge-verified">{sceneId === "real_earth" ? "1:1 METER" : "NO MOCKS"}</span>
                 </div>
+
+                {sceneId === "real_earth" && (
+                  <>
+                    <div className="control-row">
+                      <div className="control-label"><span>Search Any Earth District / GPS</span></div>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <input
+                          type="text"
+                          value={earthSearch}
+                          onChange={(e) => setEarthSearch(e.target.value)}
+                          placeholder="Embarcadero, Tokyo, London, 37.7953, -122.3942..."
+                          onKeyDown={(e) => { if (e.key === "Enter") handleLoadEarthPlace(); }}
+                        />
+                        <button className="pill-btn primary" style={{ padding: "5px 9px" }} disabled={busy} onClick={() => handleLoadEarthPlace()}>
+                          <Search size={12} /> Go
+                        </button>
+                      </div>
+                      <button
+                        className="pill-btn"
+                        style={{ marginTop: 5, padding: "4px 7px", fontSize: 10.5, justifyContent: "center" }}
+                        disabled={busy}
+                        onClick={() => handleLoadEarthPlace("San Francisco — Embarcadero & Ferry Building")}
+                      >
+                        <MapPin size={11} color="#4fd1e0" /> Featured: SF Embarcadero &amp; Ferry Building
+                      </button>
+                    </div>
+
+                    {/* Optional Localhost-Only Photorealistic 3D Tiles View (Cesium ion + Google Photorealistic 3D Tiles) */}
+                    <div
+                      style={{
+                        background: "rgba(8, 14, 20, 0.58)",
+                        border: "1px solid rgba(79, 209, 224, 0.28)",
+                        borderRadius: 9,
+                        padding: 8,
+                        marginBottom: 8,
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, marginBottom: 6 }}>
+                        <span className="font-mono" style={{ fontSize: 10, fontWeight: 700, color: "var(--ymir-cyan)", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                          <Satellite size={11} /> DISTRICT 3D VIEW
+                        </span>
+                        <span className={`badge ${photoStatusBadge.cls}`} style={{ fontSize: 8.5 }}>
+                          {photoStatusBadge.label}
+                        </span>
+                      </div>
+
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 5, marginBottom: 7 }}>
+                        <button
+                          className={`tab-chip ${districtRenderMode === "osm_fallback" ? "active" : ""}`}
+                          style={{ border: "1px solid rgba(212, 138, 40, 0.28)", fontSize: 10.5, padding: "5px 6px" }}
+                          onClick={() => void handleSelectDistrictRenderMode("osm_fallback")}
+                          data-testid="btn-mode-osm"
+                        >
+                          OSM Fallback
+                        </button>
+                        <button
+                          className={`tab-chip ${districtRenderMode === "photorealistic" ? "active" : ""}`}
+                          style={{ border: "1px solid rgba(79, 209, 224, 0.35)", fontSize: 10.5, padding: "5px 6px" }}
+                          onClick={() => void handleSelectDistrictRenderMode("photorealistic")}
+                          data-testid="btn-mode-photorealistic"
+                        >
+                          Photorealistic
+                        </button>
+                      </div>
+
+                      {isLocalEvaluationAllowed ? (
+                        <>
+                          <div className="control-label" style={{ fontSize: 10.5, marginBottom: 3 }}>
+                            <span>Read-Only Cesium ion Token (Local)</span>
+                            <span className="font-mono" style={{ fontSize: 9.5, color: activeIonToken ? "var(--ymir-green)" : "var(--ymir-cream-dim)" }}>
+                              {activeIonTokenSource === "local_config_file"
+                                ? "config/cesium.local.json"
+                                : activeIonTokenSource === "env"
+                                ? "local env"
+                                : activeIonTokenSource === "masked_input"
+                                ? "in-memory input"
+                                : localCesiumStatus?.configured
+                                ? "local config ready"
+                                : "not set"}
+                            </span>
+                          </div>
+                          <div style={{ display: "flex", gap: 4, marginBottom: 5 }}>
+                            <input
+                              type="password"
+                              autoComplete="off"
+                              spellCheck={false}
+                              value={maskedIonTokenInput}
+                              onChange={(e) => setMaskedIonTokenInput(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") handleApplyMaskedIonToken();
+                              }}
+                              placeholder="Masked ion token (never saved)"
+                              aria-label="Read-only Cesium ion token"
+                              data-testid="cesium-ion-token-input"
+                            />
+                            <button
+                              className="pill-btn primary"
+                              style={{ padding: "4px 8px", fontSize: 10.5 }}
+                              onClick={handleApplyMaskedIonToken}
+                              data-testid="btn-apply-ion-token"
+                            >
+                              Load
+                            </button>
+                            {(activeIonToken || maskedIonTokenInput) && (
+                              <button
+                                className="pill-btn"
+                                style={{ padding: "4px 6px", fontSize: 10.5 }}
+                                onClick={handleClearIonToken}
+                                title="Clear in-memory token and return to OSM fallback"
+                                data-testid="btn-clear-ion-token"
+                              >
+                                <X size={11} />
+                              </button>
+                            )}
+                          </div>
+                          <div style={{ display: "flex", gap: 4, marginBottom: 6 }}>
+                            <button
+                              className="pill-btn"
+                              style={{ flex: 1, justifyContent: "center", padding: "3px 6px", fontSize: 10 }}
+                              onClick={() => void handleLoadIgnoredLocalConfigToken(true)}
+                              data-testid="btn-load-local-config"
+                            >
+                              <RefreshCw size={10} /> Check {localCesiumStatus?.config_path || "config/cesium.local.json"}
+                            </button>
+                          </div>
+                        </>
+                      ) : (
+                        <div className="font-mono" style={{ fontSize: 10, color: "var(--ymir-amber)", marginBottom: 5 }}>
+                          Localhost-only evaluation mode: Photorealistic token loading disabled on non-localhost origin.
+                        </div>
+                      )}
+
+                      <div className="font-mono" style={{ fontSize: 9.5, lineHeight: 1.45, color: "var(--ymir-cream-dim)" }}>
+                        <div>
+                          Provider: Cesium ion (Asset {photoAssetId}) · Google Photorealistic 3D Tiles
+                        </div>
+                        {districtRenderMode === "photorealistic" && (
+                          <>
+                            <div>
+                              Visible tiles: <strong>{photoDiag.visibleContentTiles}</strong> ({photoDiag.visibleTriangles.toLocaleString()} tris) · Loaded: {photoDiag.totalLoadedContentTiles}
+                              {photoDiag.failedTilesCount > 0 ? ` · Failed: ${photoDiag.failedTilesCount}` : ""}
+                            </div>
+                            <div style={{ color: photoDiag.googleAttributionVisible ? "var(--ymir-green)" : "var(--ymir-amber)" }}>
+                              Google attribution: {photoDiag.googleAttributionVisible ? "Confirmed visible on screen" : "Not yet confirmed"} ({photoDiag.attributionSummary})
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    {siteTwin && (
+                      <>
+                        <div className="font-mono" style={{ fontSize: 10.5, lineHeight: 1.5, color: "var(--ymir-cream-dim)", background: "rgba(0,0,0,0.35)", padding: 8, borderRadius: 8, marginBottom: 8 }}>
+                          <div style={{ color: "var(--ymir-cyan)", fontWeight: 700 }}>{siteLabel}</div>
+                          <div>GPS: {siteTwin.lat}°, {siteTwin.lon}° · Elev {siteTwin.elevation_m} m</div>
+                          <div>OSM 3D Geometry: <strong>{siteTwin.building_count}</strong> tiers · <strong>{siteTwin.road_count}</strong> streets · <strong>{siteTwin.trees?.length ?? 0}</strong> trees</div>
+                          <div>Rooftop PV Potential: <strong>{siteTwin.total_rooftop_pv_kwp} kWp</strong> ({siteTwin.total_rooftop_m2} m²)</div>
+                          <div>Weather ({siteTwin.weather_live ? "Live Open-Meteo" : "Baseline"}): {siteTwin.ambient_temp_C}°C · {siteTwin.relative_humidity_pct}% RH · {siteTwin.wind_speed_m_s} m/s</div>
+                          {perfMetrics?.audioSummary && (
+                            <div style={{ color: "var(--ymir-amber)", marginTop: 2 }}>{perfMetrics.audioSummary}</div>
+                          )}
+                        </div>
+
+                        {siteTwin.walk_route && siteTwin.walk_route.length > 0 && (
+                          <div style={{ marginBottom: 8 }}>
+                            <div className="control-label" style={{ marginBottom: 4 }}>
+                              <span>Ground-Level Route (260 m)</span>
+                              <button
+                                className={`pill-btn ${autoWalk ? "primary" : ""}`}
+                                style={{ padding: "2px 7px", fontSize: 10 }}
+                                onClick={handleToggleAutoWalk}
+                              >
+                                {autoWalk ? <Pause size={10} /> : <Play size={10} />} {autoWalk ? "Stop Tour" : "Auto Walk"}
+                              </button>
+                            </div>
+                            <div className="waypoint-grid">
+                              {siteTwin.walk_route.map((wp, idx) => (
+                                <button
+                                  key={wp.id}
+                                  className="waypoint-btn"
+                                  onClick={() => {
+                                    setAutoWalk(false);
+                                    if (isPhotorealisticCanvasActive) {
+                                      photoFlyToWaypointRef.current?.(idx);
+                                    } else {
+                                      setWalkMode(true);
+                                      jumpWaypointRef.current?.(idx);
+                                    }
+                                  }}
+                                  title={wp.note}
+                                >
+                                  {idx + 1}. {wp.label.split("·")[0].trim()}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {siteTwin.inspectable_stations && siteTwin.inspectable_stations.length > 0 && (
+                          <div style={{ marginBottom: 8 }}>
+                            <div className="control-label" style={{ marginBottom: 4 }}>
+                              <span>Inspectable In-Scene Solver Objects</span>
+                            </div>
+                            <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                              {siteTwin.inspectable_stations.map((st) => (
+                                <button
+                                  key={st.id}
+                                  className="waypoint-btn"
+                                  style={{
+                                    borderColor: inspectedStation?.id === st.id ? "var(--ymir-cyan)" : undefined,
+                                    display: "flex",
+                                    justifyContent: "space-between",
+                                    alignItems: "center",
+                                  }}
+                                  onClick={() => handleInspectStation(st)}
+                                >
+                                  <span><strong>{st.short_label}</strong> · {st.pack_id}</span>
+                                  <span className="badge badge-calibrated" style={{ fontSize: 9 }}>INSPECT</span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {siteTwin.approximations && siteTwin.approximations.length > 0 && (
+                          <div style={{ marginBottom: 8 }}>
+                            <button
+                              className="pill-btn"
+                              style={{ width: "100%", justifyContent: "space-between", padding: "5px 8px", fontSize: 10.5 }}
+                              onClick={() => setShowApprox((v) => !v)}
+                            >
+                              <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                                <Info size={11} color="#d48a28" /> Source Provenance &amp; Approximations ({siteTwin.approximations.length})
+                              </span>
+                              <span>{showApprox ? "Hide" : "Show"}</span>
+                            </button>
+                            {showApprox && (
+                              <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 5, fontSize: 10.5, background: "rgba(0,0,0,0.42)", padding: 8, borderRadius: 8 }}>
+                                {districtRenderMode === "photorealistic" && (
+                                  <div style={{ paddingBottom: 5, borderBottom: "1px solid rgba(79,209,224,0.22)" }}>
+                                    <div style={{ color: "var(--ymir-cyan)", fontWeight: 700 }}>Optional Photorealistic 3D Tiles Layer</div>
+                                    <div style={{ color: "var(--ymir-amber)", fontSize: 10 }}>
+                                      Source: Cesium ion (Asset {photoAssetId}) · Google Photorealistic 3D Tiles (localhost Community evaluation)
+                                    </div>
+                                    <div style={{ color: "var(--ymir-cream-dim)", fontSize: 10 }}>
+                                      Approx: Photogrammetry mesh streams live only when a read-only local token loads visible tile content with Google attribution shown; solver station markers are geo-projected from Embarcadero coordinates onto the 3D surface while solver claims remain 100% computed by Ymir packs.
+                                    </div>
+                                  </div>
+                                )}
+                                {siteTwin.approximations.map((ap, i) => (
+                                  <div key={i} style={{ paddingBottom: 5, borderBottom: "1px solid rgba(255,255,255,0.06)" }}>
+                                    <div style={{ color: "var(--ymir-amber)", fontWeight: 700 }}>{ap.layer}</div>
+                                    <div style={{ color: "var(--ymir-cyan)", fontSize: 10 }}>Source: {ap.source}</div>
+                                    <div style={{ color: "var(--ymir-cream-dim)", fontSize: 10 }}>Approx: {ap.approximation}</div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </>
+                )}
 
                 {sceneId === "microgrid" && (
                   <>
@@ -954,6 +1990,57 @@ export const App: React.FC = () => {
           {leftTab === "discover" && (
             <>
               <div className="card">
+                <div className="card-title">
+                  <span><Layers size={12} /> Multi-Scale Coupled World DAGs</span>
+                </div>
+                <select value={selectedChain} onChange={(e) => setSelectedChain(e.target.value)} style={{ marginBottom: 8 }}>
+                  {(coupledChains.length
+                    ? coupledChains
+                    : [{ chain_id: "atomic_to_grid_economics", name: "Quantum -> Battery -> Microgrid -> Economics & City Grid" }]
+                  ).map((c) => (
+                    <option key={c.chain_id} value={c.chain_id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+                <button className="pill-btn primary" style={{ width: "100%", justifyContent: "center" }} disabled={busy} onClick={handleRunCoupledChain}>
+                  Execute Coupled Multi-Physics DAG
+                </button>
+                {coupledResult && (
+                  <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 5 }}>
+                    {coupledResult.steps.map((st, idx) => (
+                      <div key={idx} style={{ padding: "5px 7px", background: "rgba(255,255,255,0.03)", borderRadius: 6, fontSize: 10.5 }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                          <strong style={{ color: "var(--ymir-cyan)" }}>{st.pack_id}</strong>
+                          <span className="badge badge-verified">{st.claims_count} claims</span>
+                        </div>
+                        <div style={{ color: "var(--ymir-cream-dim)", marginTop: 2 }}>{st.summary}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="card">
+                <div className="card-title">
+                  <span><Radio size={12} /> Live HIL / IoT Telemetry Stream</span>
+                </div>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button className="pill-btn" style={{ flex: 1, justifyContent: "center", fontSize: 11 }} disabled={busy} onClick={handleIotPulse}>
+                    Stream HIL Sensor Pulse
+                  </button>
+                  <button className="pill-btn primary" style={{ flex: 1, justifyContent: "center", fontSize: 11 }} disabled={busy || !iotStatus} onClick={handleIotCalibrate}>
+                    Calibrate Gap
+                  </button>
+                </div>
+                {iotStatus && (
+                  <div className="font-mono" style={{ marginTop: 8, fontSize: 10.5, color: "var(--ymir-cyan)" }}>
+                    Site: {iotStatus.site_id} · Points: {iotStatus.points_count} · Mean Drift: {iotStatus.mean_drift_pct}% · Anomalies: {iotStatus.anomalies_count}
+                  </div>
+                )}
+              </div>
+
+              <div className="card">
                 <div className="card-title"><span><FlaskConical size={12} /> Civilian Chemical Synthesis Mixer</span></div>
                 <div className="control-row">
                   <select value={synthPreset} onChange={(e) => setSynthPreset(e.target.value)}>
@@ -1001,7 +2088,7 @@ export const App: React.FC = () => {
 
           {leftTab === "all" && (
             <div className="card">
-              <div className="card-title">Universal 17-Pack Kernel Runner</div>
+              <div className="card-title">Universal 23-Pack Kernel Runner</div>
               <select value={customPackId} onChange={(e) => setCustomPackId(e.target.value)} style={{ marginBottom: 8 }}>
                 {(boot?.packs || []).map((p) => (
                   <option key={p.pack_id} value={p.pack_id}>
@@ -1376,6 +2463,77 @@ export const App: React.FC = () => {
                 />
               )}
 
+              {Array.isArray(activeResult.series.heatmap_grid) && (
+                <FieldHeatmap2D
+                  title={String(activeResult.series.heatmap_title || "2D Physical Field")}
+                  grid={activeResult.series.heatmap_grid as number[][]}
+                  unit={String(activeResult.series.heatmap_unit || "")}
+                />
+              )}
+
+              {activeResult.pack_id === "cfd_navier_stokes_2d" && Array.isArray(activeResult.series.y_norm) && (
+                <MiniLineChart
+                  title="Cavity Centerline u(y) Profile"
+                  xData={activeResult.series.y_norm as number[]}
+                  series={[{ label: "u/U_lid", values: activeResult.series.u_centerline_norm as number[], color: "#4fd1e0" }]}
+                  xLabel="y/L"
+                  yUnit="u/U"
+                />
+              )}
+
+              {activeResult.pack_id === "structural_fea_2d" && Array.isArray(activeResult.series.x_profile_m) && (
+                <MiniLineChart
+                  title="2D Q4 FEM Cantilever Deflection Profile"
+                  xData={activeResult.series.x_profile_m as number[]}
+                  series={[{ label: "Deflection (mm)", values: activeResult.series.deflection_profile_mm as number[], color: "#d48a28" }]}
+                  xLabel="m"
+                  yUnit="mm"
+                />
+              )}
+
+              {activeResult.pack_id === "molecular_quantum_chem" && Array.isArray(activeResult.series.r_scan_bohr) && (
+                <MiniLineChart
+                  title="STO-3G RHF Potential Energy Surface E(R)"
+                  xData={activeResult.series.r_scan_bohr as number[]}
+                  series={[{ label: "E_tot (Ha)", values: activeResult.series.pes_Ha as number[], color: "#c084fc" }]}
+                  xLabel="bohr"
+                  yUnit="Ha"
+                />
+              )}
+
+              {activeResult.pack_id === "human_physiology_cardio" && Array.isArray(activeResult.series.wk_time_s) && (
+                <MiniLineChart
+                  title="Windkessel Arterial Blood Pressure Waveform"
+                  xData={activeResult.series.wk_time_s as number[]}
+                  series={[{ label: "BP (mmHg)", values: activeResult.series.wk_pressure_mmHg as number[], color: "#f87171" }]}
+                  xLabel="s"
+                  yUnit="mmHg"
+                />
+              )}
+
+              {activeResult.pack_id === "psychology_cognitive_dynamics" && Array.isArray(activeResult.series.rw_trials) && (
+                <MiniLineChart
+                  title="Rescorla-Wagner Associative Learning Curve"
+                  xData={activeResult.series.rw_trials as number[]}
+                  series={[{ label: "Mastery %", values: activeResult.series.rw_mastery_pct as number[], color: "#34d399" }]}
+                  xLabel="trial"
+                  yUnit="%"
+                />
+              )}
+
+              {activeResult.pack_id === "urban_grid_supply_chain" && Array.isArray(activeResult.series.bus_indices) && (
+                <MiniLineChart
+                  title="6-Bus City DC-OPF Generation vs Demand"
+                  xData={activeResult.series.bus_indices as number[]}
+                  series={[
+                    { label: "Gen MW", values: activeResult.series.bus_gen_MW as number[], color: "#34d399" },
+                    { label: "Load MW", values: activeResult.series.bus_load_MW as number[], color: "#d48a28" },
+                  ]}
+                  xLabel="bus"
+                  yUnit="MW"
+                />
+              )}
+
               <div className="card">
                 <div className="card-title">Solver Summary</div>
                 <div style={{ fontSize: 11.5, lineHeight: 1.5, color: "var(--ymir-cream-dim)" }}>{activeResult.summary}</div>
@@ -1416,24 +2574,88 @@ export const App: React.FC = () => {
         </div>
 
         <div className="studio-row">
-          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
             <button
-              className={`pill-btn ${walkMode ? "primary" : ""}`}
-              style={{ padding: "4px 8px", fontSize: 11 }}
+              className={`pill-btn ${walkMode && !isPhotorealisticCanvasActive ? "primary" : ""}`}
+              style={{ padding: "4px 7px", fontSize: 10.5 }}
               onClick={handleToggleWalkMode}
-              disabled={sceneId === "earth"}
-              title="First-Person Lab Walk Mode (Shortcut: F)"
+              disabled={sceneId === "earth" || isPhotorealisticCanvasActive}
+              title={
+                isPhotorealisticCanvasActive
+                  ? "Use drag/wheel/right-drag in Photorealistic Cesium view, or switch to OSM Fallback for 1.65m Walk Mode"
+                  : "Eye-Level Walk Mode (1.65m · Shortcut: F)"
+              }
             >
-              <Footprints size={12} /> {walkMode ? "Walking (F)" : "Walk (F)"}
+              <Footprints size={12} /> {walkMode ? "Walk (F)" : "Orbit (F)"}
             </button>
-            <button
-              className={`pill-btn ${weatherEnabled ? "active" : ""}`}
-              style={{ padding: "4px 8px", fontSize: 11, borderColor: weatherEnabled ? "var(--ymir-cyan)" : undefined }}
-              onClick={() => setWeatherEnabled((w) => !w)}
-              title="Toggle Dynamic Earth Climate Weather FX"
-            >
-              <CloudRain size={12} color={weatherEnabled ? "#4fd1e0" : undefined} /> {weatherEnabled ? `Weather: ${activeWeatherLabel}` : "Weather Off"}
-            </button>
+            {sceneId === "real_earth" && (
+              <>
+                <button
+                  className={`pill-btn ${districtRenderMode === "photorealistic" ? "primary" : ""}`}
+                  style={{ padding: "4px 7px", fontSize: 10.5 }}
+                  onClick={() =>
+                    void handleSelectDistrictRenderMode(
+                      districtRenderMode === "photorealistic" ? "osm_fallback" : "photorealistic"
+                    )
+                  }
+                  title="Toggle optional local Cesium ion Google Photorealistic 3D Tiles view vs OSM Fallback"
+                  data-testid="studio-photorealistic-toggle"
+                >
+                  <Satellite size={11} /> {districtRenderMode === "photorealistic" ? "3D Tiles" : "OSM 3D"}
+                </button>
+                <button
+                  className={`pill-btn ${autoWalk ? "primary" : ""}`}
+                  style={{ padding: "4px 7px", fontSize: 10.5 }}
+                  onClick={handleToggleAutoWalk}
+                  disabled={isPhotorealisticCanvasActive}
+                  title={
+                    isPhotorealisticCanvasActive
+                      ? "Switch to OSM Fallback for guided ground-level spline tour"
+                      : "Continuous Guided Ground-Level Embarcadero Walkthrough"
+                  }
+                >
+                  {autoWalk ? <Pause size={11} /> : <Play size={11} />} {autoWalk ? "Stop Tour" : "Tour"}
+                </button>
+                <button
+                  className={`pill-btn ${audioEnabled && !isPhotorealisticCanvasActive ? "primary" : ""}`}
+                  style={{ padding: "4px 7px", fontSize: 10.5 }}
+                  disabled={isPhotorealisticCanvasActive}
+                  onClick={() => {
+                    const next = !audioEnabled;
+                    setAudioEnabled(next);
+                    showStudioToast(next ? "3D Spatial HRTF Soundscape ON (Bay, F-Tram, Rain, BESS 120Hz, Footsteps)" : "Spatial Audio muted");
+                  }}
+                  title={perfMetrics?.audioSummary || "Toggle 3D Spatial HRTF WebAudio Soundscape"}
+                >
+                  {audioEnabled ? <Volume2 size={12} /> : <VolumeX size={12} />} {audioEnabled ? "3D Sound" : "Sound Off"}
+                </button>
+              </>
+            )}
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              <CloudRain size={12} color={weatherEnabled ? "#4fd1e0" : "#888"} />
+              <select
+                value={weatherEnabled ? weatherOverride : "off"}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  if (v === "off") {
+                    setWeatherEnabled(false);
+                  } else {
+                    setWeatherEnabled(true);
+                    setWeatherOverride(v as WeatherOverride);
+                  }
+                }}
+                style={{ width: 96, padding: "3px 5px", fontSize: 10.5 }}
+                aria-label="Weather mode"
+              >
+                <option value="auto">Auto ({activeWeatherLabel})</option>
+                <option value="clear">Clear Sky</option>
+                <option value="rain">Rain (Wet)</option>
+                <option value="fog">Coastal Fog</option>
+                <option value="dust">Dust / Haze</option>
+                <option value="snow">Snow</option>
+                <option value="off">Weather Off</option>
+              </select>
+            </div>
             <div className="studio-sun-ctrl font-mono" title="Dynamic Day/Night Sun Elevation">
               <Sun size={12} color="#d48a28" />
               <span>{sunClockText}</span>
@@ -1444,29 +2666,40 @@ export const App: React.FC = () => {
                 step={0.5}
                 value={sunHour}
                 onChange={(e) => setSunHour(Number(e.target.value))}
-                style={{ width: 92 }}
+                style={{ width: 76 }}
                 aria-label="Sun hour"
               />
+              <button className="pill-btn" style={{ padding: "2px 5px", fontSize: 9.5 }} onClick={() => setSunHour(13.5)} title="Midday">Day</button>
+              <button className="pill-btn" style={{ padding: "2px 5px", fontSize: 9.5 }} onClick={() => setSunHour(18.0)} title="Golden Hour">Dusk</button>
+              <button className="pill-btn" style={{ padding: "2px 5px", fontSize: 9.5 }} onClick={() => setSunHour(22.0)} title="Night Skyline">Night</button>
             </div>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-            <label className="pill-btn" style={{ padding: "4px 8px", fontSize: 11 }} title="Drop in custom 3D CAD/glTF model (.glb / .gltf)">
-              <Upload size={12} /> {customModelName ? customModelName.slice(0, 14) : "Import .GLB"}
+          <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
+            <button
+              className={`pill-btn ${isRecording ? "primary" : ""}`}
+              style={{ padding: "4px 7px", fontSize: 10.5, borderColor: isRecording ? "#f87171" : undefined }}
+              onClick={handleToggleRecording}
+              title="Record continuous walkthrough video (.webm)"
+            >
+              <Video size={12} color={isRecording ? "#160c05" : "#f87171"} /> {isRecording ? "Stop Rec" : "Rec WebM"}
+            </button>
+            <label className="pill-btn" style={{ padding: "4px 7px", fontSize: 10.5 }} title="Drop in custom 3D CAD/glTF model (.glb / .gltf)">
+              <Upload size={11} /> {customModelName ? customModelName.slice(0, 12) : "Import .GLB"}
               <input type="file" accept=".glb,.gltf" style={{ display: "none" }} onChange={handleImportGlb} />
             </label>
             {customModelUrl && (
-              <button className="pill-btn" style={{ padding: "4px 6px", fontSize: 11 }} onClick={handleClearCustomModel} title="Remove custom 3D model">
+              <button className="pill-btn" style={{ padding: "4px 6px", fontSize: 10.5 }} onClick={handleClearCustomModel} title="Remove custom 3D model">
                 <X size={11} />
               </button>
             )}
             <button
               className="pill-btn"
-              style={{ padding: "4px 8px", fontSize: 11, borderColor: "rgba(212,138,40,0.55)" }}
+              style={{ padding: "4px 7px", fontSize: 10.5, borderColor: "rgba(212,138,40,0.55)" }}
               onClick={() => exportGlbRef.current?.()}
               title="Export active 3D scene as .glb for Unreal Engine 5 / Blender / Omniverse"
             >
-              <Box size={12} color="#d48a28" /> Export UE5 .GLB
+              <Box size={11} color="#d48a28" /> UE5 .GLB
             </button>
           </div>
         </div>

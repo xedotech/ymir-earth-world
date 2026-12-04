@@ -17,14 +17,14 @@ def test_api_health_and_bootstrap() -> None:
     assert r.status_code == 200
     data = r.json()
     assert data["status"] == "ok"
-    assert data["packs_installed"] == 17
+    assert data["packs_installed"] == 23
 
     b = client.get("/api/world/bootstrap")
     assert b.status_code == 200
     bd = b.json()
     assert len(bd["locations"]) == 10
-    assert len(bd["packs"]) == 17
-    assert len(bd["reality_gaps"]) >= 4
+    assert len(bd["packs"]) == 23
+    assert len(bd["reality_gaps"]) >= 10
 
 
 def test_api_run_pack_proofpack_pdf_json_and_tamper() -> None:
@@ -90,7 +90,7 @@ def test_api_field_csv_calibration_discovery_and_mcp_agents() -> None:
     # External AI Agent MCP Tool Connector Manifest & Execution
     mres = client.get("/api/agents/tools")
     assert mres.status_code == 200
-    assert len(mres.json()["tools"]) == 20
+    assert len(mres.json()["tools"]) == 27
 
     call_res = client.post(
         "/api/agents/call",
@@ -253,5 +253,65 @@ def test_api_auth_keys_lifecycle_and_dual_backend_sql(tmp_path) -> None:
     ledger.is_postgres = True
     assert ledger.backend_name == "postgresql"
     assert ledger._p("SELECT * FROM claims WHERE claim_id = ?") == "SELECT * FROM claims WHERE claim_id = %s"
+
+
+def test_api_real_district_embarcadero_stations_coupled_dags_and_iot() -> None:
+    # Featured real district list & geocode edge cases
+    dres = client.get("/api/earth/districts")
+    assert dres.status_code == 200
+    assert any(d["district_id"] == "sf_embarcadero" for d in dres.json()["districts"])
+
+    g_gps = client.get("/api/earth/geocode", params={"q": "37.7953, -122.3942"})
+    assert g_gps.status_code == 200
+    assert g_gps.json()["results"][0]["source"] == "direct_gps"
+
+    g_empty = client.get("/api/earth/geocode", params={"q": ""})
+    assert g_empty.status_code == 200
+    assert len(g_empty.json()["results"]) >= 5
+
+    # Flagship real-source San Francisco Embarcadero & Ferry Building district
+    twin_res = client.get("/api/earth/site-twin", params={"lat": 37.7953, "lon": -122.3942, "radius_m": 340})
+    assert twin_res.status_code == 200
+    twin = twin_res.json()
+    assert twin["district_id"] == "sf_embarcadero"
+    assert twin["osm_live"] is True
+    assert twin["building_count"] >= 100
+    assert twin["road_count"] >= 100
+    assert len(twin["trams"]) >= 10
+    assert len(twin["trees"]) >= 100
+    assert twin["dem"] is not None and twin["dem"]["grid_n"] == 11
+    assert len(twin["walk_route"]) == 6
+    assert len(twin["inspectable_stations"]) == 3
+    assert len(twin["approximations"]) >= 5
+    assert any(b.get("archetype") == "ferry_tower" for b in twin["buildings"])
+    assert any(b.get("archetype") == "hyatt_stepped" for b in twin["buildings"])
+
+    # Execute every inspectable in-scene district station's real physics solver & verify claims
+    for st in twin["inspectable_stations"]:
+        sres = client.post(f"/api/packs/{st['pack_id']}/run", json={"spec": st["spec"]})
+        assert sres.status_code == 200, f"Station {st['id']} failed: {sres.text}"
+        sdata = sres.json()
+        assert len(sdata["claims"]) >= 3
+        assert all(chk["passed"] for chk in sdata["checks"])
+
+    # Coupled multi-scale physics DAG execution
+    chains = client.get("/api/world/coupled-chains")
+    assert chains.status_code == 200
+    assert len(chains.json()["chains"]) == 3
+    crun = client.post(
+        "/api/world/coupled-run",
+        json={"chain_id": "earth_to_human_cognition", "location_id": "london"},
+    )
+    assert crun.status_code == 200
+    assert crun.json()["nodes_executed"] == 3
+
+    # Live HIL/IoT telemetry pulse & calibration
+    pulse = client.post("/api/iot/simulate-pulse/sf-embarcadero-01", params={"location_id": "london"})
+    assert pulse.status_code == 200
+    assert pulse.json()["points_count"] == 6
+    cal = client.post("/api/iot/calibrate/sf-embarcadero-01")
+    assert cal.status_code == 200
+    assert cal.json()["calibrated"] is True
+
 
 

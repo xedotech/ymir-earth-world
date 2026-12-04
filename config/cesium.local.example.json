@@ -1,0 +1,5 @@
+{
+  "cesium_ion_token": "",
+  "google_3d_tiles_asset_id": 2275207,
+  "_note": "Copy to config/cesium.local.json (gitignored) and paste a read-only Cesium ion token with Google Photorealistic 3D Tiles scope for localhost-only Community evaluation. Never commit real tokens."
+}

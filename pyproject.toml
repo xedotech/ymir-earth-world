@@ -1,6 +1,6 @@
 [project]
 name = "ymir-earth-world"
-version = "0.1.0"
+version = "1.0.0"
 description = "Ymir Labs Earth World — Physics-first virtual R&D operating system with Claim Ledger, Reality-Gap Meter, real solvers (PyBaMM, pvlib, continuum mechanics), Virtual Company economics, and verifiable Proof Packs."
 readme = "README.md"
 requires-python = ">=3.11,<3.13"

@@ -9,8 +9,21 @@ import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { RGBELoader } from "three/examples/jsm/loaders/RGBELoader.js";
 import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import type { EarthLocation, PackRunResult, WorldSceneId } from "../types";
+import type {
+  EarthLocation,
+  InspectableStation,
+  PackRunResult,
+  PerfMetrics,
+  RealEarthSiteTwin,
+  WeatherOverride,
+  WorldSceneId,
+} from "../types";
 import { createCoastalCampus } from "./coastalCampus";
+import {
+  createRealDistrictScene,
+  resolveEffectiveWeather,
+  type DistrictSceneController,
+} from "./realDistrictScene";
 
 // CC0 Poly Haven sky photography. Equipment and the surrounding campus are original scene geometry.
 const campusSkyUrl = new URL("../assets/coastal/daylight.hdr", import.meta.url).href;
@@ -27,11 +40,22 @@ interface WorldViewport3DProps {
   aoaDeg?: number;
   sunHour?: number;
   weatherEnabled?: boolean;
+  weatherOverride?: WeatherOverride;
   walkMode?: boolean;
   onToggleWalkMode?: () => void;
+  autoWalk?: boolean;
+  onAutoWalkEnd?: () => void;
+  audioEnabled?: boolean;
+  selectedStationId?: string | null;
+  onInspectStation?: (station: InspectableStation) => void;
+  onPerfUpdate?: (metrics: PerfMetrics) => void;
+  jumpWaypointRef?: React.MutableRefObject<((idx: number) => void) | null>;
+  recordWalkthroughRef?: React.MutableRefObject<((active: boolean) => void) | null>;
   customModelUrl?: string | null;
   exportGlbRef?: React.MutableRefObject<(() => void) | null>;
   onStudioToast?: (msg: string) => void;
+  siteTwin?: RealEarthSiteTwin | null;
+  onPickGlobeCoords?: (lat: number, lon: number) => void;
 }
 
 function latLonToVec3(lat: number, lon: number, radius: number): THREE.Vector3 {
@@ -364,14 +388,26 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
   aoaDeg = 5.5,
   sunHour = 13.5,
   weatherEnabled = true,
+  weatherOverride = "auto",
   walkMode = false,
   onToggleWalkMode,
+  autoWalk = false,
+  onAutoWalkEnd,
+  audioEnabled = false,
+  selectedStationId = null,
+  onInspectStation,
+  onPerfUpdate,
+  jumpWaypointRef,
+  recordWalkthroughRef,
   customModelUrl = null,
   exportGlbRef,
   onStudioToast,
+  siteTwin = null,
+  onPickGlobeCoords,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const customGroupRef = useRef<THREE.Group | null>(null);
+  const districtRef = useRef<DistrictSceneController | null>(null);
   const camControlsRef = useRef<{
     camera: THREE.PerspectiveCamera;
     controls: OrbitControls;
@@ -387,9 +423,18 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     aoaDeg,
     sunHour,
     weatherEnabled,
+    weatherOverride,
     walkMode,
     onToggleWalkMode,
+    autoWalk,
+    onAutoWalkEnd,
+    audioEnabled,
+    selectedStationId,
+    onInspectStation,
+    onPerfUpdate,
     onStudioToast,
+    onPickGlobeCoords,
+    siteTwin,
   });
   stateRef.current = {
     timeProgress,
@@ -400,29 +445,60 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     aoaDeg,
     sunHour,
     weatherEnabled,
+    weatherOverride,
     walkMode,
     onToggleWalkMode,
+    autoWalk,
+    onAutoWalkEnd,
+    audioEnabled,
+    selectedStationId,
+    onInspectStation,
+    onPerfUpdate,
     onStudioToast,
+    onPickGlobeCoords,
+    siteTwin,
   };
+
+  const sceneRebuildKey =
+    sceneId === "real_earth"
+      ? `real_earth:${siteTwin?.district_id ?? "gps"}:${siteTwin?.lat ?? "init"}:${siteTwin?.lon ?? "init"}:${siteTwin?.building_count ?? 0}`
+      : sceneId === "earth"
+      ? `earth:${locations.length}:${selectedLocation?.location_id ?? ""}`
+      : `${sceneId}:${selectedLocation?.location_id ?? ""}`;
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
+    if (sceneId === "real_earth" && !siteTwin) return;
 
-    const outdoorCampus = sceneId === "microgrid";
-    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    const isDistrict = sceneId === "real_earth";
+    const outdoorCampus = sceneId === "microgrid" || isDistrict;
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: "high-performance",
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, isDistrict ? 1.0 : 2));
     renderer.setSize(el.clientWidth, el.clientHeight);
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = isDistrict ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = outdoorCampus ? 1.02 : 1.15;
+    renderer.toneMappingExposure = isDistrict ? 1.05 : outdoorCampus ? 1.02 : 1.15;
     el.innerHTML = "";
     el.appendChild(renderer.domElement);
 
+    // Query actual GPU renderer string for honest hardware FPS telemetry
+    const gl = renderer.getContext();
+    const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+    const gpuRendererName = dbg
+      ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL))
+      : String(gl.getParameter(gl.RENDERER));
+
     const scene = new THREE.Scene();
-    scene.fog = outdoorCampus ? new THREE.Fog(0xaabcc0, 20, 110) :
-      new THREE.FogExp2(0x100905, sceneId === "earth" ? 0.012 : 0.028);
+    scene.fog = isDistrict
+      ? new THREE.Fog(0xb8d4e6, 95, 520)
+      : outdoorCampus
+      ? new THREE.Fog(0xaabcc0, 20, 110)
+      : new THREE.FogExp2(0x100905, sceneId === "earth" ? 0.012 : 0.028);
 
     const pmrem = new THREE.PMREMGenerator(renderer);
     const room = new RoomEnvironment();
@@ -432,12 +508,13 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     let sky: THREE.DataTexture | null = null;
     let disposed = false;
     let disposeCampus: (() => void) | undefined;
+    let districtCtrl: DistrictSceneController | null = null;
     if (outdoorCampus) {
       scene.background = new THREE.Color(0xacc2c8);
       scene.backgroundIntensity = 0.94;
       scene.backgroundRotation.y = -0.55;
       scene.environmentRotation.y = -0.55;
-      scene.environmentIntensity = 0.52;
+      scene.environmentIntensity = isDistrict ? 0.48 : 0.52;
       new RGBELoader().load(campusSkyUrl, (texture) => {
         if (disposed) { texture.dispose(); return; }
         sky = texture;
@@ -445,19 +522,29 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         const daylight = pmrem.fromEquirectangular(sky);
         environment.dispose();
         environment = daylight;
-        scene.background = sky;
+        if (!isDistrict) scene.background = sky;
         scene.environment = daylight.texture;
       });
     }
 
-    const camera = new THREE.PerspectiveCamera(44, el.clientWidth / el.clientHeight, 0.1, 220);
+    const camera = new THREE.PerspectiveCamera(
+      isDistrict ? 52 : 44,
+      el.clientWidth / el.clientHeight,
+      0.15,
+      isDistrict ? 950 : 260
+    );
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.06;
-    controls.maxDistance = 36;
+    controls.maxDistance = isDistrict ? 340 : 36;
     controls.minDistance = 0.35;
+    if (isDistrict) {
+      // Allow tilting camera freely UP at 75m+ skyscrapers & clock tower while walking at 1.65m eye level!
+      controls.minPolarAngle = Math.PI * 0.12;
+      controls.maxPolarAngle = Math.PI * 0.86;
+    }
 
-    // Post-processing UnrealBloomPass for cinematic laser / thermal / plasma glow
+    // Post-processing UnrealBloomPass for lab scenes; direct hardware-MSAA ACES rendering for real_earth (higher FPS & crisper architecture)
     const composer = new EffectComposer(renderer);
     if (outdoorCampus && renderer.getPixelRatio() <= 1.5) {
       composer.renderTarget1.samples = Math.min(2, renderer.capabilities.maxSamples);
@@ -474,16 +561,19 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     const hemi = new THREE.HemisphereLight(outdoorCampus ? 0xc7d8ef : 0xffe7c2, outdoorCampus ? 0x75644a : 0x1a120b, outdoorCampus ? 0.88 : 0.65);
     scene.add(hemi);
     const sun = new THREE.DirectionalLight(outdoorCampus ? 0xffe4bd : 0xfff1d6, outdoorCampus ? 2.55 : 2.4);
-    if (outdoorCampus) sun.position.set(-11, 9, 10);
+    if (isDistrict) sun.position.set(-90, 120, 75);
+    else if (outdoorCampus) sun.position.set(-14, 18, 12);
     else sun.position.set(10, 14, 9);
     sun.castShadow = true;
     sun.shadow.mapSize.set(1024, 1024);
-    sun.shadow.camera.near = 1;
-    sun.shadow.camera.far = 42;
-    sun.shadow.camera.left = -12;
-    sun.shadow.camera.right = 12;
-    sun.shadow.camera.top = 12;
-    sun.shadow.camera.bottom = -12;
+    sun.shadow.camera.near = 2;
+    sun.shadow.camera.far = isDistrict ? 420 : 90;
+    const shadowHalf = isDistrict ? 135 : 12;
+    sun.shadow.camera.left = -shadowHalf;
+    sun.shadow.camera.right = shadowHalf;
+    sun.shadow.camera.top = shadowHalf;
+    sun.shadow.camera.bottom = -shadowHalf;
+    sun.shadow.bias = -0.0005;
     scene.add(sun);
 
     const cyanRim = new THREE.DirectionalLight(outdoorCampus ? 0xbacfe4 : 0x4fd1e0, outdoorCampus ? 0.24 : 1.1);
@@ -550,8 +640,85 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
 
     let onTick: (t: number, dt: number) => void = () => {};
     const clickableMeshes: Array<{ mesh: THREE.Object3D; locId: string }> = [];
+    let clickableEarthSphere: { mesh: THREE.Mesh; radius: number } | null = null;
 
-    if (sceneId === "earth") {
+    if (sceneId === "real_earth") {
+      // 1:1 Meter Real-World District Digital Twin (Default: San Francisco Embarcadero & Ferry Building)
+      const activeTwin: RealEarthSiteTwin = siteTwin || {
+        district_id: "sf_embarcadero",
+        name: "San Francisco Embarcadero & Ferry Building District",
+        lat: 37.7953,
+        lon: -122.3942,
+        radius_m: 340,
+        elevation_m: 3.0,
+        ambient_temp_C: 16.5,
+        relative_humidity_pct: 68.0,
+        wind_speed_m_s: 5.4,
+        shortwave_radiation_W_m2: 640,
+        surface_pressure_hpa: 1015.0,
+        weather_live: false,
+        osm_live: false,
+        building_count: 0,
+        road_count: 0,
+        total_rooftop_m2: 0,
+        total_rooftop_pv_kwp: 0,
+        tile_zoom: 16,
+        tile_span_m: 480,
+        buildings: [],
+        roads: [],
+        fetched_at_utc: "",
+      };
+
+      districtCtrl = createRealDistrictScene(
+        scene,
+        activeTwin,
+        Math.min(8, renderer.capabilities.getMaxAnisotropy())
+      );
+      districtRef.current = districtCtrl;
+      districtCtrl.setAudioEnabled(Boolean(stateRef.current.audioEnabled));
+
+      // Disable the small generic lab weather cloud because realDistrictScene renders a camera-following 1:1 meter weather volume
+      weatherPoints.visible = false;
+
+      // Default orbital overview pose vs eye-level Walk Mode start
+      const startPose = districtCtrl.getDefaultWalkStart();
+      if (stateRef.current.walkMode) {
+        camera.position.copy(startPose.pos);
+        const dir = startPose.look.clone().sub(startPose.pos).normalize();
+        controls.target.copy(startPose.pos).addScaledVector(dir, 3.2);
+        controls.maxDistance = 5.0;
+        controls.minDistance = 0.25;
+      } else {
+        camera.position.set(-48, 42, 74);
+        controls.target.set(36, 12, 8);
+      }
+
+      onTick = (t, dt) => {
+        if (!districtCtrl) return;
+        const st = stateRef.current;
+        const effWeather = resolveEffectiveWeather(
+          st.weatherOverride || "auto",
+          activeTwin.ambient_temp_C,
+          activeTwin.relative_humidity_pct,
+          st.selectedLocation?.dust_soiling_loss_pct ?? 2.0,
+          activeTwin.precipitation_mm ?? 0
+        );
+        districtCtrl.update({
+          t,
+          dt,
+          sunHour: st.sunHour ?? 13.5,
+          weather: effWeather,
+          weatherEnabled: Boolean(st.weatherEnabled),
+          windSpeedMs: activeTwin.wind_speed_m_s ?? 4.8,
+          camera,
+          sunLight: sun,
+          hemiLight: hemi,
+          rimLight: cyanRim,
+          activeResult: st.activeResult,
+          selectedStationId: st.selectedStationId ?? null,
+        });
+      };
+    } else if (sceneId === "earth") {
       // Properly framed Earth globe centered cleanly between both HUD panels!
       camera.position.set(0, 2.8, 10.8);
       const earthGroup = new THREE.Group();
@@ -563,6 +730,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         new THREE.MeshStandardMaterial({ map, bumpMap: bump, bumpScale: 0.06, roughness: 0.62, metalness: 0.12 })
       );
       earthGroup.add(earthMesh);
+      clickableEarthSphere = { mesh: earthMesh, radius: 2.35 };
 
       const cloudMesh = new THREE.Mesh(
         new THREE.SphereGeometry(2.39, 64, 48),
@@ -1089,9 +1257,99 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       };
     }
 
-    const defaultPos = camera.position.clone();
-    const defaultTarget = controls.target.clone();
+    const defaultPos = isDistrict ? new THREE.Vector3(-48, 42, 74) : camera.position.clone();
+    const defaultTarget = isDistrict ? new THREE.Vector3(36, 12, 8) : controls.target.clone();
     camControlsRef.current = { camera, controls, defaultPos, defaultTarget };
+
+    // Waypoint jump helper for real district route landmarks
+    if (jumpWaypointRef) {
+      jumpWaypointRef.current = (idx: number) => {
+        if (!districtCtrl) return;
+        const pose = districtCtrl.getWaypointPose(idx);
+        if (!pose) return;
+        camera.position.copy(pose.pos);
+        const dir = pose.look.clone().sub(pose.pos).normalize();
+        controls.target.copy(pose.pos).addScaledVector(dir, 3.2);
+        controls.maxDistance = 5.0;
+        controls.minDistance = 0.25;
+        controls.update();
+        stateRef.current.onStudioToast?.(`Jumped to ${pose.waypoint.label}`);
+      };
+    }
+
+    // In-Browser Continuous Walkthrough WebM Video Recorder (canvas.captureStream + MediaRecorder)
+    let mediaRecorder: MediaRecorder | null = null;
+    let recordedChunks: Blob[] = [];
+    let lastRecordingBase64: string | null = null;
+    let stopResolve: ((b64: string | null) => void) | null = null;
+    const startWebmRecording = (autoDownload: boolean): boolean => {
+      try {
+        if (mediaRecorder && mediaRecorder.state === "recording") return true;
+        const stream = renderer.domElement.captureStream(24);
+        const mime = MediaRecorder.isTypeSupported("video/webm;codecs=vp8")
+          ? "video/webm;codecs=vp8"
+          : MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
+          ? "video/webm;codecs=vp9"
+          : "video/webm";
+        recordedChunks = [];
+        lastRecordingBase64 = null;
+        mediaRecorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 3_500_000 });
+        mediaRecorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) recordedChunks.push(ev.data);
+        };
+        mediaRecorder.onstop = () => {
+          const blob = new Blob(recordedChunks, { type: "video/webm" });
+          const reader = new FileReader();
+          reader.onloadend = () => {
+            const b64 = typeof reader.result === "string" ? reader.result.split(",")[1] || null : null;
+            lastRecordingBase64 = b64;
+            if (stopResolve) {
+              stopResolve(b64);
+              stopResolve = null;
+            }
+          };
+          reader.readAsDataURL(blob);
+          if (autoDownload) {
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = `ymir_world_${sceneId}_walkthrough.webm`;
+            a.click();
+            window.setTimeout(() => URL.revokeObjectURL(url), 2500);
+            stateRef.current.onStudioToast?.("Saved continuous WebM walkthrough recording");
+          }
+        };
+        mediaRecorder.start(200);
+        return true;
+      } catch (err) {
+        stateRef.current.onStudioToast?.(`Recording unavailable: ${String(err)}`);
+        return false;
+      }
+    };
+    const stopWebmRecording = (): Promise<string | null> => {
+      if (!mediaRecorder || mediaRecorder.state !== "recording") {
+        return Promise.resolve(lastRecordingBase64);
+      }
+      return new Promise((resolve) => {
+        stopResolve = resolve;
+        try {
+          mediaRecorder?.requestData();
+        } catch {
+          /* ignore */
+        }
+        mediaRecorder?.stop();
+      });
+    };
+    if (recordWalkthroughRef) {
+      recordWalkthroughRef.current = (active: boolean) => {
+        if (active) {
+          startWebmRecording(true);
+          stateRef.current.onStudioToast?.("Recording continuous WebM walkthrough...");
+        } else {
+          void stopWebmRecording();
+        }
+      };
+    }
 
     if (exportGlbRef) {
       exportGlbRef.current = () => {
@@ -1135,6 +1393,15 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         stateRef.current.onToggleWalkMode?.();
         return;
       }
+      if (k === "e" && !e.repeat && districtCtrl) {
+        const near = districtCtrl.getNearestStation(camera.position, 28.0);
+        if (near) {
+          stateRef.current.onInspectStation?.(near);
+        } else {
+          stateRef.current.onStudioToast?.("Walk closer to a highlighted Plaza Station to inspect (or click it directly)");
+        }
+        return;
+      }
       keys.add(k);
     };
     const onKeyUp = (e: KeyboardEvent) => keys.delete(e.key.toLowerCase());
@@ -1144,15 +1411,49 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     const onClick = (e: MouseEvent) => {
-      if (clickableMeshes.length === 0) return;
+      const stationTargets = districtCtrl ? districtCtrl.getStationClickables() : [];
+      if (clickableMeshes.length === 0 && !clickableEarthSphere && stationTargets.length === 0) return;
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
-      const hits = raycaster.intersectObjects(clickableMeshes.map((c) => c.mesh));
-      if (hits.length > 0) {
-        const found = clickableMeshes.find((c) => c.mesh === hits[0].object);
-        if (found) onSelectLocation(found.locId);
+
+      if (stationTargets.length > 0) {
+        const sHits = raycaster.intersectObjects(stationTargets.map((s) => s.mesh), true);
+        if (sHits.length > 0) {
+          const hitObj = sHits[0].object;
+          const matched = stationTargets.find((s) => s.mesh === hitObj);
+          if (matched) {
+            stateRef.current.onInspectStation?.(matched.station);
+            return;
+          }
+        }
+      }
+
+      if (clickableMeshes.length > 0) {
+        const hits = raycaster.intersectObjects(clickableMeshes.map((c) => c.mesh));
+        if (hits.length > 0) {
+          const found = clickableMeshes.find((c) => c.mesh === hits[0].object);
+          if (found) {
+            onSelectLocation(found.locId);
+            return;
+          }
+        }
+      }
+      if (clickableEarthSphere && stateRef.current.onPickGlobeCoords) {
+        const gHits = raycaster.intersectObject(clickableEarthSphere.mesh);
+        if (gHits.length > 0) {
+          const localPt = clickableEarthSphere.mesh.worldToLocal(gHits[0].point.clone());
+          const r = localPt.length() || clickableEarthSphere.radius;
+          const phi = Math.acos(THREE.MathUtils.clamp(localPt.y / r, -1, 1));
+          let theta = Math.atan2(localPt.z, -localPt.x);
+          if (theta < 0) theta += Math.PI * 2;
+          const lat = 90 - (phi * 180) / Math.PI;
+          let lon = (theta * 180) / Math.PI - 180;
+          if (lon > 180) lon -= 360;
+          if (lon < -180) lon += 360;
+          stateRef.current.onPickGlobeCoords(Number(lat.toFixed(4)), Number(lon.toFixed(4)));
+        }
       }
     };
     renderer.domElement.addEventListener("click", onClick);
@@ -1170,22 +1471,107 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     const clock = new THREE.Clock();
     const forward = new THREE.Vector3();
     const right = new THREE.Vector3();
+    const splinePos = new THREE.Vector3();
+    const splineLook = new THREE.Vector3();
     const dayFogColor = new THREE.Color(0xaabcc0);
     const dustFogColor = new THREE.Color(0xc5a882);
     const duskFogColor = new THREE.Color(0xc7895c);
     const nightFogColor = new THREE.Color(0x0b1220);
     const workColor = new THREE.Color();
 
+    // Auto-walkthrough spline & footstep phase state
+    let autoWalkProgress = 0;
+    let wasAutoWalk = false;
+    let lastStrideSign = 1;
+    let stridePhase = 0;
+
+    // Real hardware FPS & frame-time ring buffer (for honest live HUD + benchmark logging)
+    const frameTimesMs: number[] = [];
+    let lastPerfEmit = 0;
+    let latestMetrics: PerfMetrics = {
+      fps: 0,
+      avgFps: 0,
+      p1LowFps: 0,
+      frameTimeMs: 0,
+      drawCalls: 0,
+      triangles: 0,
+      rendererName: gpuRendererName,
+      audioSummary: "",
+      walkProgressPct: 0,
+      nearbyStationId: null,
+    };
+
+    // Expose clean automation & benchmark bridge on window.__ymirWorld
+    const wAny = window as unknown as Record<string, unknown>;
+    wAny.__ymirWorld = {
+      getTelemetry: () => ({
+        ...latestMetrics,
+        cameraPos: [
+          Number(camera.position.x.toFixed(2)),
+          Number(camera.position.y.toFixed(2)),
+          Number(camera.position.z.toFixed(2)),
+        ],
+        controlsTarget: [
+          Number(controls.target.x.toFixed(2)),
+          Number(controls.target.y.toFixed(2)),
+          Number(controls.target.z.toFixed(2)),
+        ],
+        sceneId,
+        districtId: stateRef.current.siteTwin?.district_id ?? null,
+        buildingCount: stateRef.current.siteTwin?.building_count ?? 0,
+        roadCount: stateRef.current.siteTwin?.road_count ?? 0,
+      }),
+      setCameraPose: (px: number, py: number, pz: number, lx: number, ly: number, lz: number) => {
+        // Place controls.target cleanly 3m along the exact look ray so OrbitControls never clamps camera position!
+        const pos = new THREE.Vector3(px, py, pz);
+        const look = new THREE.Vector3(lx, ly, lz);
+        const dir = look.clone().sub(pos);
+        const dist = dir.length();
+        if (dist > 1e-4) dir.divideScalar(dist);
+        else dir.set(0, 0, -1);
+        camera.position.copy(pos);
+        controls.target.copy(pos).addScaledVector(dir, Math.min(3.0, Math.max(1.0, dist)));
+        controls.minPolarAngle = Math.PI * 0.08;
+        controls.maxPolarAngle = Math.PI * 0.90;
+        controls.update();
+      },
+      jumpWaypoint: (idx: number) => jumpWaypointRef?.current?.(idx),
+      setAutoWalkProgress: (u: number) => {
+        autoWalkProgress = THREE.MathUtils.clamp(u, 0, 1);
+        if (districtCtrl) {
+          districtCtrl.getWalkSplinePose(autoWalkProgress, splinePos, splineLook);
+          camera.position.copy(splinePos);
+          const dir = splineLook.clone().sub(splinePos).normalize();
+          controls.target.copy(splinePos).addScaledVector(dir, 3.0);
+          controls.update();
+        }
+      },
+      startRecording: () => startWebmRecording(false),
+      stopRecording: () => stopWebmRecording(),
+      getRecordingChunkCount: () => recordedChunks.length,
+      getRecordingBase64: () => lastRecordingBase64,
+      resetPerfStats: () => {
+        frameTimesMs.length = 0;
+      },
+    };
+
     const animate = () => {
       rafId = requestAnimationFrame(animate);
-      const dt = Math.min(clock.getDelta(), 0.05);
+      const rawDt = clock.getDelta();
+      const dt = Math.min(rawDt, 0.05);
       const t = clock.elapsedTime;
       const st = stateRef.current;
 
-      // 1. Dynamic Day / Night Solar Elevation & Atmosphere Lighting
-      if (sceneId !== "earth") {
+      // Track real wall-clock frame times for honest FPS measurement
+      if (rawDt > 0.0005 && rawDt < 1.0) {
+        frameTimesMs.push(rawDt * 1000);
+        if (frameTimesMs.length > 120) frameTimesMs.shift();
+      }
+
+      // 1. Dynamic Day / Night Solar Elevation & Atmosphere Lighting (non-district scenes)
+      if (sceneId !== "earth" && !isDistrict) {
         const hr = st.sunHour ?? 13.5;
-        const sunAngle = ((hr - 6.0) / 12.0) * Math.PI; // 0 at 6:00, PI/2 at 12:00, PI at 18:00
+        const sunAngle = ((hr - 6.0) / 12.0) * Math.PI;
         const elev = Math.sin(sunAngle);
         const daylight = THREE.MathUtils.clamp((elev + 0.12) / 1.12, 0, 1);
         const twilight = Math.exp(-Math.pow((elev - 0.06) / 0.24, 2));
@@ -1220,8 +1606,8 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         }
       }
 
-      // 2. Dynamic Earth Climate Weather Particles (Rain / Harmattan Dust / Snow / Breeze)
-      const showWeather = Boolean(st.weatherEnabled) && sceneId !== "earth";
+      // 2. Dynamic Earth Climate Weather Particles (non-district lab scenes)
+      const showWeather = Boolean(st.weatherEnabled) && sceneId !== "earth" && !isDistrict;
       weatherPoints.visible = showWeather;
       if (showWeather) {
         const posAttr = weatherGeo.getAttribute("position") as THREE.BufferAttribute;
@@ -1253,53 +1639,140 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         posAttr.needsUpdate = true;
       }
 
-      // 3. Camera Navigation (Orbit Fly vs First-Person Eye-Level Walk Mode)
-      const isWalk = Boolean(st.walkMode) && sceneId !== "earth";
-      const moveSpeed = (isWalk ? 3.8 : 5.5) * dt;
-      if (keys.size > 0) {
-        camera.getWorldDirection(forward);
-        if (isWalk) {
-          forward.y = 0;
-          if (forward.lengthSq() > 1e-6) forward.normalize();
+      // 3. Camera Navigation: Continuous Guided Walkthrough Spline OR Manual Eye-Level Walk / Orbit
+      const effWeatherNow = isDistrict && st.siteTwin
+        ? resolveEffectiveWeather(
+            st.weatherOverride || "auto",
+            st.siteTwin.ambient_temp_C,
+            st.siteTwin.relative_humidity_pct,
+            st.selectedLocation?.dust_soiling_loss_pct ?? 2.0,
+            st.siteTwin.precipitation_mm ?? 0
+          )
+        : "clear";
+      const isWetNow = Boolean(st.weatherEnabled) && effWeatherNow === "rain";
+
+      if (isDistrict && districtCtrl && st.autoWalk) {
+        if (!wasAutoWalk) {
+          autoWalkProgress = 0;
+          wasAutoWalk = true;
         }
-        right.crossVectors(forward, camera.up).normalize();
-        let moved = false;
-        if (keys.has("w") || keys.has("arrowup")) {
-          camera.position.addScaledVector(forward, moveSpeed);
-          controls.target.addScaledVector(forward, moveSpeed);
-          moved = true;
+        // ~20 seconds continuous ground-level eye-level walkthrough along the 260m Embarcadero route
+        autoWalkProgress = Math.min(1.0, autoWalkProgress + dt / 20.0);
+        districtCtrl.getWalkSplinePose(autoWalkProgress, splinePos, splineLook);
+        camera.position.copy(splinePos);
+        const lookDir = splineLook.clone().sub(splinePos).normalize();
+        controls.target.copy(splinePos).addScaledVector(lookDir, 3.2);
+
+        stridePhase += dt * 7.8;
+        const sSign = Math.sin(stridePhase) >= 0 ? 1 : -1;
+        if (sSign !== lastStrideSign) {
+          lastStrideSign = sSign;
+          districtCtrl.triggerFootstep(isWetNow);
         }
-        if (keys.has("s") || keys.has("arrowdown")) {
-          camera.position.addScaledVector(forward, -moveSpeed);
-          controls.target.addScaledVector(forward, -moveSpeed);
-          moved = true;
+        if (autoWalkProgress >= 1.0) {
+          wasAutoWalk = false;
+          st.onAutoWalkEnd?.();
         }
-        if (keys.has("a") || keys.has("arrowleft")) {
-          camera.position.addScaledVector(right, -moveSpeed);
-          controls.target.addScaledVector(right, -moveSpeed);
-          moved = true;
-        }
-        if (keys.has("d") || keys.has("arrowright")) {
-          camera.position.addScaledVector(right, moveSpeed);
-          controls.target.addScaledVector(right, moveSpeed);
-          moved = true;
-        }
-        if (isWalk) {
-          const bob = moved ? Math.sin(t * 9.5) * 0.035 : 0;
-          const prevY = camera.position.y;
-          camera.position.y = 1.65 + bob;
-          controls.target.y += camera.position.y - prevY;
+      } else {
+        wasAutoWalk = false;
+        const isWalk = Boolean(st.walkMode) && sceneId !== "earth";
+        const sprint = keys.has("shift") ? 1.85 : 1.0;
+        const baseSpeed = isDistrict ? (isWalk ? 4.4 : 26.0) : (isWalk ? 3.8 : 5.5);
+        const moveSpeed = baseSpeed * sprint * dt;
+        if (keys.size > 0) {
+          camera.getWorldDirection(forward);
+          if (isWalk) {
+            forward.y = 0;
+            if (forward.lengthSq() > 1e-6) forward.normalize();
+          }
+          right.crossVectors(forward, camera.up).normalize();
+          const prevX = camera.position.x;
+          const prevZ = camera.position.z;
+          let moved = false;
+          if (keys.has("w") || keys.has("arrowup")) {
+            camera.position.addScaledVector(forward, moveSpeed);
+            controls.target.addScaledVector(forward, moveSpeed);
+            moved = true;
+          }
+          if (keys.has("s") || keys.has("arrowdown")) {
+            camera.position.addScaledVector(forward, -moveSpeed);
+            controls.target.addScaledVector(forward, -moveSpeed);
+            moved = true;
+          }
+          if (keys.has("a") || keys.has("arrowleft")) {
+            camera.position.addScaledVector(right, -moveSpeed);
+            controls.target.addScaledVector(right, -moveSpeed);
+            moved = true;
+          }
+          if (keys.has("d") || keys.has("arrowright")) {
+            camera.position.addScaledVector(right, moveSpeed);
+            controls.target.addScaledVector(right, moveSpeed);
+            moved = true;
+          }
+          if (isWalk && moved) {
+            if (isDistrict && districtCtrl) {
+              const [rx, rz] = districtCtrl.resolveWalkCollision(camera.position.x, camera.position.z, prevX, prevZ);
+              const dx = rx - camera.position.x;
+              const dz = rz - camera.position.z;
+              camera.position.x = rx;
+              camera.position.z = rz;
+              controls.target.x += dx;
+              controls.target.z += dz;
+            }
+            stridePhase += dt * 8.6 * sprint;
+            const sWave = Math.sin(stridePhase);
+            const sSign = sWave >= 0 ? 1 : -1;
+            if (sSign !== lastStrideSign) {
+              lastStrideSign = sSign;
+              districtCtrl?.triggerFootstep(isWetNow);
+            }
+            const bob = sWave * 0.032;
+            const groundY = isDistrict && districtCtrl ? districtCtrl.sampleTerrainY(camera.position.x, camera.position.z) + 0.12 : 0;
+            const prevY = camera.position.y;
+            camera.position.y = groundY + 1.65 + bob;
+            controls.target.y += camera.position.y - prevY;
+          }
         }
       }
 
       onTick(t, dt);
       controls.update();
-      composer.render();
+
+      if (isDistrict) {
+        renderer.render(scene, camera);
+      } else {
+        composer.render();
+      }
+
+      // Emit real measured FPS & telemetry every 500ms without causing React frame jitter
+      const nowPerf = performance.now();
+      if (nowPerf - lastPerfEmit > 500 && frameTimesMs.length > 0) {
+        lastPerfEmit = nowPerf;
+        const avgMs = frameTimesMs.reduce((a, b) => a + b, 0) / frameTimesMs.length;
+        const sorted = [...frameTimesMs].sort((a, b) => b - a);
+        const p1Ms = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.05))] || avgMs;
+        const lastMs = frameTimesMs[frameTimesMs.length - 1] || avgMs;
+        const nearSt = districtCtrl ? districtCtrl.getNearestStation(camera.position, 28.0) : null;
+        latestMetrics = {
+          fps: Math.round(1000 / Math.max(1, lastMs)),
+          avgFps: Number((1000 / Math.max(1, avgMs)).toFixed(1)),
+          p1LowFps: Number((1000 / Math.max(1, p1Ms)).toFixed(1)),
+          frameTimeMs: Number(avgMs.toFixed(1)),
+          drawCalls: renderer.info.render.calls,
+          triangles: renderer.info.render.triangles,
+          rendererName: gpuRendererName,
+          audioSummary: districtCtrl ? districtCtrl.getAudioSummary() : "",
+          walkProgressPct: Math.round(autoWalkProgress * 100),
+          nearbyStationId: nearSt?.id ?? null,
+        };
+        st.onPerfUpdate?.(latestMetrics);
+      }
     };
     animate();
 
     return () => {
       cancelAnimationFrame(rafId);
+      stopWebmRecording();
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("resize", onResize);
@@ -1307,7 +1780,11 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       disposed = true;
       camControlsRef.current = null;
       customGroupRef.current = null;
+      districtRef.current = null;
       if (exportGlbRef) exportGlbRef.current = null;
+      if (jumpWaypointRef) jumpWaypointRef.current = null;
+      if (recordWalkthroughRef) recordWalkthroughRef.current = null;
+      districtCtrl?.dispose();
       weatherGeo.dispose();
       weatherMat.dispose();
       controls.dispose();
@@ -1321,22 +1798,36 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       renderer.dispose();
       renderer.domElement.remove();
     };
-  }, [sceneId, locations, selectedLocation?.location_id]);
+  }, [sceneRebuildKey]);
 
-  // Smooth First-Person Lab Walk-Around Mode toggle (without rebuilding Three.js scene)
+  // Sync live 3D HRTF Spatial Audio enabled state cleanly without rebuilding scene
+  useEffect(() => {
+    districtRef.current?.setAudioEnabled(Boolean(audioEnabled));
+  }, [audioEnabled]);
+
+  // Smooth First-Person Lab / District Eye-Level Walk Mode toggle (without rebuilding Three.js scene)
   useEffect(() => {
     const cc = camControlsRef.current;
     if (!cc || sceneId === "earth") return;
     if (walkMode) {
-      cc.camera.position.set(sceneId === "microgrid" ? 0.8 : 0.0, 1.65, sceneId === "microgrid" ? 5.6 : 4.6);
-      cc.controls.target.set(sceneId === "microgrid" ? 0.4 : 0.0, 1.45, sceneId === "microgrid" ? 3.8 : 2.8);
-      cc.controls.maxDistance = 4.5;
-      cc.controls.minDistance = 0.25;
+      if (sceneId === "real_earth" && districtRef.current) {
+        const start = districtRef.current.getDefaultWalkStart();
+        cc.camera.position.copy(start.pos);
+        const dir = start.look.clone().sub(start.pos).normalize();
+        cc.controls.target.copy(start.pos).addScaledVector(dir, 3.2);
+        cc.controls.maxDistance = 5.0;
+        cc.controls.minDistance = 0.25;
+      } else {
+        cc.camera.position.set(sceneId === "microgrid" ? 0.8 : 0.0, 1.65, sceneId === "microgrid" ? 5.6 : 4.6);
+        cc.controls.target.set(sceneId === "microgrid" ? 0.4 : 0.0, 1.45, sceneId === "microgrid" ? 3.8 : 2.8);
+        cc.controls.maxDistance = 4.5;
+        cc.controls.minDistance = 0.25;
+      }
       cc.controls.update();
     } else {
       cc.camera.position.copy(cc.defaultPos);
       cc.controls.target.copy(cc.defaultTarget);
-      cc.controls.maxDistance = 36;
+      cc.controls.maxDistance = sceneId === "real_earth" ? 320 : 36;
       cc.controls.minDistance = 0.35;
       cc.controls.update();
     }

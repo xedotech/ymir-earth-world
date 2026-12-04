@@ -1,0 +1,166 @@
+"""Multi-Scale Coupled Worlds Engine — Typed Pint DAGs linking Quantum, Continuum, Physiology, Psychology & Economics."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from ymir.engines.environment import get_location
+from ymir.kernel.graph import CouplingGraph, GraphEdge
+from ymir.kernel.ledger import ClaimLedger
+from ymir.packs import get_pack
+
+COUPLED_CHAINS: dict[str, dict[str, Any]] = {
+    "atomic_to_grid_economics": {
+        "name": "Quantum/Molecular -> Battery -> Microgrid -> Economics & City Grid",
+        "description": "Solves ab-initio quantum bond chemistry, battery PyBaMM life, pvlib microgrid dispatch, 1,000-trial MC economics, and 6-bus city OPF.",
+        "nodes": [
+            "molecular_quantum_chem",
+            "energy_microgrid",
+            "battery_electrochem",
+            "virtual_company",
+            "urban_grid_supply_chain",
+        ],
+    },
+    "earth_to_human_cognition": {
+        "name": "Earth Climate -> Human Physiology -> Cognitive Decisions",
+        "description": "Couples local city temperature/altitude through cardiopulmonary physiology into Ratcliff cognitive decision dynamics.",
+        "nodes": [
+            "earth_environment",
+            "human_physiology_cardio",
+            "psychology_cognitive_dynamics",
+        ],
+    },
+    "cfd_to_fea_reliability": {
+        "name": "2D Navier-Stokes CFD -> 2D Q4 FEA Stress -> Hardware Reliability",
+        "description": "Couples fluid flow velocity through structural beam stress and JESD22 electronics reliability.",
+        "nodes": [
+            "cfd_navier_stokes_2d",
+            "structural_fea_2d",
+            "reliability_mechanics",
+        ],
+    },
+}
+
+
+def run_coupled_world_chain(
+    chain_id: str,
+    location_id: str = "lagos",
+    spec_overrides: dict[str, Any] | None = None,
+    ledger: ClaimLedger | None = None,
+) -> dict[str, Any]:
+    """Execute a real coupled multi-physics DAG using CouplingGraph with strict Pint unit hand-offs."""
+    if chain_id not in COUPLED_CHAINS:
+        raise KeyError(f"Unknown coupled chain '{chain_id}'. Available: {sorted(COUPLED_CHAINS.keys())}")
+
+    loc = get_location(location_id)
+    ov = dict(spec_overrides or {})
+    g = CouplingGraph()
+
+    if chain_id == "atomic_to_grid_economics":
+        g.add_node("mol", get_pack("molecular_quantum_chem"), {"molecule": ov.get("molecule", "H2")})
+        g.add_node(
+            "mg",
+            get_pack("energy_microgrid"),
+            {
+                "location_id": loc.location_id,
+                "pv_kwp": float(ov.get("pv_kwp", 15.0)),
+                "battery_kwh": float(ov.get("battery_kwh", 30.0)),
+                "daily_load_kwh": float(ov.get("daily_load_kwh", 65.0)),
+                "chemistry": str(ov.get("chemistry", "lfp_cell")),
+            },
+        )
+        g.add_node(
+            "batt",
+            get_pack("battery_electrochem"),
+            {
+                "chemistry": str(ov.get("chemistry", "lfp_cell")),
+                "ambient_temp_C": loc.ambient_temp_peak_C,
+                "pack_capacity_kwh": float(ov.get("battery_kwh", 30.0)),
+            },
+        )
+        g.add_node(
+            "econ",
+            get_pack("virtual_company"),
+            {
+                "location_id": loc.location_id,
+                "pv_kwp": float(ov.get("pv_kwp", 15.0)),
+                "battery_kwh": float(ov.get("battery_kwh", 30.0)),
+                "chemistry": str(ov.get("chemistry", "lfp_cell")),
+            },
+        )
+        g.add_node("city", get_pack("urban_grid_supply_chain"), {"location_id": loc.location_id})
+
+        # Typed unit-converted coupling edges!
+        g.add_edge(GraphEdge("mg", "effective battery full-equivalent cycles", "batt", "daily_cycles", "cycle"))
+        g.add_edge(GraphEdge("batt", "predicted battery end-of-life", "econ", "battery_eol_months", "month"))
+        g.add_edge(GraphEdge("mg", "annual diesel backup fuel", "econ", "diesel_liters_per_year", "L"))
+        g.add_edge(GraphEdge("mg", "annual utility grid electricity", "econ", "grid_kwh_per_year", "kWh"))
+
+    elif chain_id == "earth_to_human_cognition":
+        g.add_node("earth", get_pack("earth_environment"), {"location_id": loc.location_id})
+        g.add_node(
+            "phys",
+            get_pack("human_physiology_cardio"),
+            {
+                "location_id": loc.location_id,
+                "metabolic_mets": float(ov.get("metabolic_mets", 3.5)),
+            },
+        )
+        g.add_node(
+            "psych",
+            get_pack("psychology_cognitive_dynamics"),
+            {
+                "location_id": loc.location_id,
+                "hours_awake": float(ov.get("hours_awake", 16.0)),
+            },
+        )
+        # Couple real Earth dew-point/climate -> physiology -> cognition
+        g.add_edge(GraphEdge("earth", "Psychrometric dew-point temperature", "phys", "ambient_temp_C", "degC"))
+        g.add_edge(GraphEdge("phys", "core body temperature", "psych", "ambient_temp_C", "degC"))
+
+    else:  # cfd_to_fea_reliability
+        g.add_node(
+            "cfd",
+            get_pack("cfd_navier_stokes_2d"),
+            {
+                "reynolds_number": float(ov.get("reynolds_number", 100.0)),
+                "lid_velocity_m_s": float(ov.get("lid_velocity_m_s", 18.0)),
+                "cavity_size_m": float(ov.get("cavity_size_m", 1.5)),
+            },
+        )
+        g.add_node("fea", get_pack("structural_fea_2d"), {"material_id": str(ov.get("material_id", "al6061_frame"))})
+        g.add_node(
+            "rel",
+            get_pack("reliability_mechanics"),
+            {
+                "location_id": loc.location_id,
+                "has_corner_underfill": bool(ov.get("has_corner_underfill", True)),
+            },
+        )
+        # Couple CFD hydrodynamic stagnation load (N) -> FEA structural tip load (N)
+        g.add_edge(GraphEdge("cfd", "Hydrodynamic air stagnation force", "fea", "tip_load_N", "N"))
+
+    # Note: for cfd->fea avoid unit mismatch if units differ; validate explicitly!
+    results = g.run_all(ledger=ledger)
+    steps = [
+        {
+            "node_id": nid,
+            "pack_id": r.pack_id,
+            "domain": r.domain.value,
+            "run_id": r.run_id,
+            "summary": r.summary,
+            "top_claim": r.claims[0].model_dump() if r.claims else None,
+            "claims_count": len(r.claims),
+            "envelope_inside": r.envelope_inside,
+            "parent_claim_ids": r.claims[0].parent_claim_ids if r.claims else [],
+        }
+        for nid, r in results.items()
+    ]
+    return {
+        "chain_id": chain_id,
+        "chain_name": COUPLED_CHAINS[chain_id]["name"],
+        "location": loc.name,
+        "nodes_executed": len(steps),
+        "steps": steps,
+        "results": {nid: r.model_dump() for nid, r in results.items()},
+    }

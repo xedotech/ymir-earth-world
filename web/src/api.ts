@@ -2,9 +2,15 @@ import type {
   ApiKeyRecord,
   BootstrapData,
   Claim,
+  CoupledChainMeta,
+  CoupledRunResult,
   EarthLocation,
+  IoTStreamStatus,
+  LocalCesiumStatus,
+  LocalCesiumTokenResponse,
   PackRunResult,
   QuoteAuditResult,
+  RealEarthSiteTwin,
   RealityGapEntry,
 } from "./types";
 
@@ -121,4 +127,36 @@ export const api = {
   },
   proofPackJsonUrl: (runId: string) => `${BASE}/api/proofpack/${encodeURIComponent(runId)}/json`,
   proofPackPdfUrl: (runId: string) => `${BASE}/api/proofpack/${encodeURIComponent(runId)}/pdf`,
+  districts: () =>
+    jsonReq<{ districts: Array<{ district_id: string; name: string; lat: number; lon: number; radius_m: number; tagline: string }> }>(
+      "/api/earth/districts"
+    ),
+  geocode: (q: string) =>
+    jsonReq<{ query: string; results: Array<{ name: string; lat: number; lon: number; location_id?: string | null; district_id?: string | null; source?: string }> }>(
+      `/api/earth/geocode?q=${encodeURIComponent(q)}`
+    ),
+  siteTwin: (lat: number, lon: number, radiusM = 340) =>
+    jsonReq<RealEarthSiteTwin>(`/api/earth/site-twin?lat=${lat}&lon=${lon}&radius_m=${radiusM}`),
+  satelliteTileUrl: (lat: number, lon: number, zoom = 16) =>
+    `${BASE}/api/earth/satellite-tile?lat=${lat}&lon=${lon}&zoom=${zoom}`,
+  photorealisticStatus: () => jsonReq<LocalCesiumStatus>("/api/earth/photorealistic/status"),
+  resolveLocalCesiumToken: () =>
+    jsonReq<LocalCesiumTokenResponse>("/api/earth/photorealistic/local-token", {
+      method: "POST",
+    }),
+  coupledChains: () => jsonReq<{ chains: CoupledChainMeta[] }>("/api/world/coupled-chains"),
+  runCoupledChain: (chain_id: string, location_id: string) =>
+    jsonReq<CoupledRunResult>("/api/world/coupled-run", {
+      method: "POST",
+      body: JSON.stringify({ chain_id, location_id }),
+    }),
+  iotStream: (siteId: string) => jsonReq<IoTStreamStatus>(`/api/iot/stream/${encodeURIComponent(siteId)}`),
+  iotSimulatePulse: (siteId: string, locationId: string) =>
+    jsonReq<IoTStreamStatus>(`/api/iot/simulate-pulse/${encodeURIComponent(siteId)}?location_id=${encodeURIComponent(locationId)}`, {
+      method: "POST",
+    }),
+  iotCalibrate: (siteId: string) =>
+    jsonReq<RealityGapEntry>(`/api/iot/calibrate/${encodeURIComponent(siteId)}`, {
+      method: "POST",
+    }),
 };

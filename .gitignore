@@ -9,7 +9,15 @@ data/*.sqlite
 data/*.sqlite-wal
 data/*.sqlite-shm
 data/quote_audits/
+data/chrome_*
 exports/
 web/node_modules/
 web/dist/
 .env
+.env.local
+.env.*.local
+web/.env
+web/.env.local
+web/.env.*.local
+config/cesium.local.json
+config/*.local.json

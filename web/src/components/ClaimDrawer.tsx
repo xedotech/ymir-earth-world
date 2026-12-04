@@ -319,7 +319,7 @@ export const ClaimDrawer: React.FC<ClaimDrawerProps> = ({
                   color: "var(--ymir-cyan)",
                 }}
               >
-                {manifestJson || 'Click "Load Live Manifest" to inspect all 20 registered scientific tool contracts.'}
+                {manifestJson || 'Click "Load Live Manifest" to inspect all 27 registered scientific tool contracts.'}
               </pre>
             </div>
           )}
