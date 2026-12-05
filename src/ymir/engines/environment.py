@@ -290,11 +290,63 @@ def dew_point_C(temp_C: float, rh_pct: float) -> float:
     return round((b * gamma) / (a - gamma), 2)
 
 
+def _district_location_profiles() -> dict[str, EarthLocationProfile]:
+    """District-level EarthLocationProfile anchors resolvable by get_location without altering core 10 bootstrap slots."""
+    tokyo = EARTH_LOCATIONS["tokyo"]
+    lagos = EARTH_LOCATIONS["lagos"]
+    return {
+        "san_francisco_embarcadero": EarthLocationProfile(
+            location_id="san_francisco_embarcadero",
+            name="San Francisco Embarcadero (Ferry Plaza)",
+            country="United States",
+            latitude=37.7953,
+            longitude=-122.3942,
+            altitude_m=3.0,
+            ambient_temp_mean_C=16.5,
+            ambient_temp_peak_C=24.0,
+            relative_humidity_pct=72.0,
+            dust_soiling_loss_pct=2.0,
+            salt_fog_exposure=True,
+            grid_uptime_hours_per_day=23.98,
+            grid_tariff_usd_per_kwh=0.28,
+            diesel_price_usd_per_L=1.25,
+            local_currency="USD",
+            fx_local_per_usd=1.0,
+            fx_annual_volatility_pct=0.0,
+            wind_speed_m_s=5.4,
+            climate_tag="Marine Coastal Fog & Breezy Bayfront",
+        ),
+        "tokyo_shibuya": tokyo.model_copy(
+            update={
+                "location_id": "tokyo_shibuya",
+                "name": "Tokyo — Shibuya Crossing & Station Valley",
+                "latitude": 35.6595,
+                "longitude": 139.7004,
+                "altitude_m": 20.0,
+            },
+            deep=True,
+        ),
+        "lagos_victoria_island": lagos.model_copy(
+            update={
+                "location_id": "lagos_victoria_island",
+                "name": "Lagos — Victoria Island Coastal District",
+                "latitude": 6.4302,
+                "longitude": 3.4196,
+                "altitude_m": 5.0,
+            },
+            deep=True,
+        ),
+    }
+
+
 def get_location(location_id: str) -> EarthLocationProfile:
     key = location_id.strip().lower()
-    if key not in EARTH_LOCATIONS:
-        raise KeyError(f"Unknown Earth location '{location_id}'. Available: {sorted(EARTH_LOCATIONS.keys())}")
-    return EARTH_LOCATIONS[key].model_copy(deep=True)
+    if key in EARTH_LOCATIONS:
+        return EARTH_LOCATIONS[key].model_copy(deep=True)
+    districts = _district_location_profiles()
+    if key in districts:
+        return districts[key].model_copy(deep=True)
+    raise KeyError(f"Unknown Earth location '{location_id}'. Available: {sorted(EARTH_LOCATIONS.keys())}")
 
 
 def custom_location(latitude: float, longitude: float, name: str = "Custom Earth Point") -> EarthLocationProfile:

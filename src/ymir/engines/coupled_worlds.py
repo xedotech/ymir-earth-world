@@ -39,6 +39,17 @@ COUPLED_CHAINS: dict[str, dict[str, Any]] = {
             "reliability_mechanics",
         ],
     },
+    "district_wind_structure_energy": {
+        "name": "District Wind CFD -> Canopy Structural FEA -> Microgrid & Urban Grid",
+        "description": "Couples local district wind aerodynamics through structural canopy Q4 FEM, rooftop solar+LFP microgrid, and 6-bus city DC-OPF.",
+        "nodes": [
+            "cfd_navier_stokes_2d",
+            "structural_fea_2d",
+            "energy_microgrid",
+            "battery_electrochem",
+            "urban_grid_supply_chain",
+        ],
+    },
 }
 
 
@@ -118,7 +129,7 @@ def run_coupled_world_chain(
         g.add_edge(GraphEdge("earth", "Psychrometric dew-point temperature", "phys", "ambient_temp_C", "degC"))
         g.add_edge(GraphEdge("phys", "core body temperature", "psych", "ambient_temp_C", "degC"))
 
-    else:  # cfd_to_fea_reliability
+    elif chain_id == "cfd_to_fea_reliability":
         g.add_node(
             "cfd",
             get_pack("cfd_navier_stokes_2d"),
@@ -139,6 +150,53 @@ def run_coupled_world_chain(
         )
         # Couple CFD hydrodynamic stagnation load (N) -> FEA structural tip load (N)
         g.add_edge(GraphEdge("cfd", "Hydrodynamic air stagnation force", "fea", "tip_load_N", "N"))
+
+    elif chain_id == "district_wind_structure_energy":
+        g.add_node(
+            "cfd",
+            get_pack("cfd_navier_stokes_2d"),
+            {
+                "reynolds_number": float(ov.get("reynolds_number", 160.0)),
+                "lid_velocity_m_s": max(2.0, float(ov.get("lid_velocity_m_s", loc.wind_speed_m_s))),
+                "cavity_size_m": float(ov.get("cavity_size_m", 1.8)),
+            },
+        )
+        g.add_node(
+            "fea",
+            get_pack("structural_fea_2d"),
+            {
+                "material_id": str(ov.get("material_id", "steel_304")),
+                "length_m": float(ov.get("length_m", 2.0)),
+                "height_m": float(ov.get("height_m", 0.25)),
+                "thickness_m": float(ov.get("thickness_m", 0.08)),
+            },
+        )
+        g.add_node(
+            "mg",
+            get_pack("energy_microgrid"),
+            {
+                "location_id": loc.location_id,
+                "pv_kwp": float(ov.get("pv_kwp", 85.0)),
+                "battery_kwh": float(ov.get("battery_kwh", 180.0)),
+                "daily_load_kwh": float(ov.get("daily_load_kwh", 260.0)),
+                "chemistry": str(ov.get("chemistry", "lfp_cell")),
+            },
+        )
+        g.add_node(
+            "batt",
+            get_pack("battery_electrochem"),
+            {
+                "chemistry": str(ov.get("chemistry", "lfp_cell")),
+                "ambient_temp_C": loc.ambient_temp_peak_C,
+                "pack_capacity_kwh": float(ov.get("battery_kwh", 180.0)),
+            },
+        )
+        g.add_node("city", get_pack("urban_grid_supply_chain"), {"location_id": loc.location_id})
+        g.add_edge(GraphEdge("cfd", "Hydrodynamic air stagnation force", "fea", "tip_load_N", "N"))
+        g.add_edge(GraphEdge("mg", "effective battery full-equivalent cycles", "batt", "daily_cycles", "cycle"))
+
+    else:  # pragma: no cover - defensive guard
+        raise KeyError(f"Unsupported coupled chain '{chain_id}'")
 
     # Note: for cfd->fea avoid unit mismatch if units differ; validate explicitly!
     results = g.run_all(ledger=ledger)

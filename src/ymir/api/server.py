@@ -241,6 +241,34 @@ def _seed_reality_gap_anchors() -> None:
             "ISA-1976 alveolar gas equation across 0–5 km ascent",
         )
 
+    if "Chen et al. (2000) Supply-Chain Bullwhip Bound (L=14 & L=28 d)" not in existing:
+        urb_pack = get_pack("urban_grid_supply_chain")
+        b14 = urb_pack.execute({"supply_lead_days": 14.0, "smoothing_window": 14.0}, ledger=LEDGER)
+        b28 = urb_pack.execute({"supply_lead_days": 28.0, "smoothing_window": 14.0}, ledger=LEDGER)
+        _add_if_missing(
+            "urban_grid_supply_chain",
+            "Chen et al. (2000) Supply-Chain Bullwhip Bound (L=14 & L=28 d)",
+            "Chen et al. (2000) Management Science 46(3): 1 + 2(L/p) + 2(L/p)^2 exact lower bound",
+            [b14.claims[3].quantity.value, b28.claims[3].quantity.value],
+            [5.0, 13.0],
+            0.5,
+            "AR(1)/moving-average order amplification across 14-day & 28-day lead times (p=14d)",
+        )
+
+    if "ASML Low-NA (0.33) & High-NA (0.55) Rayleigh Half-Pitch Resolution (13.5 nm)" not in existing:
+        euv_pack = get_pack("semiconductor_euv")
+        lo_na = euv_pack.execute({"wavelength_nm": 13.5, "numerical_aperture": 0.33, "k1_factor": 0.30}, ledger=LEDGER)
+        hi_na = euv_pack.execute({"wavelength_nm": 13.5, "numerical_aperture": 0.55, "k1_factor": 0.30}, ledger=LEDGER)
+        _add_if_missing(
+            "semiconductor_euv",
+            "ASML Low-NA (0.33) & High-NA (0.55) Rayleigh Half-Pitch Resolution (13.5 nm)",
+            "Rayleigh-Abbe diffraction limit CD = k1 * lambda / NA (k1=0.30, lambda=13.5 nm)",
+            [lo_na.claims[0].quantity.value, hi_na.claims[0].quantity.value],
+            [12.273, 7.364],
+            0.5,
+            "13.5 nm EUV lithography Low-NA (0.33) & High-NA (0.55) half-pitch scaling",
+        )
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
