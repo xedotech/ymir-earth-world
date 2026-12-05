@@ -64,6 +64,8 @@ interface WorldViewport3DProps {
   siteTwin?: RealEarthSiteTwin | null;
   onPickGlobeCoords?: (lat: number, lon: number) => void;
   onInspectBuilding?: (building: BuildingFootprint) => void;
+  enterBuildingRef?: React.MutableRefObject<((b: BuildingFootprint | null) => void) | null>;
+  onExitBuildingInterior?: () => void;
 }
 
 function latLonToVec3(lat: number, lon: number, radius: number): THREE.Vector3 {
@@ -419,6 +421,8 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
   siteTwin = null,
   onPickGlobeCoords,
   onInspectBuilding,
+  enterBuildingRef,
+  onExitBuildingInterior,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const customGroupRef = useRef<THREE.Group | null>(null);
@@ -457,6 +461,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     onStudioToast,
     onPickGlobeCoords,
     onInspectBuilding,
+    onExitBuildingInterior,
     siteTwin,
   });
   stateRef.current = {
@@ -486,6 +491,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     onStudioToast,
     onPickGlobeCoords,
     onInspectBuilding,
+    onExitBuildingInterior,
     siteTwin,
   };
 
@@ -1295,6 +1301,10 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     if (jumpWaypointRef) {
       jumpWaypointRef.current = (idx: number) => {
         if (!districtCtrl) return;
+        if (districtCtrl.getActiveBuildingInterior()) {
+          districtCtrl.exitBuildingInterior();
+          stateRef.current.onExitBuildingInterior?.();
+        }
         const pose = districtCtrl.getWaypointPose(idx);
         if (!pose) return;
         camera.position.copy(pose.pos);
@@ -1304,6 +1314,34 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         controls.minDistance = 0.25;
         controls.update();
         stateRef.current.onStudioToast?.(`Jumped to ${pose.waypoint.label}`);
+      };
+    }
+
+    if (enterBuildingRef) {
+      enterBuildingRef.current = (b: BuildingFootprint | null) => {
+        if (!districtCtrl) return;
+        if (b === null) {
+          const exitPose = districtCtrl.exitBuildingInterior();
+          if (exitPose) {
+            camera.position.copy(exitPose.pos);
+            const dir = exitPose.look.clone().sub(exitPose.pos).normalize();
+            controls.target.copy(exitPose.pos).addScaledVector(dir, 3.2);
+            controls.maxDistance = 5.0;
+            controls.minDistance = 0.25;
+            controls.update();
+            stateRef.current.onStudioToast?.("Exited building interior to street level");
+          }
+          return;
+        }
+        const pose = districtCtrl.enterBuildingInterior(b);
+        if (!pose) return;
+        camera.position.copy(pose.pos);
+        const dir = pose.look.clone().sub(pose.pos).normalize();
+        controls.target.copy(pose.pos).addScaledVector(dir, 3.0);
+        controls.maxDistance = 4.5;
+        controls.minDistance = 0.25;
+        controls.update();
+        stateRef.current.onStudioToast?.(`Entered ${pose.label}`);
       };
     }
 
@@ -1444,6 +1482,20 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       }
       if (k === " " && stateRef.current.driveMode) {
         e.preventDefault();
+      }
+      if (e.key === "Escape" && !e.repeat && districtCtrl?.getActiveBuildingInterior()) {
+        const exitPose = districtCtrl.exitBuildingInterior();
+        stateRef.current.onExitBuildingInterior?.();
+        if (exitPose) {
+          camera.position.copy(exitPose.pos);
+          const dir = exitPose.look.clone().sub(exitPose.pos).normalize();
+          controls.target.copy(exitPose.pos).addScaledVector(dir, 3.2);
+          controls.maxDistance = 5.0;
+          controls.minDistance = 0.25;
+          controls.update();
+          stateRef.current.onStudioToast?.("Exited building interior to street level");
+        }
+        return;
       }
       if (k === "e" && !e.repeat && districtCtrl) {
         const near = districtCtrl.getNearestStation(camera.position, 28.0);
@@ -1614,6 +1666,21 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       getRecordingBase64: () => lastRecordingBase64,
       resetPerfStats: () => {
         frameTimesMs.length = 0;
+      },
+      selectAndEnterBuilding: (idx = 0) => {
+        const list = stateRef.current.siteTwin?.buildings || [];
+        const b = list[idx];
+        if (!b || !districtCtrl) return false;
+        stateRef.current.onInspectBuilding?.(b);
+        const pose = districtCtrl.enterBuildingInterior(b);
+        if (!pose) return false;
+        camera.position.copy(pose.pos);
+        const dir = pose.look.clone().sub(pose.pos).normalize();
+        controls.target.copy(pose.pos).addScaledVector(dir, 3.0);
+        controls.maxDistance = 4.5;
+        controls.minDistance = 0.25;
+        controls.update();
+        return true;
       },
     };
 
@@ -1811,7 +1878,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
               districtCtrl?.triggerFootstep(outdoorWetStep);
             }
             const bob = sWave * 0.032;
-            const groundY = isDistrict && districtCtrl ? districtCtrl.sampleTerrainY(camera.position.x, camera.position.z) + 0.12 : 0;
+            const groundY = isDistrict && districtCtrl ? districtCtrl.sampleWalkFloorY(camera.position.x, camera.position.z) : 0;
             const prevY = camera.position.y;
             camera.position.y = groundY + 1.65 + bob;
             controls.target.y += camera.position.y - prevY;
@@ -1870,6 +1937,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       districtRef.current = null;
       if (exportGlbRef) exportGlbRef.current = null;
       if (jumpWaypointRef) jumpWaypointRef.current = null;
+      if (enterBuildingRef) enterBuildingRef.current = null;
       if (recordWalkthroughRef) recordWalkthroughRef.current = null;
       districtCtrl?.dispose();
       weatherGeo.dispose();
@@ -1901,6 +1969,10 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     }
     if (driveMode) {
       wasDrivingRef.current = true;
+      if (districtRef.current?.getActiveBuildingInterior()) {
+        districtRef.current.exitBuildingInterior();
+        stateRef.current.onExitBuildingInterior?.();
+      }
       cc.controls.maxDistance = 24.0;
       cc.controls.minDistance = 2.0;
     } else if (wasDrivingRef.current) {

@@ -28,9 +28,15 @@ const DISTRICT_ASSETS = {
 
 export interface DistrictSceneController {
   sampleTerrainY: (x: number, z: number) => number;
+  sampleWalkFloorY: (x: number, z: number) => number;
   resolveWalkCollision: (x: number, z: number, prevX: number, prevZ: number) => [number, number];
   isInsideBuilding: (pos: THREE.Vector3) => string | null;
   pickBuildingAtRay: (raycaster: THREE.Raycaster) => BuildingFootprint | null;
+  enterBuildingInterior: (
+    b: BuildingFootprint
+  ) => { pos: THREE.Vector3; look: THREE.Vector3; label: string } | null;
+  exitBuildingInterior: () => { pos: THREE.Vector3; look: THREE.Vector3 } | null;
+  getActiveBuildingInterior: () => BuildingFootprint | null;
   getDefaultWalkStart: () => { pos: THREE.Vector3; look: THREE.Vector3 };
   getWalkSplinePose: (u: number, outPos: THREE.Vector3, outLook: THREE.Vector3) => void;
   getWaypointPose: (idx: number) => { pos: THREE.Vector3; look: THREE.Vector3; waypoint: WalkWaypoint } | null;
@@ -633,8 +639,14 @@ export function createRealDistrictScene(
   const isLondon = twin.district_id === "london_southbank";
   const isTokyo = twin.district_id === "tokyo_shibuya";
   const isLagos = twin.district_id === "lagos_victoria_island";
+  const isSydney = twin.district_id === "sydney_harbour";
+  const isSaoPaulo = twin.district_id === "saopaulo_paulista";
   const londonPavCenter: [number, number] =
     (isLondon && twin.inspectable_stations?.find((s) => s.id === "station_london_microgrid")?.pos_m) || [14.0, 12.0];
+  const sydneyPavCenter: [number, number] =
+    (isSydney && twin.inspectable_stations?.find((s) => s.id === "station_sydney_microgrid")?.pos_m) || [0.0, 30.0];
+  const spPavCenter: [number, number] =
+    (isSaoPaulo && twin.inspectable_stations?.find((s) => s.id === "station_sp_microgrid")?.pos_m) || [42.0, 0.0];
   const FB_CX = 50.8;
   const FB_CZ = -16.2;
   const FB_ROT_Y = -0.939;
@@ -1980,6 +1992,114 @@ export function createRealDistrictScene(
     lonGroup.add(pavInteriorLight);
   }
 
+  if (isSydney) {
+    const [pcx, pcz] = sydneyPavCenter;
+    const sydGroup = new THREE.Group();
+    sydGroup.position.set(pcx, sampleTerrainY(pcx, pcz), pcz);
+    root.add(sydGroup);
+
+    const floorMesh = new THREE.Mesh(
+      trackGeo(new THREE.PlaneGeometry(16.0, 12.0)),
+      trackMat(new THREE.MeshStandardMaterial({ color: 0xe3d8c4, roughness: 0.42, metalness: 0.05 }))
+    );
+    floorMesh.rotation.x = -Math.PI / 2;
+    floorMesh.position.y = 0.145;
+    floorMesh.receiveShadow = true;
+    sydGroup.add(floorMesh);
+
+    const sydStoneMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xd9bf94, roughness: 0.72 }));
+    const timberMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x8f5b34, roughness: 0.58 }));
+    const glassMat = trackMat(
+      new THREE.MeshPhysicalMaterial({ color: 0x9bd4e2, transparent: true, opacity: 0.28, roughness: 0.1, metalness: 0.15, side: THREE.DoubleSide })
+    );
+    [
+      [-7.7, -5.7], [-2.5, -5.7], [2.5, -5.7], [7.7, -5.7],
+      [-7.7, 5.7], [-2.5, 5.7], [2.5, 5.7], [7.7, 5.7],
+    ].forEach(([cx, cz]) => {
+      const col = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.27, 0.3, 6.4, 10)), sydStoneMat);
+      col.position.set(cx, 3.2, cz);
+      col.castShadow = true;
+      sydGroup.add(col);
+    });
+    [-5.85, 5.85].forEach((wz) => {
+      const gw = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(15.6, 5.4, 0.16)), glassMat);
+      gw.position.set(0, 2.85, wz);
+      const beam = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(16.2, 0.48, 0.4)), timberMat);
+      beam.position.set(0, 6.0, wz);
+      sydGroup.add(gw, beam);
+    });
+    [-7.85, 7.85].forEach((wx) => {
+      [-4.5, 4.5].forEach((wz) => {
+        const wing = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.42, 6.4, 3.0)), sydStoneMat);
+        wing.position.set(wx, 3.2, wz);
+        sydGroup.add(wing);
+      });
+      const beam = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.48, 1.7, 12.0)), timberMat);
+      beam.position.set(wx, 5.55, 0);
+      sydGroup.add(beam);
+    });
+    const skyRoof = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(16.8, 0.28, 12.8)), glassMat);
+    skyRoof.position.set(0, 6.5, 0);
+    sydGroup.add(skyRoof);
+    pavInteriorLight = new THREE.PointLight(0xffe8c2, 12.0, 28, 1.4);
+    pavInteriorLight.position.set(0, 5.2, 0);
+    sydGroup.add(pavInteriorLight);
+  }
+
+  if (isSaoPaulo) {
+    const [pcx, pcz] = spPavCenter;
+    const spGroup = new THREE.Group();
+    spGroup.position.set(pcx, sampleTerrainY(pcx, pcz), pcz);
+    root.add(spGroup);
+
+    const floorMesh = new THREE.Mesh(
+      trackGeo(new THREE.PlaneGeometry(16.0, 12.0)),
+      trackMat(new THREE.MeshStandardMaterial({ color: 0xc9c6be, roughness: 0.44, metalness: 0.08 }))
+    );
+    floorMesh.rotation.x = -Math.PI / 2;
+    floorMesh.position.y = 0.145;
+    floorMesh.receiveShadow = true;
+    spGroup.add(floorMesh);
+
+    const concMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xaeb0b2, roughness: 0.78 }));
+    const paulistaRedMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xb92b27, metalness: 0.45, roughness: 0.36 }));
+    const glassMat = trackMat(
+      new THREE.MeshPhysicalMaterial({ color: 0x99d0df, transparent: true, opacity: 0.28, roughness: 0.1, metalness: 0.15, side: THREE.DoubleSide })
+    );
+    [
+      [-7.7, -5.7], [-2.5, -5.7], [2.5, -5.7], [7.7, -5.7],
+      [-7.7, 5.7], [-2.5, 5.7], [2.5, 5.7], [7.7, 5.7],
+    ].forEach(([cx, cz]) => {
+      const col = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.46, 6.4, 0.46)), concMat);
+      col.position.set(cx, 3.2, cz);
+      col.castShadow = true;
+      spGroup.add(col);
+    });
+    [-5.85, 5.85].forEach((wz) => {
+      const gw = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(15.6, 5.4, 0.16)), glassMat);
+      gw.position.set(0, 2.85, wz);
+      const beam = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(16.4, 0.56, 0.44)), paulistaRedMat);
+      beam.position.set(0, 6.05, wz);
+      spGroup.add(gw, beam);
+    });
+    [-7.85, 7.85].forEach((wx) => {
+      [-4.5, 4.5].forEach((wz) => {
+        const wing = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.45, 6.4, 3.0)), concMat);
+        wing.position.set(wx, 3.2, wz);
+        spGroup.add(wing);
+      });
+      const beam = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.52, 1.75, 12.0)), paulistaRedMat);
+      beam.position.set(wx, 5.55, 0);
+      spGroup.add(beam);
+    });
+    const skyRoof = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(16.8, 0.28, 12.8)), glassMat);
+    skyRoof.position.set(0, 6.5, 0);
+    spGroup.add(skyRoof);
+    pavInteriorLight = new THREE.PointLight(0xffe6bd, 12.0, 28, 1.4);
+    pavInteriorLight.position.set(0, 5.2, 0);
+    spGroup.add(pavInteriorLight);
+  }
+
   // --- 8. Real Mapped Street Trees (Instanced Canary Island Date Palms + Broad-Canopy Street Trees!) ---
   const mappedTrees = twin.trees && twin.trees.length > 0 ? twin.trees : [];
   const palms = mappedTrees.filter((tr) => tr.kind === "palm");
@@ -2178,8 +2298,14 @@ export function createRealDistrictScene(
       const isIndoorPavilionStation =
         st.id === "station_london_microgrid" ||
         st.id === "station_shibuya_microgrid" ||
-        st.id === "station_lagos_microgrid";
-      if (st.id === "station_london_microgrid") {
+        st.id === "station_lagos_microgrid" ||
+        st.id === "station_sydney_microgrid" ||
+        st.id === "station_sp_microgrid";
+      if (
+        st.id === "station_london_microgrid" ||
+        st.id === "station_sydney_microgrid" ||
+        st.id === "station_sp_microgrid"
+      ) {
         stGroup.rotation.y = -Math.PI / 2;
       }
 
@@ -2369,6 +2495,47 @@ export function createRealDistrictScene(
       );
       wbgtGlobe.position.y = 3.15;
       stGroup.add(podBase, kiosk, ecgBar, wbgtStem, wbgtGlobe);
+    } else if (st.pack_id === "aerodynamics_thermo") {
+      // Prandtl-Glauert Lifting-Line Wing Rig & Brayton Intake Shroud
+      const rigMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x9aa4ae, metalness: 0.82, roughness: 0.24 }));
+      const basePad = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(3.8, 0.24, 2.4)),
+        trackMat(new THREE.MeshStandardMaterial({ color: 0x3b444c, roughness: 0.65 }))
+      );
+      basePad.position.y = 0.12;
+      stGroup.add(basePad);
+      [-1.1, 1.1].forEach((px) => {
+        const pylon = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.1, 0.13, 2.35, 10)), rigMat);
+        pylon.position.set(px, 1.3, 0);
+        pylon.castShadow = true;
+        stGroup.add(pylon);
+      });
+      const wingShape = new THREE.Shape();
+      wingShape.moveTo(-0.85, 0.0);
+      wingShape.quadraticCurveTo(-0.25, 0.22, 0.85, 0.04);
+      wingShape.quadraticCurveTo(0.15, -0.08, -0.85, 0.0);
+      const wingGeo = trackGeo(new THREE.ExtrudeGeometry(wingShape, { depth: 3.1, bevelEnabled: false }));
+      wingGeo.center();
+      wingGeo.rotateY(Math.PI / 2);
+      const wing = new THREE.Mesh(
+        wingGeo,
+        trackMat(new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.72, roughness: 0.2 }))
+      );
+      wing.position.set(0, 2.55, 0);
+      wing.rotation.x = -0.1;
+      wing.castShadow = true;
+      const nacelle = new THREE.Mesh(
+        trackGeo(new THREE.CylinderGeometry(0.42, 0.48, 1.15, 16, 1, true)),
+        trackMat(new THREE.MeshStandardMaterial({ color: 0xd48a28, metalness: 0.72, roughness: 0.28, side: THREE.DoubleSide }))
+      );
+      nacelle.rotation.x = Math.PI / 2;
+      nacelle.position.set(0, 1.45, 0.2);
+      const tapStrip = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(2.6, 0.07, 0.12)),
+        trackMat(new THREE.MeshStandardMaterial({ color: 0x4fd1e0, emissive: 0x4fd1e0, emissiveIntensity: 1.25 }))
+      );
+      tapStrip.position.set(0, 2.66, 0);
+      stGroup.add(wing, nacelle, tapStrip);
     } else {
       // Bayfront Coastal Airflow & Structural Wind Mast with spinning 3-cup anemometer!
       const mastMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xd8dee4, metalness: 0.78, roughness: 0.24 }));
@@ -2952,6 +3119,20 @@ export function createRealDistrictScene(
         if ((Math.abs(wx - (pcx - 7.85)) < 0.65 || Math.abs(wx - (pcx + 7.85)) < 0.65) && Math.abs(wz - pcz) > 2.9) return true;
       }
     }
+    if (isSydney) {
+      const [pcx, pcz] = sydneyPavCenter;
+      if (wx >= pcx - 8.5 && wx <= pcx + 8.5 && wz >= pcz - 6.5 && wz <= pcz + 6.5) {
+        if (Math.abs(wz - (pcz - 5.85)) < 0.65 || Math.abs(wz - (pcz + 5.85)) < 0.65) return true;
+        if ((Math.abs(wx - (pcx - 7.85)) < 0.65 || Math.abs(wx - (pcx + 7.85)) < 0.65) && Math.abs(wz - pcz) > 2.9) return true;
+      }
+    }
+    if (isSaoPaulo) {
+      const [pcx, pcz] = spPavCenter;
+      if (wx >= pcx - 8.5 && wx <= pcx + 8.5 && wz >= pcz - 6.5 && wz <= pcz + 6.5) {
+        if (Math.abs(wz - (pcz - 5.85)) < 0.65 || Math.abs(wz - (pcz + 5.85)) < 0.65) return true;
+        if ((Math.abs(wx - (pcx - 7.85)) < 0.65 || Math.abs(wx - (pcx + 7.85)) < 0.65) && Math.abs(wz - pcz) > 2.9) return true;
+      }
+    }
     for (const fp of collisionFootprints) {
       if (
         wx >= fp.minX - 0.8 &&
@@ -2967,7 +3148,278 @@ export function createRealDistrictScene(
     return false;
   };
 
+  // Smart Open-Road EV Spawn across any curated or live OSM city (avoids walls/pavilions and ensures >= 20m forward road clearance)
+  if (!isSF) {
+    const roadCandidates = (twin.roads_typed || [])
+      .filter(
+        (r) =>
+          ["primary", "secondary", "tertiary", "trunk", "residential", "unclassified", "service"].includes(r.highway) &&
+          r.points_m.length >= 2
+      )
+      .flatMap((r) => {
+        const segs: Array<{ x0: number; z0: number; x1: number; z1: number; len: number; distOrigin: number }> = [];
+        for (let i = 0; i < r.points_m.length - 1; i++) {
+          const [x0, z0] = r.points_m[i];
+          const [x1, z1] = r.points_m[i + 1];
+          const len = Math.hypot(x1 - x0, z1 - z0);
+          if (len >= 22) {
+            const mx = (x0 + x1) * 0.5;
+            const mz = (z0 + z1) * 0.5;
+            segs.push({ x0, z0, x1, z1, len, distOrigin: Math.hypot(mx, mz) });
+          }
+        }
+        return segs;
+      })
+      .sort((a, b) => a.distOrigin - b.distOrigin);
+
+    let placedOpenRoad = false;
+    for (const seg of roadCandidates) {
+      for (const u of [0.5, 0.25, 0.75]) {
+        const sx = THREE.MathUtils.lerp(seg.x0, seg.x1, u);
+        const sz = THREE.MathUtils.lerp(seg.z0, seg.z1, u);
+        if (isWalkBlocked(sx, sz)) continue;
+        const hFwd = Math.atan2(seg.x1 - seg.x0, seg.z1 - seg.z0);
+        const hRev = Math.atan2(seg.x0 - seg.x1, seg.z0 - seg.z1);
+        for (const h of [hFwd, hRev]) {
+          let clear = true;
+          for (const d of [4, 8, 12, 16, 20]) {
+            if (isWalkBlocked(sx + Math.sin(h) * d, sz + Math.cos(h) * d)) {
+              clear = false;
+              break;
+            }
+          }
+          if (clear) {
+            evX = sx;
+            evZ = sz;
+            evHeading = h;
+            playerEvGroup.position.set(evX, sampleTerrainY(evX, evZ) + 0.08, evZ);
+            playerEvGroup.rotation.y = evHeading;
+            placedOpenRoad = true;
+            break;
+          }
+        }
+        if (placedOpenRoad) break;
+      }
+      if (placedOpenRoad) break;
+    }
+  }
+
+  let activeBuildingInterior: {
+    building: BuildingFootprint;
+    cx: number;
+    cz: number;
+    floorY: number;
+    halfW: number;
+    halfD: number;
+    label: string;
+    group: THREE.Group;
+    geos: THREE.BufferGeometry[];
+    mats: THREE.Material[];
+  } | null = null;
+
+  const disposeActiveBuildingInterior = () => {
+    if (!activeBuildingInterior) return;
+    activeBuildingInterior.group.removeFromParent();
+    activeBuildingInterior.geos.forEach((g) => g.dispose());
+    activeBuildingInterior.mats.forEach((m) => m.dispose());
+    activeBuildingInterior = null;
+  };
+
+  const enterBuildingInteriorFn = (
+    b: BuildingFootprint
+  ): { pos: THREE.Vector3; look: THREE.Vector3; label: string } | null => {
+    disposeActiveBuildingInterior();
+    const cx = b.center_m[0];
+    const cz = b.center_m[1];
+    const floorY = sampleTerrainY(cx, cz) + Math.max(3.5, b.height_m) + 0.25;
+    const span = THREE.MathUtils.clamp(Math.sqrt(Math.max(60, b.footprint_m2)) * 0.55, 8.8, 16.0);
+    const halfW = span * 0.5;
+    const halfD = Math.max(4.0, span * 0.42);
+    const roomH = 4.2;
+
+    const grp = new THREE.Group();
+    grp.position.set(cx, floorY, cz);
+    root.add(grp);
+
+    const geos: THREE.BufferGeometry[] = [];
+    const mats: THREE.Material[] = [];
+    const addMesh = (g: THREE.BufferGeometry, m: THREE.Material, px: number, py: number, pz: number, rotX = 0) => {
+      geos.push(g);
+      mats.push(m);
+      const mesh = new THREE.Mesh(g, m);
+      mesh.position.set(px, py, pz);
+      if (rotX !== 0) mesh.rotation.x = rotX;
+      mesh.receiveShadow = true;
+      grp.add(mesh);
+      return mesh;
+    };
+
+    const floorMat = new THREE.MeshStandardMaterial({ color: 0xd9cfc0, roughness: 0.42, metalness: 0.08 });
+    const ceilingMat = new THREE.MeshStandardMaterial({ color: 0x3a2f26, roughness: 0.52, metalness: 0.45 });
+    const mullionMat = new THREE.MeshStandardMaterial({ color: 0x2d3742, roughness: 0.3, metalness: 0.78 });
+    const curtainGlassMat = new THREE.MeshPhysicalMaterial({
+      color: 0xa4d7e6,
+      transparent: true,
+      opacity: 0.18,
+      roughness: 0.08,
+      metalness: 0.15,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    mats.push(floorMat, ceilingMat, mullionMat, curtainGlassMat);
+
+    // Panoramic terrazzo floor + architectural bronze ceiling
+    addMesh(new THREE.BoxGeometry(span, 0.22, halfD * 2), floorMat, 0, -0.11, 0);
+    addMesh(new THREE.BoxGeometry(span + 0.4, 0.24, halfD * 2 + 0.4), ceilingMat, 0, roomH + 0.12, 0);
+
+    // 4 Corner & mid structural steel mullions + 360-degree glass curtain walls overlooking the real OSM skyline
+    const colGeo = new THREE.BoxGeometry(0.32, roomH, 0.32);
+    geos.push(colGeo);
+    [
+      [-halfW + 0.18, -halfD + 0.18],
+      [halfW - 0.18, -halfD + 0.18],
+      [-halfW + 0.18, halfD - 0.18],
+      [halfW - 0.18, halfD - 0.18],
+      [0, -halfD + 0.18],
+      [0, halfD - 0.18],
+    ].forEach(([mx, mz]) => {
+      const col = new THREE.Mesh(colGeo, mullionMat);
+      col.position.set(mx, roomH * 0.5, mz);
+      grp.add(col);
+    });
+    const wallNSGeo = new THREE.BoxGeometry(span, roomH, 0.08);
+    const wallEWGeo = new THREE.BoxGeometry(0.08, roomH, halfD * 2);
+    geos.push(wallNSGeo, wallEWGeo);
+    [-halfD, halfD].forEach((wz) => {
+      const w = new THREE.Mesh(wallNSGeo, curtainGlassMat);
+      w.position.set(0, roomH * 0.5, wz);
+      grp.add(w);
+    });
+    [-halfW, halfW].forEach((wx) => {
+      const w = new THREE.Mesh(wallEWGeo, curtainGlassMat);
+      w.position.set(wx, roomH * 0.5, 0);
+      grp.add(w);
+    });
+
+    // MEP & Structural Equipment Bay along +X wall
+    const equipX = halfW - 1.95;
+    addMesh(
+      new THREE.BoxGeometry(0.48, roomH, 0.48),
+      new THREE.MeshStandardMaterial({ color: 0x73818d, metalness: 0.8, roughness: 0.26 }),
+      equipX,
+      roomH * 0.5,
+      -halfD * 0.55
+    );
+    addMesh(
+      new THREE.BoxGeometry(0.14, 0.55, 0.85),
+      new THREE.MeshStandardMaterial({ color: 0x4fd1e0, emissive: 0x4fd1e0, emissiveIntensity: 1.2 }),
+      equipX - 0.28,
+      1.7,
+      -halfD * 0.55
+    );
+    // Building LFP Microgrid Cabinet + 4 LED rack bars + Amber PCS inverter
+    addMesh(
+      new THREE.BoxGeometry(1.15, 2.0, 2.15),
+      new THREE.MeshStandardMaterial({ color: 0x1e2936, metalness: 0.65, roughness: 0.34 }),
+      equipX,
+      1.0,
+      0.0
+    );
+    for (let i = 0; i < 4; i++) {
+      addMesh(
+        new THREE.BoxGeometry(0.06, 0.62, 0.14),
+        new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: 0x10b981, emissiveIntensity: 1.3 }),
+        equipX - 0.6,
+        1.1,
+        -0.66 + i * 0.44
+      );
+    }
+    addMesh(
+      new THREE.BoxGeometry(0.95, 1.55, 0.95),
+      new THREE.MeshStandardMaterial({ color: 0xd48a28, metalness: 0.65, roughness: 0.28 }),
+      equipX,
+      0.78,
+      halfD * 0.48
+    );
+    // Brushed-aluminum HVAC Chiller / AHU unit
+    addMesh(
+      new THREE.BoxGeometry(1.05, 1.75, 1.15),
+      new THREE.MeshStandardMaterial({ color: 0xc2cbd2, metalness: 0.72, roughness: 0.28 }),
+      equipX - 1.55,
+      0.88,
+      -halfD * 0.45
+    );
+    addMesh(
+      new THREE.BoxGeometry(0.1, 0.42, 0.68),
+      new THREE.MeshStandardMaterial({ color: 0x22272c, roughness: 0.75 }),
+      equipX - 2.1,
+      1.15,
+      -halfD * 0.45
+    );
+
+    const interiorLight = new THREE.PointLight(0xffe9c8, 15.0, 26, 1.4);
+    interiorLight.position.set(0, roomH - 0.5, 0);
+    grp.add(interiorLight);
+
+    const label = `${b.name || "OSM Building"} \u00b7 Sky-Lobby & MEP Floor (${b.height_m.toFixed(0)} m)`;
+    activeBuildingInterior = {
+      building: b,
+      cx,
+      cz,
+      floorY,
+      halfW,
+      halfD,
+      label,
+      group: grp,
+      geos,
+      mats,
+    };
+
+    return {
+      pos: new THREE.Vector3(cx - halfW + 1.9, floorY + 1.77, cz + halfD * 0.35),
+      look: new THREE.Vector3(cx + halfW * 0.35, floorY + 1.75, cz - halfD * 0.2),
+      label,
+    };
+  };
+
+  const exitBuildingInteriorFn = (): { pos: THREE.Vector3; look: THREE.Vector3 } | null => {
+    if (!activeBuildingInterior) return null;
+    const { cx, cz, halfW, halfD } = activeBuildingInterior;
+    disposeActiveBuildingInterior();
+    const radius = Math.max(halfW, halfD) + 5.0;
+    let streetX = routeWps[0]?.pos_m[0] ?? cx;
+    let streetZ = routeWps[0]?.pos_m[1] ?? cz;
+    for (let k = 0; k < 12; k++) {
+      const ang = (k * Math.PI * 2) / 12;
+      const px = cx + Math.cos(ang) * radius;
+      const pz = cz + Math.sin(ang) * radius;
+      if (!isWalkBlocked(px, pz)) {
+        streetX = px;
+        streetZ = pz;
+        break;
+      }
+    }
+    const sy = sampleTerrainY(streetX, streetZ) + 1.77;
+    return {
+      pos: new THREE.Vector3(streetX, sy, streetZ),
+      look: new THREE.Vector3(cx, Math.max(sy, sampleTerrainY(cx, cz) + 8.0), cz),
+    };
+  };
+
   const isInsideBuilding = (pos: THREE.Vector3): string | null => {
+    if (activeBuildingInterior) {
+      const { cx, cz, floorY, halfW, halfD, label } = activeBuildingInterior;
+      if (
+        pos.x > cx - halfW &&
+        pos.x < cx + halfW &&
+        pos.z > cz - halfD &&
+        pos.z < cz + halfD &&
+        pos.y >= floorY - 0.5 &&
+        pos.y <= floorY + 5.5
+      ) {
+        return label;
+      }
+    }
     if (isSF && pos.y < 19.5) {
       const [lx, lz] = worldToFerryLocal(pos.x, pos.z);
       if (lx > -55.5 && lx < 55.5 && lz > -42.2 && lz < 11.6) {
@@ -2986,10 +3438,29 @@ export function createRealDistrictScene(
         return "Thames Riverfront Urban Science Pavilion";
       }
     }
+    if (isSydney) {
+      const [pcx, pcz] = sydneyPavCenter;
+      if (pos.x > pcx - 7.8 && pos.x < pcx + 7.8 && pos.z > pcz - 5.8 && pos.z < pcz + 5.8 && pos.y < sampleTerrainY(pcx, pcz) + 7.5) {
+        return "Circular Quay Harbour Science Pavilion";
+      }
+    }
+    if (isSaoPaulo) {
+      const [pcx, pcz] = spPavCenter;
+      if (pos.x > pcx - 7.8 && pos.x < pcx + 7.8 && pos.z > pcz - 5.8 && pos.z < pcz + 5.8 && pos.y < sampleTerrainY(pcx, pcz) + 7.5) {
+        return "Paulista Engineering Pavilion";
+      }
+    }
     return null;
   };
 
   const resolveWalkFn = (x: number, z: number, prevX: number, prevZ: number): [number, number] => {
+    if (activeBuildingInterior) {
+      const { cx, cz, halfW, halfD } = activeBuildingInterior;
+      return [
+        THREE.MathUtils.clamp(x, cx - halfW + 0.85, cx + halfW - 2.95),
+        THREE.MathUtils.clamp(z, cz - halfD + 0.85, cz + halfD - 0.85),
+      ];
+    }
     const clampedX = THREE.MathUtils.clamp(x, -260, 175);
     const clampedZ = THREE.MathUtils.clamp(z, -200, 260);
     if (!isWalkBlocked(clampedX, clampedZ)) return [clampedX, clampedZ];
@@ -3015,9 +3486,18 @@ export function createRealDistrictScene(
   return {
     sampleTerrainY,
 
+    sampleWalkFloorY: (x: number, z: number): number =>
+      activeBuildingInterior ? activeBuildingInterior.floorY : sampleTerrainY(x, z) + 0.12,
+
     resolveWalkCollision: resolveWalkFn,
 
     isInsideBuilding,
+
+    enterBuildingInterior: enterBuildingInteriorFn,
+
+    exitBuildingInterior: exitBuildingInteriorFn,
+
+    getActiveBuildingInterior: () => activeBuildingInterior?.building ?? null,
 
     pickBuildingAtRay: (raycaster: THREE.Raycaster): BuildingFootprint | null => {
       if (buildingMeshes.length === 0) return null;
@@ -3576,6 +4056,7 @@ export function createRealDistrictScene(
 
     dispose: () => {
       disposed = true;
+      disposeActiveBuildingInterior();
       soundscape.dispose();
       root.removeFromParent();
       instancedMeshes.forEach((im) => im.dispose());

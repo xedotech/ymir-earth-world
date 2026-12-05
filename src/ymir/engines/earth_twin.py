@@ -73,6 +73,22 @@ FEATURED_DISTRICTS: list[dict[str, Any]] = [
         "radius_m": 320,
         "tagline": "Ahmadu Bello Way Atlantic Coastline, Adeola Odeku Commercial Grid & Tropical 31°C LFP Microgrid",
     },
+    {
+        "district_id": "sydney_harbour",
+        "name": "Sydney — Circular Quay & Harbourfront",
+        "lat": -33.8614,
+        "lon": 151.2108,
+        "radius_m": 310,
+        "tagline": "Circular Quay Harbourfront, Enterable Harbour Science Pavilion, 2D CFD Wind Tunnel & Aerodynamics Rig",
+    },
+    {
+        "district_id": "saopaulo_paulista",
+        "name": "São Paulo — Avenida Paulista Civic Ridge",
+        "lat": -23.5614,
+        "lon": -46.6559,
+        "radius_m": 310,
+        "tagline": "Avenida Paulista High-Rise Corridor (815 m DEM), Paulista Engineering Pavilion, Structural FEA & 6-Bus OPF",
+    },
 ]
 
 GLOBAL_PLACES: list[dict[str, Any]] = [
@@ -80,6 +96,8 @@ GLOBAL_PLACES: list[dict[str, Any]] = [
     {"name": "London — South Bank & Thames Embankment, UK", "lat": 51.5033, "lon": -0.1195, "location_id": "london", "district_id": "london_southbank"},
     {"name": "Tokyo — Shibuya Crossing & Station Valley, Japan", "lat": 35.6595, "lon": 139.7004, "location_id": "tokyo", "district_id": "tokyo_shibuya"},
     {"name": "Lagos — Victoria Island Coastal District, Nigeria", "lat": 6.4302, "lon": 3.4196, "location_id": "lagos", "district_id": "lagos_victoria_island"},
+    {"name": "Sydney — Circular Quay & Harbourfront, Australia", "lat": -33.8614, "lon": 151.2108, "location_id": None, "district_id": "sydney_harbour"},
+    {"name": "São Paulo — Avenida Paulista Civic Ridge, Brazil", "lat": -23.5614, "lon": -46.6559, "location_id": None, "district_id": "saopaulo_paulista"},
     {"name": "London, UK", "lat": 51.5007, "lon": -0.1246, "location_id": "london"},
     {"name": "Tokyo, Japan", "lat": 35.6812, "lon": 139.7671, "location_id": "tokyo"},
     {"name": "New York, USA", "lat": 40.7061, "lon": -74.0088, "location_id": None},
@@ -180,6 +198,8 @@ def geocode_place(query: str) -> list[dict[str, Any]]:
         or (ql in {"south bank", "southbank", "thames", "waterloo"} and p.get("district_id") == "london_southbank")
         or (ql in {"shibuya", "scramble"} and p.get("district_id") == "tokyo_shibuya")
         or (ql in {"victoria island", "ahmadu bello", "adeola odeku"} and p.get("district_id") == "lagos_victoria_island")
+        or (ql in {"circular quay", "sydney harbour", "opera house"} and p.get("district_id") == "sydney_harbour")
+        or (ql in {"paulista", "avenida paulista", "masp"} and p.get("district_id") == "saopaulo_paulista")
     ]
     if local_hits:
         res = [{**h, "source": "ymir_atlas"} for h in local_hits[:5]]

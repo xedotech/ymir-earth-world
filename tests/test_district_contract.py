@@ -23,7 +23,7 @@ def test_featured_districts_endpoint_exposes_multi_continent_districts() -> None
     assert res.status_code == 200
     districts = res.json()["districts"]
     ids = {d["district_id"] for d in districts}
-    assert {"sf_embarcadero", "london_southbank", "tokyo_shibuya", "lagos_victoria_island"} <= ids
+    assert {"sf_embarcadero", "london_southbank", "tokyo_shibuya", "lagos_victoria_island", "sydney_harbour", "saopaulo_paulista"} <= ids
 
 
 @pytest.mark.parametrize("featured", FEATURED_DISTRICTS, ids=[d["district_id"] for d in FEATURED_DISTRICTS])
@@ -59,6 +59,18 @@ def test_curated_district_snapshot_and_stations_pass_contract(featured: dict[str
     elif did == "lagos_victoria_island":
         wp_ids = {w["id"] for w in snap["walk_route"]}
         assert "wp_lagos_pavilion_interior" in wp_ids
+    elif did == "sydney_harbour":
+        station_ids = {s["id"] for s in snap["inspectable_stations"]}
+        wp_ids = {w["id"] for w in snap["walk_route"]}
+        assert "station_sydney_cfd_wind" in station_ids
+        assert "station_sydney_aero_thermal" in station_ids
+        assert "wp_sydney_pavilion_interior" in wp_ids
+    elif did == "saopaulo_paulista":
+        station_ids = {s["id"] for s in snap["inspectable_stations"]}
+        wp_ids = {w["id"] for w in snap["walk_route"]}
+        assert "station_sp_fea_tower" in station_ids
+        assert "station_sp_grid_opf" in station_ids
+        assert "wp_saopaulo_pavilion_interior" in wp_ids
 
     for station in snap["inspectable_stations"]:
         resp = client.post(

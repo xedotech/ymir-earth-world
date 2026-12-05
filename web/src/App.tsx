@@ -131,12 +131,15 @@ export const App: React.FC = () => {
   const [perfMetrics, setPerfMetrics] = useState<PerfMetrics | null>(null);
   const [inspectedStation, setInspectedStation] = useState<InspectableStation | null>(null);
   const [selectedBuilding, setSelectedBuilding] = useState<BuildingFootprint | null>(null);
+  const [enteredBuilding, setEnteredBuilding] = useState<BuildingFootprint | null>(null);
   const [showApprox, setShowApprox] = useState<boolean>(false);
   const [customModelUrl, setCustomModelUrl] = useState<string | null>(null);
   const [customModelName, setCustomModelName] = useState<string>("");
   const [studioToast, setStudioToast] = useState<string>("");
   const exportGlbRef = useRef<(() => void) | null>(null);
   const jumpWaypointRef = useRef<((idx: number) => void) | null>(null);
+  const enterBuildingRef = useRef<((b: BuildingFootprint | null) => void) | null>(null);
+  const pendingBuildingEnterRef = useRef<BuildingFootprint | null>(null);
   const pendingWaypointJumpRef = useRef<number | null>(null);
   const recordWalkthroughRef = useRef<((active: boolean) => void) | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -543,6 +546,7 @@ export const App: React.FC = () => {
     setSceneId(nextScene);
     setDriveMode(false);
     setSelectedBuilding(null);
+    setEnteredBuilding(null);
     setLeftTab("lab");
     runCurrentScene(nextScene, selectedLocId);
   };
@@ -555,6 +559,8 @@ export const App: React.FC = () => {
     setAutoWalk(false);
     setDriveMode(false);
     setSelectedBuilding(null);
+    setEnteredBuilding(null);
+    pendingBuildingEnterRef.current = null;
     setInspectedStation(null);
     setActiveResult(null);
   };
@@ -1049,12 +1055,106 @@ export const App: React.FC = () => {
     [siteTwin, siteLabel, showStudioToast]
   );
 
+  const handleInspectBuildingFea = useCallback(
+    async (b: BuildingFootprint) => {
+      if (!siteTwin) return;
+      const label = b.name || `OSM ${b.archetype || "Building"} (${b.id})`;
+      const lengthM = Number(Math.min(6.0, Math.max(1.2, Math.sqrt(b.footprint_m2) * 0.14)).toFixed(2));
+      const tipLoadN = Math.round(
+        Math.min(45000, Math.max(3500, b.height_m * 180 + (siteTwin.wind_speed_m_s || 4) * 950))
+      );
+      setBusy(true);
+      setErrorMsg("");
+      try {
+        const res = await api.runPack("structural_fea_2d", {
+          material_id: "steel_304",
+          length_m: lengthM,
+          height_m: 0.38,
+          thickness_m: 0.06,
+          tip_load_N: tipLoadN,
+        });
+        setActiveResult(res);
+        refreshClaims();
+        showStudioToast(`Structural FEA for ${label}: ${lengthM} m bay, ${tipLoadN.toLocaleString()} N load (${res.wall_time_ms} ms)`);
+      } catch (e) {
+        setErrorMsg(String(e));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [siteTwin, showStudioToast]
+  );
+
+  const handleInspectBuildingComfort = useCallback(
+    async (b: BuildingFootprint) => {
+      if (!siteTwin) return;
+      const label = b.name || `OSM ${b.archetype || "Building"} (${b.id})`;
+      const indoorTempC = Number(
+        (21.5 + Math.max(-2.5, Math.min(3.5, (siteTwin.ambient_temp_C - 21.5) * 0.15))).toFixed(1)
+      );
+      const indoorRh = Math.round(Math.min(65, Math.max(35, siteTwin.relative_humidity_pct)));
+      const altM = Math.max(0, Math.round(siteTwin.elevation_m + b.height_m));
+      setBusy(true);
+      setErrorMsg("");
+      try {
+        const res = await api.runPack("human_physiology_cardio", {
+          location_name: `${label} (${siteLabel})`,
+          altitude_m: altM,
+          ambient_temp_C: indoorTempC,
+          relative_humidity_pct: indoorRh,
+          metabolic_mets: 1.4,
+          clothing_clo: 0.7,
+        });
+        setActiveResult(res);
+        refreshClaims();
+        showStudioToast(`HVAC Comfort for ${label}: ${indoorTempC}°C / ${indoorRh}% RH (${res.wall_time_ms} ms)`);
+      } catch (e) {
+        setErrorMsg(String(e));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [siteTwin, siteLabel, showStudioToast]
+  );
+
+  const handleEnterSelectedBuilding = useCallback(
+    (b: BuildingFootprint) => {
+      setAutoWalk(false);
+      setDriveMode(false);
+      setSceneId("real_earth");
+      setWalkMode(true);
+      setEnteredBuilding(b);
+      if (isPhotorealisticCanvasActive || districtRenderMode === "photorealistic") {
+        pendingBuildingEnterRef.current = b;
+        setDistrictRenderMode("osm_fallback");
+        showStudioToast(
+          "Switched to OSM+PBR mode — entering building Sky-Lobby & MEP Engineering Floor."
+        );
+      } else {
+        enterBuildingRef.current?.(b);
+      }
+    },
+    [isPhotorealisticCanvasActive, districtRenderMode, showStudioToast]
+  );
+
+  const handleExitBuilding = useCallback(() => {
+    setEnteredBuilding(null);
+    pendingBuildingEnterRef.current = null;
+    enterBuildingRef.current?.(null);
+  }, []);
+
   useEffect(() => {
     if (!isPhotorealisticCanvasActive && sceneId === "real_earth" && siteTwin && pendingWaypointJumpRef.current !== null) {
       const targetIdx = pendingWaypointJumpRef.current;
       pendingWaypointJumpRef.current = null;
       setWalkMode(true);
       jumpWaypointRef.current?.(targetIdx);
+    }
+    if (!isPhotorealisticCanvasActive && sceneId === "real_earth" && siteTwin && pendingBuildingEnterRef.current !== null) {
+      const targetBldg = pendingBuildingEnterRef.current;
+      pendingBuildingEnterRef.current = null;
+      setWalkMode(true);
+      enterBuildingRef.current?.(targetBldg);
     }
   }, [isPhotorealisticCanvasActive, sceneId, siteTwin]);
 
@@ -1276,6 +1376,8 @@ export const App: React.FC = () => {
           siteTwin={siteTwin}
           onPickGlobeCoords={handlePickGlobeCoords}
           onInspectBuilding={setSelectedBuilding}
+          enterBuildingRef={enterBuildingRef}
+          onExitBuildingInterior={() => setEnteredBuilding(null)}
         />
       )}
 
@@ -1763,6 +1865,24 @@ export const App: React.FC = () => {
                         >
                           Lagos VI
                         </button>
+                        <button
+                          className={`pill-btn ${siteTwin?.district_id === "sydney_harbour" ? "primary" : ""}`}
+                          style={{ padding: "4px 5px", fontSize: 10, justifyContent: "center" }}
+                          disabled={busy}
+                          onClick={() => handleLoadEarthPlace("Sydney — Circular Quay & Harbourfront")}
+                          data-testid="btn-district-sydney"
+                        >
+                          Sydney Harbour
+                        </button>
+                        <button
+                          className={`pill-btn ${siteTwin?.district_id === "saopaulo_paulista" ? "primary" : ""}`}
+                          style={{ padding: "4px 5px", fontSize: 10, justifyContent: "center" }}
+                          disabled={busy}
+                          onClick={() => handleLoadEarthPlace("São Paulo — Avenida Paulista Civic Ridge")}
+                          data-testid="btn-district-saopaulo"
+                        >
+                          São Paulo
+                        </button>
                       </div>
                     </div>
 
@@ -1924,6 +2044,10 @@ export const App: React.FC = () => {
                                 ? "Enter VI Microgrid Pavilion"
                                 : siteTwin.district_id === "london_southbank"
                                 ? "Enter Thames Science Pavilion"
+                                : siteTwin.district_id === "sydney_harbour"
+                                ? "Enter Circular Quay Pavilion"
+                                : siteTwin.district_id === "saopaulo_paulista"
+                                ? "Enter Paulista Engineering Pavilion"
                                 : "Enter Ferry Building Grand Nave"}
                             </button>
                           </div>
@@ -1955,29 +2079,70 @@ export const App: React.FC = () => {
                               </button>
                             </div>
                             <div className="font-mono" style={{ fontSize: 10, color: "var(--ymir-cream-dim)", lineHeight: 1.45, marginBottom: 6 }}>
-                              <div>Height: <strong>{selectedBuilding.height_m.toFixed(1)} m</strong> · Area: <strong>{Math.round(selectedBuilding.footprint_m2).toLocaleString()} m²</strong></div>
+                              <div>
+                                Height: <strong>{selectedBuilding.height_m.toFixed(1)} m</strong> (~{Math.max(1, Math.round(selectedBuilding.height_m / 3.6))} fl) · Area: <strong>{Math.round(selectedBuilding.footprint_m2).toLocaleString()} m²</strong>
+                              </div>
                               <div>Archetype: {selectedBuilding.archetype || "civic_midrise"} · Rooftop PV est.: <strong>{Math.max(5, Math.round(selectedBuilding.footprint_m2 * 0.35 * 0.21))} kWp</strong></div>
                             </div>
-                            <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
-                              <button
-                                className="pill-btn primary"
-                                style={{ flex: 1, justifyContent: "center", padding: "4px 7px", fontSize: 10 }}
-                                disabled={busy}
-                                onClick={() => void handleInspectBuildingMicrogrid(selectedBuilding)}
-                                data-testid="btn-sim-building-pv"
-                              >
-                                <Zap size={10} /> Simulate Building Microgrid
-                              </button>
+                            <div style={{ display: "flex", gap: 5, flexWrap: "wrap", marginBottom: 5 }}>
+                              {enteredBuilding?.id === selectedBuilding.id ? (
+                                <button
+                                  className="pill-btn primary"
+                                  style={{ flex: 1, justifyContent: "center", padding: "5px 7px", fontSize: 10 }}
+                                  onClick={() => handleExitBuilding()}
+                                  data-testid="btn-exit-building"
+                                >
+                                  <Footprints size={10} /> Exit to Street [Esc]
+                                </button>
+                              ) : (
+                                <button
+                                  className="pill-btn primary"
+                                  style={{ flex: 1, justifyContent: "center", padding: "5px 7px", fontSize: 10 }}
+                                  onClick={() => handleEnterSelectedBuilding(selectedBuilding)}
+                                  data-testid="btn-enter-selected-building"
+                                >
+                                  <Footprints size={10} /> Enter Sky-Lobby &amp; MEP Floor
+                                </button>
+                              )}
                               {siteTwin.district_id === "sf_embarcadero" &&
                                 (selectedBuilding.archetype === "ferry_nave" || selectedBuilding.archetype === "ferry_tower") && (
                                   <button
                                     className="pill-btn"
-                                    style={{ justifyContent: "center", padding: "4px 7px", fontSize: 10 }}
+                                    style={{ justifyContent: "center", padding: "5px 7px", fontSize: 10 }}
                                     onClick={() => handleEnterGrandNave()}
                                   >
-                                    <Footprints size={10} /> Walk Inside
+                                    <Footprints size={10} /> Grand Nave
                                   </button>
                                 )}
+                            </div>
+                            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 4 }}>
+                              <button
+                                className="pill-btn"
+                                style={{ justifyContent: "center", padding: "4px 4px", fontSize: 9.5 }}
+                                disabled={busy}
+                                onClick={() => void handleInspectBuildingMicrogrid(selectedBuilding)}
+                                data-testid="btn-sim-building-pv"
+                              >
+                                <Zap size={10} /> PV Microgrid
+                              </button>
+                              <button
+                                className="pill-btn"
+                                style={{ justifyContent: "center", padding: "4px 4px", fontSize: 9.5 }}
+                                disabled={busy}
+                                onClick={() => void handleInspectBuildingFea(selectedBuilding)}
+                                data-testid="btn-sim-building-fea"
+                              >
+                                <Shield size={10} /> Structural FEA
+                              </button>
+                              <button
+                                className="pill-btn"
+                                style={{ justifyContent: "center", padding: "4px 4px", fontSize: 9.5 }}
+                                disabled={busy}
+                                onClick={() => void handleInspectBuildingComfort(selectedBuilding)}
+                                data-testid="btn-sim-building-hvac"
+                              >
+                                <Wind size={10} /> HVAC / Comfort
+                              </button>
                             </div>
                           </div>
                         )}
