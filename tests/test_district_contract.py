@@ -40,6 +40,12 @@ def test_curated_district_snapshot_and_stations_pass_contract(featured: dict[str
     assert twin["road_count"] >= 3
     assert twin["dem"] is not None
 
+    if did == "sf_embarcadero":
+        station_ids = {s["id"] for s in snap["inspectable_stations"]}
+        wp_ids = {w["id"] for w in snap["walk_route"]}
+        assert "station_ferry_nave_structural" in station_ids
+        assert "wp_ferry_nave_interior" in wp_ids
+
     for station in snap["inspectable_stations"]:
         resp = client.post(
             f"/api/packs/{station['pack_id']}/run",

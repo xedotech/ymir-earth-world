@@ -28,6 +28,8 @@ const DISTRICT_ASSETS = {
 export interface DistrictSceneController {
   sampleTerrainY: (x: number, z: number) => number;
   resolveWalkCollision: (x: number, z: number, prevX: number, prevZ: number) => [number, number];
+  isInsideBuilding: (pos: THREE.Vector3) => string | null;
+  pickBuildingAtRay: (raycaster: THREE.Raycaster) => BuildingFootprint | null;
   getDefaultWalkStart: () => { pos: THREE.Vector3; look: THREE.Vector3 };
   getWalkSplinePose: (u: number, outPos: THREE.Vector3, outLook: THREE.Vector3) => void;
   getWaypointPose: (idx: number) => { pos: THREE.Vector3; look: THREE.Vector3; waypoint: WalkWaypoint } | null;
@@ -430,6 +432,55 @@ function createHarryBridgesPlazaTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+/** Polished diamond marble terrazzo concourse floor with brass divider strips for Ferry Building Grand Nave. */
+function createTerrazzoFloorTexture(): THREE.CanvasTexture {
+  const S = 512;
+  const c = document.createElement("canvas");
+  c.width = S;
+  c.height = S;
+  const ctx = c.getContext("2d")!;
+  ctx.fillStyle = "#dbd4c4";
+  ctx.fillRect(0, 0, S, S);
+  const step = S / 4;
+  for (let y = 0; y < 4; y++) {
+    for (let x = 0; x < 4; x++) {
+      ctx.fillStyle = (x + y) % 2 === 0 ? "#e2dccd" : "#cfc7b6";
+      ctx.fillRect(x * step, y * step, step, step);
+      ctx.fillStyle = (x + y) % 2 === 0 ? "#9e9788" : "#bdb5a4";
+      ctx.beginPath();
+      ctx.moveTo(x * step + step * 0.5, y * step + 14);
+      ctx.lineTo(x * step + step - 14, y * step + step * 0.5);
+      ctx.lineTo(x * step + step * 0.5, y * step + step - 14);
+      ctx.lineTo(x * step + 14, y * step + step * 0.5);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+  ctx.strokeStyle = "rgba(182, 138, 62, 0.72)";
+  ctx.lineWidth = 3;
+  for (let i = 0; i <= 4; i++) {
+    ctx.beginPath();
+    ctx.moveTo(i * step, 0);
+    ctx.lineTo(i * step, S);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, i * step);
+    ctx.lineTo(S, i * step);
+    ctx.stroke();
+  }
+  for (let i = 0; i < 650; i++) {
+    const px = (i * 97) % S;
+    const py = (i * 193) % S;
+    ctx.fillStyle = i % 3 === 0 ? "rgba(90,82,70,0.18)" : "rgba(255,252,245,0.28)";
+    ctx.fillRect(px, py, 2, 2);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(14, 7);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 /** Procedural moving water normal map for San Francisco Bay. */
 function createWaterNormalTexture(): THREE.CanvasTexture {
   const S = 256;
@@ -562,6 +613,19 @@ export function createRealDistrictScene(
   anisotropy: number
 ): DistrictSceneController {
   const isSF = twin.district_id === "sf_embarcadero";
+  const FB_CX = 50.8;
+  const FB_CZ = -16.2;
+  const FB_ROT_Y = -0.939;
+  const fbCos = Math.cos(FB_ROT_Y);
+  const fbSin = Math.sin(FB_ROT_Y);
+  const worldToFerryLocal = (wx: number, wz: number): [number, number] => [
+    (wx - FB_CX) * fbCos - (wz - FB_CZ) * fbSin,
+    (wx - FB_CX) * fbSin + (wz - FB_CZ) * fbCos,
+  ];
+  const ferryLocalToWorld = (lx: number, lz: number): [number, number] => [
+    FB_CX + lx * fbCos + lz * fbSin,
+    FB_CZ - lx * fbSin + lz * fbCos,
+  ];
   const root = new THREE.Group();
   root.name = isSF ? "SF_Embarcadero_Real_District" : "Real_Earth_District";
   scene.add(root);
@@ -1200,6 +1264,8 @@ export function createRealDistrictScene(
   const bucketGeos: Record<string, THREE.BufferGeometry[]> = {};
   const roofCapGeos: THREE.BufferGeometry[] = [];
   const mansardGeos: THREE.BufferGeometry[] = [];
+  const buildingMeshes: THREE.Mesh[] = [];
+  let ferryNaveFootprint: BuildingFootprint | null = null;
   const collisionFootprints: Array<{ minX: number; maxX: number; minZ: number; maxZ: number; poly: number[][] }> = [];
 
   const ARCH_UV_SCALE: Record<string, [number, number]> = {
@@ -1216,7 +1282,12 @@ export function createRealDistrictScene(
   (twin.buildings || []).forEach((b: BuildingFootprint) => {
     const poly = b.polygon_m || [];
     if (poly.length < 3) return;
-    const minH = b.min_height_m ?? 0;
+    if (isSF && b.archetype === "ferry_nave") {
+      ferryNaveFootprint = b;
+      return;
+    }
+    const rawMinH = b.min_height_m ?? 0;
+    const minH = isSF && b.archetype === "ferry_tower" ? Math.max(rawMinH, 16.1) : rawMinH;
     const totalH = Math.max(2.5, b.height_m);
     const extrudeH = Math.max(1.2, totalH - minH);
     const groundY = sampleTerrainY(b.center_m[0], b.center_m[1]);
@@ -1286,6 +1357,7 @@ export function createRealDistrictScene(
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     root.add(mesh);
+    buildingMeshes.push(mesh);
   });
 
   if (mansardGeos.length > 0) {
@@ -1314,12 +1386,14 @@ export function createRealDistrictScene(
   let hourHandPivot: THREE.Group | null = null;
   let minuteHandPivot: THREE.Group | null = null;
   let ferryFlagMesh: THREE.Mesh | null = null;
+  let ferryInteriorLight: THREE.PointLight | null = null;
+  const dummy = new THREE.Object3D();
 
   if (isSF) {
     const fbGroup = new THREE.Group();
     // Anchored at exact OSM Clock Tower base center (50.8, 0, -16.2), aligned with wall angle -53.80 deg
-    fbGroup.position.set(50.8, sampleTerrainY(50.8, -16.2), -16.2);
-    fbGroup.rotation.y = -0.939;
+    fbGroup.position.set(FB_CX, sampleTerrainY(FB_CX, FB_CZ), FB_CZ);
+    fbGroup.rotation.y = FB_ROT_Y;
     root.add(fbGroup);
 
     const dialTex = createFerryClockDialTexture();
@@ -1408,32 +1482,236 @@ export function createRealDistrictScene(
     ferryFlagMesh.position.set(1.75, 80.5, 0);
     fbGroup.add(dome, pole, ferryFlagMesh);
 
-    // Three monumental arched central entrance portals right beneath the Clock Tower (facing Harry Bridges Plaza!)
-    const portalWall = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(34, 17.0, 2.2)), stoneTrimMat);
-    portalWall.position.set(0, 8.5, 11.4);
-    portalWall.castShadow = true;
-    portalWall.receiveShadow = true;
-    fbGroup.add(portalWall);
-    [-9.5, 0, 9.5].forEach((ax) => {
-      const archVoid = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(6.8, 12.2, 0.5)), darkShadowMat);
-      archVoid.position.set(ax, 6.2, 12.35);
-      const archTop = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(3.4, 3.4, 0.52, 18, 1, false, 0, Math.PI)), darkShadowMat);
-      archTop.rotation.x = Math.PI / 2;
-      archTop.rotation.z = -Math.PI / 2;
-      archTop.position.set(ax, 12.3, 12.35);
-      fbGroup.add(archVoid, archTop);
-    });
+    // --- Enterable 1898 Ferry Building Grand Nave (Solid Wings, Open Front & Bayfront Archways, Terrazzo, Skylight & Market Stalls) ---
+    const fbSandstoneGeos: THREE.BufferGeometry[] = [];
+    const fbTrimGeos: THREE.BufferGeometry[] = [];
+    const fbSteelGeos: THREE.BufferGeometry[] = [];
 
-    // Long gabled nave skylight ridge + rooftop "PORT OF SAN FRANCISCO" illuminated signage frame
-    const ridgeGeo = trackGeo(new THREE.CylinderGeometry(3.8, 3.8, 194, 3));
-    ridgeGeo.rotateZ(Math.PI / 2);
-    const ridge = new THREE.Mesh(
-      ridgeGeo,
-      trackMat(new THREE.MeshStandardMaterial({ color: 0x5c686e, metalness: 0.48, roughness: 0.45 }))
+    const pushNormBox = (
+      target: THREE.BufferGeometry[],
+      w: number,
+      h: number,
+      d: number,
+      cx: number,
+      cy: number,
+      cz: number,
+      uvW = 24,
+      uvH = 16.1
+    ) => {
+      const box = new THREE.BoxGeometry(w, h, d);
+      box.translate(cx, cy, cz);
+      applyWorldWallUVs(box, uvW, uvH, 0);
+      target.push(normalizeForMerge(box));
+      box.dispose();
+    };
+
+    // 1) Solid flanking north & south wings matching exact OSM wing span (lx [-99.1..-56.0] & [+56.0..+102.5])
+    pushNormBox(fbSandstoneGeos, 43.1, 16.1, 47.3, -77.55, 8.05, -19.75);
+    pushNormBox(fbSandstoneGeos, 46.5, 16.1, 47.3, 79.25, 8.05, -19.75);
+
+    // 2) Embarcadero front flanking arcade walls (lz = +2.9, leaving center portico lx [-20.7..+22.6] hollow)
+    pushNormBox(fbSandstoneGeos, 35.3, 16.1, 2.0, -38.35, 8.05, 2.9);
+    pushNormBox(fbSandstoneGeos, 33.4, 16.1, 2.0, 39.3, 8.05, 2.9);
+
+    // 3) Central Entrance Portico (lz [+3.9..+12.7]) with 3 REAL OPEN WALKABLE ARCHWAYS (6.4m wide x 8.8m tall)
+    pushNormBox(fbSandstoneGeos, 2.0, 16.1, 8.8, -19.7, 8.05, 8.3);
+    pushNormBox(fbSandstoneGeos, 2.0, 16.1, 8.8, 21.6, 8.05, 8.3);
+    pushNormBox(fbSandstoneGeos, 8.0, 16.1, 2.2, -16.7, 8.05, 11.6);
+    pushNormBox(fbSandstoneGeos, 3.1, 16.1, 2.2, -4.75, 8.05, 11.6);
+    pushNormBox(fbSandstoneGeos, 3.1, 16.1, 2.2, 4.75, 8.05, 11.6);
+    pushNormBox(fbSandstoneGeos, 9.9, 16.1, 2.2, 17.65, 8.05, 11.6);
+    pushNormBox(fbSandstoneGeos, 43.3, 7.3, 2.2, 0.95, 12.45, 11.6);
+
+    // 4) Bayfront waterfront wall (lz = -42.4) with 3 REAL OPEN BAYFRONT ARCHWAYS looking directly at San Francisco Bay
+    pushNormBox(fbSandstoneGeos, 43.3, 16.1, 2.0, -34.35, 8.05, -42.4);
+    pushNormBox(fbSandstoneGeos, 3.1, 16.1, 2.0, -4.75, 8.05, -42.4);
+    pushNormBox(fbSandstoneGeos, 3.1, 16.1, 2.0, 4.75, 8.05, -42.4);
+    pushNormBox(fbSandstoneGeos, 43.3, 16.1, 2.0, 34.35, 8.05, -42.4);
+    pushNormBox(fbSandstoneGeos, 31.0, 7.3, 2.0, 0.0, 12.45, -42.4);
+
+    // 5) Stone archivolts, portico roof, nave flanking roof decks, mezzanine galleries & interior pilasters
+    [-9.5, 0, 9.5].forEach((ax) => {
+      [11.6, -42.4].forEach((az) => {
+        const arc = new THREE.TorusGeometry(3.25, 0.28, 7, 16, Math.PI);
+        arc.translate(ax, 8.8, az);
+        fbTrimGeos.push(normalizeForMerge(arc));
+        arc.dispose();
+      });
+    });
+    pushNormBox(fbTrimGeos, 43.3, 0.5, 8.8, 0.95, 15.85, 8.3, 10, 10);
+    pushNormBox(fbTrimGeos, 112.0, 0.5, 14.4, 0.0, 15.85, -36.2, 10, 10);
+    pushNormBox(fbTrimGeos, 112.0, 0.5, 8.9, 0.0, 15.85, -0.55, 10, 10);
+    pushNormBox(fbTrimGeos, 108.0, 0.45, 7.0, 0.0, 6.2, -37.5, 10, 10);
+    pushNormBox(fbTrimGeos, 108.0, 0.45, 7.0, 0.0, 6.2, -1.5, 10, 10);
+    for (let px = -48; px <= 48; px += 12) {
+      if (px === 0) continue;
+      pushNormBox(fbTrimGeos, 0.9, 15.4, 0.7, px, 7.8, -41.05, 8, 8);
+      pushNormBox(fbTrimGeos, 0.9, 15.4, 0.7, px, 7.8, 1.55, 8, 8);
+    }
+
+    // 6) Exposed riveted bowstring steel skylight trusses & mezzanine guardrails
+    for (let tx = -48; tx <= 48; tx += 12) {
+      pushNormBox(fbSteelGeos, 0.34, 0.34, 24.0, tx, 15.7, -17.0, 4, 4);
+      pushNormBox(fbSteelGeos, 0.24, 3.85, 0.26, tx, 17.65, -17.0, 4, 4);
+      [-6.0, 6.0].forEach((sz) => {
+        pushNormBox(fbSteelGeos, 0.22, 1.95, 0.22, tx, 16.7, -17.0 + sz, 4, 4);
+      });
+      const rafterN = new THREE.BoxGeometry(0.30, 0.28, 12.6);
+      rafterN.rotateX(-0.306);
+      rafterN.translate(tx, 17.7, -23.0);
+      fbSteelGeos.push(normalizeForMerge(rafterN));
+      rafterN.dispose();
+      const rafterS = new THREE.BoxGeometry(0.30, 0.28, 12.6);
+      rafterS.rotateX(0.306);
+      rafterS.translate(tx, 17.7, -11.0);
+      fbSteelGeos.push(normalizeForMerge(rafterS));
+      rafterS.dispose();
+    }
+    pushNormBox(fbSteelGeos, 108.0, 1.05, 0.14, 0.0, 6.95, -34.0, 4, 4);
+    pushNormBox(fbSteelGeos, 108.0, 1.05, 0.14, 0.0, 6.95, -5.0, 4, 4);
+
+    const fbSandMesh = new THREE.Mesh(trackGeo(mergeGeometries(fbSandstoneGeos, false)), archetypeMats.ferry_nave);
+    fbSandstoneGeos.forEach((g) => g.dispose());
+    fbSandMesh.castShadow = true;
+    fbSandMesh.receiveShadow = true;
+    fbSandMesh.userData.ferryBuilding = true;
+    fbGroup.add(fbSandMesh);
+    buildingMeshes.push(fbSandMesh);
+
+    const fbTrimMesh = new THREE.Mesh(trackGeo(mergeGeometries(fbTrimGeos, false)), stoneTrimMat);
+    fbTrimGeos.forEach((g) => g.dispose());
+    fbTrimMesh.castShadow = true;
+    fbTrimMesh.receiveShadow = true;
+    fbTrimMesh.userData.ferryBuilding = true;
+    fbGroup.add(fbTrimMesh);
+    buildingMeshes.push(fbTrimMesh);
+
+    const fbSteelMesh = new THREE.Mesh(
+      trackGeo(mergeGeometries(fbSteelGeos, false)),
+      trackMat(new THREE.MeshStandardMaterial({ color: 0x26323d, metalness: 0.78, roughness: 0.34 }))
     );
-    ridge.scale.set(1, 0.55, 1.6);
-    ridge.position.set(6, 17.5, -14);
-    fbGroup.add(ridge);
+    fbSteelGeos.forEach((g) => g.dispose());
+    fbGroup.add(fbSteelMesh);
+
+    // Pitched daylight clerestory skylight glazing spanning the Grand Nave
+    const skylightMat = trackMat(
+      new THREE.MeshPhysicalMaterial({
+        color: 0x9ecae0,
+        transparent: true,
+        opacity: 0.32,
+        roughness: 0.12,
+        metalness: 0.18,
+        side: THREE.DoubleSide,
+      })
+    );
+    const skyPaneGeo = trackGeo(new THREE.PlaneGeometry(112.0, 12.65));
+    const skyPaneN = new THREE.Mesh(skyPaneGeo, skylightMat);
+    skyPaneN.position.set(0, 17.75, -23.0);
+    skyPaneN.rotation.x = -Math.PI / 2 - 0.306;
+    const skyPaneS = new THREE.Mesh(skyPaneGeo, skylightMat);
+    skyPaneS.position.set(0, 17.75, -11.0);
+    skyPaneS.rotation.x = -Math.PI / 2 + 0.306;
+    fbGroup.add(skyPaneN, skyPaneS);
+
+    // Polished diamond marble terrazzo concourse floor & central brass compass medallion
+    const terrazzoTex = createTerrazzoFloorTexture();
+    terrazzoTex.anisotropy = anisotropy;
+    textures.push(terrazzoTex);
+    const terrazzoFloor = new THREE.Mesh(
+      trackGeo(new THREE.PlaneGeometry(111.0, 54.9)),
+      trackMat(new THREE.MeshStandardMaterial({ map: terrazzoTex, roughness: 0.34, metalness: 0.08 }))
+    );
+    terrazzoFloor.rotation.x = -Math.PI / 2;
+    terrazzoFloor.position.set(0, 0.145, -15.05);
+    terrazzoFloor.receiveShadow = true;
+    fbGroup.add(terrazzoFloor);
+
+    const brassMedallion = new THREE.Mesh(
+      trackGeo(new THREE.RingGeometry(2.9, 3.45, 36)),
+      trackMat(new THREE.MeshStandardMaterial({ color: 0xd48a28, metalness: 0.78, roughness: 0.25, side: THREE.DoubleSide }))
+    );
+    brassMedallion.rotation.x = -Math.PI / 2;
+    brassMedallion.position.set(0, 0.162, -16.0);
+    const marbleCenter = new THREE.Mesh(
+      trackGeo(new THREE.CircleGeometry(2.9, 32)),
+      trackMat(new THREE.MeshStandardMaterial({ color: 0xe6e0d2, roughness: 0.28, metalness: 0.06 }))
+    );
+    marbleCenter.rotation.x = -Math.PI / 2;
+    marbleCenter.position.set(0, 0.16, -16.0);
+    fbGroup.add(brassMedallion, marbleCenter);
+
+    // Artisan marketplace stalls along side concourse bays (central entry-to-bayfront axis stays open)
+    const stallSlots: Array<[number, number, number]> = [
+      [-46, -36.5, 0], [-34, -36.5, 0], [-22, -36.5, 0],
+      [22, -36.5, 0], [34, -36.5, 0], [46, -36.5, 0],
+      [-46, 0.2, Math.PI], [-34, 0.2, Math.PI], [-22, 0.2, Math.PI],
+      [22, 0.2, Math.PI], [34, 0.2, Math.PI], [46, 0.2, Math.PI],
+    ];
+    const stallCounterGeo = trackGeo(new THREE.BoxGeometry(6.4, 1.08, 2.4));
+    stallCounterGeo.translate(0, 0.68, 0);
+    const stallAwningGeo = trackGeo(new THREE.BoxGeometry(6.6, 0.14, 2.8));
+    stallAwningGeo.translate(0, 3.15, 0);
+    const stallCounters = new THREE.InstancedMesh(
+      stallCounterGeo,
+      trackMat(new THREE.MeshStandardMaterial({ color: 0x7c5338, roughness: 0.72 })),
+      stallSlots.length
+    );
+    const stallAwnings = new THREE.InstancedMesh(
+      stallAwningGeo,
+      trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.65 })),
+      stallSlots.length
+    );
+    const stallPalette = [0xc85a32, 0x2f5d50, 0x2b4560, 0xa67c37];
+    stallSlots.forEach(([sx, sz, srot], idx) => {
+      dummy.position.set(sx, 0, sz);
+      dummy.rotation.set(0, srot, 0);
+      dummy.scale.setScalar(1);
+      dummy.updateMatrix();
+      stallCounters.setMatrixAt(idx, dummy.matrix);
+      stallAwnings.setMatrixAt(idx, dummy.matrix);
+      stallAwnings.setColorAt(idx, new THREE.Color(stallPalette[idx % stallPalette.length]));
+    });
+    stallCounters.castShadow = true;
+    fbGroup.add(stallCounters, stallAwnings);
+    instancedMeshes.push(stallCounters, stallAwnings);
+
+    // 9 Hanging Brass Chandeliers down the Grand Nave centerline + 1 lightweight interior warm PointLight
+    const stemGeo = trackGeo(new THREE.CylinderGeometry(0.05, 0.05, 4.4, 6));
+    stemGeo.translate(0, 2.2, 0);
+    const chandelierGlobeGeo = trackGeo(new THREE.SphereGeometry(0.46, 12, 10));
+    const brassChandelierMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xb98a3b, metalness: 0.82, roughness: 0.26 }));
+    const chandelierGlobeMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xfff3d6, emissive: 0xffd280, emissiveIntensity: 0.55, roughness: 0.22 })
+    );
+    nightEmissiveMats.push({ mat: chandelierGlobeMat, base: 0.45, nightPeak: 2.2 });
+    const chanStems = new THREE.InstancedMesh(stemGeo, brassChandelierMat, 9);
+    const chanGlobes = new THREE.InstancedMesh(chandelierGlobeGeo, chandelierGlobeMat, 9);
+    for (let i = 0; i < 9; i++) {
+      const lx = -48 + i * 12;
+      dummy.position.set(lx, 11.4, -17.0);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.setScalar(1);
+      dummy.updateMatrix();
+      chanStems.setMatrixAt(i, dummy.matrix);
+      chanGlobes.setMatrixAt(i, dummy.matrix);
+    }
+    fbGroup.add(chanStems, chanGlobes);
+    instancedMeshes.push(chanStems, chanGlobes);
+
+    ferryInteriorLight = new THREE.PointLight(0xffdca8, 14.0, 68, 1.4);
+    ferryInteriorLight.position.set(0, 10.6, -16.0);
+    fbGroup.add(ferryInteriorLight);
+
+    // Gabled opaque wing ridge roofs ONLY over the solid North & South wings (leaving central Grand Nave skylight bright!)
+    const wingRidgeGeo = trackGeo(new THREE.CylinderGeometry(3.8, 3.8, 42, 3));
+    wingRidgeGeo.rotateZ(Math.PI / 2);
+    const wingRidgeMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x5c686e, metalness: 0.48, roughness: 0.45 }));
+    [-77.5, 79.0].forEach((wx) => {
+      const wr = new THREE.Mesh(wingRidgeGeo, wingRidgeMat);
+      wr.scale.set(1, 0.55, 1.6);
+      wr.position.set(wx, 17.5, -17.0);
+      fbGroup.add(wr);
+    });
 
     // Split rooftop sign "PORT OF" (left of clock tower) & "SAN FRANCISCO" (right) matching real reference!
     const makeRoofSign = (txt: string, xOffset: number, widthM: number) => {
@@ -1507,7 +1785,6 @@ export function createRealDistrictScene(
   const palms = mappedTrees.filter((tr) => tr.kind === "palm");
   const deciduous = mappedTrees.filter((tr) => tr.kind !== "palm");
 
-  const dummy = new THREE.Object3D();
   if (palms.length > 0) {
     // True-scale 10m Canary Island Date Palm (Phoenix canariensis) matching Embarcadero reference!
     const trunkCurve = new THREE.CatmullRomCurve3([
@@ -1765,6 +2042,57 @@ export function createRealDistrictScene(
       );
       indicator.position.set(0, 1.85, 1.03);
       stGroup.add(pad, txBody, indicator);
+    } else if (st.pack_id === "structural_fea_2d") {
+      // Riveted Bowstring Steel Truss & Elastomeric Seismic Isolator Station (Q4 Plane-Stress FEM)
+      const plinth = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(4.4, 0.34, 2.2)),
+        trackMat(new THREE.MeshStandardMaterial({ color: 0x222c38, metalness: 0.72, roughness: 0.3 }))
+      );
+      plinth.position.y = 0.17;
+      plinth.castShadow = true;
+      const isoMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x1b1e23, roughness: 0.65, metalness: 0.25 }));
+      const trussMetal = trackMat(new THREE.MeshStandardMaterial({ color: 0x9aa4ae, metalness: 0.84, roughness: 0.26 }));
+      const stressGlow = trackMat(
+        new THREE.MeshStandardMaterial({ color: 0x4fd1e0, emissive: 0x4fd1e0, emissiveIntensity: 1.15, roughness: 0.2 })
+      );
+      bessLedMats.push(stressGlow);
+
+      [-1.55, 1.55].forEach((ix) => {
+        const iso = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.28, 0.3, 0.45, 12)), isoMat);
+        iso.position.set(ix, 0.56, 0);
+        stGroup.add(iso);
+      });
+
+      const bottomChord = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(3.9, 0.14, 0.24)), trussMetal);
+      bottomChord.position.set(0, 0.92, 0);
+      bottomChord.castShadow = true;
+      const topArch = new THREE.Mesh(
+        trackGeo(new THREE.TorusGeometry(1.95, 0.085, 8, 18, Math.PI)),
+        trussMetal
+      );
+      topArch.position.set(0, 0.92, 0);
+      topArch.scale.set(1.0, 0.62, 1.0);
+      stGroup.add(bottomChord, topArch);
+
+      [-1.1, -0.55, 0, 0.55, 1.1].forEach((sx) => {
+        const normX = sx / 1.95;
+        const archH = Math.sqrt(Math.max(0, 1 - normX * normX)) * 1.21;
+        const strut = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.08, Math.max(0.25, archH), 0.14)), stressGlow);
+        strut.position.set(sx, 0.92 + archH * 0.5, 0);
+        stGroup.add(strut);
+      });
+
+      const kiosk = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(0.95, 1.45, 0.55)),
+        trackMat(new THREE.MeshStandardMaterial({ color: 0xd48a28, metalness: 0.62, roughness: 0.28 }))
+      );
+      kiosk.position.set(0, 0.72, 1.32);
+      const feaScreen = new THREE.Mesh(
+        trackGeo(new THREE.PlaneGeometry(0.72, 0.44)),
+        trackMat(new THREE.MeshBasicMaterial({ color: 0x4fd1e0 }))
+      );
+      feaScreen.position.set(0, 1.05, 1.61);
+      stGroup.add(kiosk, feaScreen);
     } else {
       // Bayfront Coastal Airflow & Structural Wind Mast with spinning 3-cup anemometer!
       const mastMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xd8dee4, metalness: 0.78, roughness: 0.24 }));
@@ -2017,6 +2345,30 @@ export function createRealDistrictScene(
     });
   }
 
+  // Add 6 walking marketplace pedestrians inside the enterable SF Ferry Building Grand Nave!
+  if (isSF) {
+    const interiorPaths: Array<[[number, number], [number, number], number]> = [
+      [[-42, -19], [42, -19], 1.28],
+      [[40, -12], [-38, -12], 1.35],
+      [[-26, -24], [30, -24], 1.18],
+      [[0, 15], [0, -45], 1.42],
+      [[-9.5, 16], [-9.5, -28], 1.30],
+      [[18, -15], [-24, -17], 1.22],
+    ];
+    interiorPaths.forEach(([l0, l1, spd], idx) => {
+      const [w0x, w0z] = ferryLocalToWorld(l0[0], l0[1]);
+      const [w1x, w1z] = ferryLocalToWorld(l1[0], l1[1]);
+      pedAgents.push({
+        p0: new THREE.Vector2(w0x, w0z),
+        p1: new THREE.Vector2(w1x, w1z),
+        phase: (idx * 0.19) % 1,
+        speed: spd,
+        dir: idx % 2 === 0 ? 1 : -1,
+        coatColor: pedPalette[(idx + 2) % pedPalette.length],
+      });
+    });
+  }
+
   const pedTorsoGeo = trackGeo(new THREE.CylinderGeometry(0.19, 0.15, 0.72, 8));
   pedTorsoGeo.translate(0, 1.15, 0);
   const pedHeadGeo = trackGeo(new THREE.SphereGeometry(0.145, 10, 8));
@@ -2121,12 +2473,14 @@ export function createRealDistrictScene(
           { id: "wp0", label: "District Start", pos_m: [-22, 38], look_m: [51, -16], note: "Entry" },
           { id: "wp1", label: "Center Plaza", pos_m: [16, 12], look_m: [51, -16], note: "Plaza" },
         ];
+  const outdoorRouteWps = routeWps.filter((wp) => wp.id !== "wp_ferry_nave_interior");
+  const splineWps = outdoorRouteWps.length >= 2 ? outdoorRouteWps : routeWps;
 
   const posCurve = new THREE.CatmullRomCurve3(
-    routeWps.map((wp) => new THREE.Vector3(wp.pos_m[0], sampleTerrainY(wp.pos_m[0], wp.pos_m[1]) + 1.77, wp.pos_m[1]))
+    splineWps.map((wp) => new THREE.Vector3(wp.pos_m[0], sampleTerrainY(wp.pos_m[0], wp.pos_m[1]) + 1.77, wp.pos_m[1]))
   );
   const lookCurve = new THREE.CatmullRomCurve3(
-    routeWps.map((wp) => new THREE.Vector3(wp.look_m[0], sampleTerrainY(wp.look_m[0], wp.look_m[1]) + (isSF && wp.id === "wp_ferry_arch" ? 26.0 : wp.id === "wp_plaza_start" ? 16.0 : 4.2), wp.look_m[1]))
+    splineWps.map((wp) => new THREE.Vector3(wp.look_m[0], sampleTerrainY(wp.look_m[0], wp.look_m[1]) + (isSF && wp.id === "wp_ferry_arch" ? 26.0 : wp.id === "wp_plaza_start" ? 16.0 : 4.2), wp.look_m[1]))
   );
 
   // --- 14. Spatial 3D HRTF Audio Engine ---
@@ -2159,31 +2513,94 @@ export function createRealDistrictScene(
   const tmpH = new THREE.Color();
   const carPosWork = new THREE.Vector3();
   const pedPosWork = new THREE.Vector3();
+  const allBuildings = twin.buildings || [];
+
+  const isInOpenArchway = (lx: number): boolean =>
+    Math.abs(lx + 9.5) < 2.65 || Math.abs(lx) < 2.65 || Math.abs(lx - 9.5) < 2.65;
+
+  const isWalkBlocked = (wx: number, wz: number): boolean => {
+    if (isSF) {
+      const distBay = (wx - 86.0) * 0.807 + (wz + 24.0) * -0.591;
+      if (distBay > 21.0) return true;
+
+      const [lx, lz] = worldToFerryLocal(wx, wz);
+      if (lx >= -100.0 && lx <= 103.5 && lz >= -44.2 && lz <= 13.6) {
+        if (lx < -55.2 && lz < 4.7) return true;
+        if (lx > 55.2 && lz < 4.7) return true;
+        if (lz >= 1.6 && lz <= 4.7 && (lx < -20.2 || lx > 22.1)) return true;
+        if (lz >= 3.5 && lz <= 13.2 && ((lx >= -21.3 && lx <= -18.3) || (lx >= 20.2 && lx <= 23.2))) return true;
+        if (lz >= 10.1 && lz <= 13.1 && !isInOpenArchway(lx)) return true;
+        if (lz >= -43.8 && lz <= -41.0 && !isInOpenArchway(lx)) return true;
+        if (Math.abs(lz + 36.5) < 1.6 || Math.abs(lz - 0.2) < 1.6) {
+          for (const slx of [-46, -34, -22, 22, 34, 46]) {
+            if (Math.abs(lx - slx) < 3.5) return true;
+          }
+        }
+      }
+    }
+    for (const fp of collisionFootprints) {
+      if (
+        wx >= fp.minX - 0.8 &&
+        wx <= fp.maxX + 0.8 &&
+        wz >= fp.minZ - 0.8 &&
+        wz <= fp.maxZ + 0.8
+      ) {
+        if (pointInPolygon2D(wx, wz, fp.poly)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  const isInsideBuilding = (pos: THREE.Vector3): string | null => {
+    if (!isSF || pos.y >= 19.5) return null;
+    const [lx, lz] = worldToFerryLocal(pos.x, pos.z);
+    if (lx > -55.5 && lx < 55.5 && lz > -42.2 && lz < 11.6) {
+      return "San Francisco Ferry Building \u00b7 Grand Nave";
+    }
+    return null;
+  };
 
   return {
     sampleTerrainY,
 
     resolveWalkCollision: (x: number, z: number, prevX: number, prevZ: number): [number, number] => {
-      // Keep inside district boundary and west of deep bay water
       const clampedX = THREE.MathUtils.clamp(x, -260, 175);
       const clampedZ = THREE.MathUtils.clamp(z, -200, 260);
-      if (isSF) {
-        const distBay = (clampedX - 86.0) * 0.807 + (clampedZ + 24.0) * -0.591;
-        if (distBay > 21.0) return [prevX, prevZ];
+      if (!isWalkBlocked(clampedX, clampedZ)) return [clampedX, clampedZ];
+      if (!isWalkBlocked(clampedX, prevZ)) return [clampedX, prevZ];
+      if (!isWalkBlocked(prevX, clampedZ)) return [prevX, clampedZ];
+      return [prevX, prevZ];
+    },
+
+    isInsideBuilding,
+
+    pickBuildingAtRay: (raycaster: THREE.Raycaster): BuildingFootprint | null => {
+      if (buildingMeshes.length === 0) return null;
+      const hits = raycaster.intersectObjects(buildingMeshes, false);
+      if (hits.length === 0) return null;
+      const hit = hits[0];
+      if (hit.object.userData.ferryBuilding && ferryNaveFootprint) {
+        return ferryNaveFootprint;
       }
-      for (const fp of collisionFootprints) {
-        if (
-          clampedX >= fp.minX - 0.8 &&
-          clampedX <= fp.maxX + 0.8 &&
-          clampedZ >= fp.minZ - 0.8 &&
-          clampedZ <= fp.maxZ + 0.8
-        ) {
-          if (pointInPolygon2D(clampedX, clampedZ, fp.poly)) {
-            return [prevX, prevZ];
-          }
+      const pt = hit.point;
+      let fallback: BuildingFootprint | null = null;
+      let bestDistSq = 28 * 28;
+      for (const b of allBuildings) {
+        if (b.archetype === "ferry_tower") continue;
+        if (b.polygon_m?.length >= 3 && pointInPolygon2D(pt.x, pt.z, b.polygon_m)) {
+          return b;
+        }
+        const dx = pt.x - b.center_m[0];
+        const dz = pt.z - b.center_m[1];
+        const d2 = dx * dx + dz * dz;
+        if (d2 < bestDistSq) {
+          bestDistSq = d2;
+          fallback = b;
         }
       }
-      return [clampedX, clampedZ];
+      return fallback;
     },
 
     getDefaultWalkStart: () => {
@@ -2205,10 +2622,11 @@ export function createRealDistrictScene(
     getWaypointPose: (idx: number) => {
       const wp = routeWps[idx];
       if (!wp) return null;
+      const lookYOff = wp.id === "wp_ferry_nave_interior" ? 2.4 : isSF && idx <= 2 ? 18.0 : 4.5;
       return {
         waypoint: wp,
         pos: new THREE.Vector3(wp.pos_m[0], sampleTerrainY(wp.pos_m[0], wp.pos_m[1]) + 1.77, wp.pos_m[1]),
-        look: new THREE.Vector3(wp.look_m[0], sampleTerrainY(wp.look_m[0], wp.look_m[1]) + (isSF && idx <= 2 ? 18.0 : 4.5), wp.look_m[1]),
+        look: new THREE.Vector3(wp.look_m[0], sampleTerrainY(wp.look_m[0], wp.look_m[1]) + lookYOff, wp.look_m[1]),
       };
     },
 
@@ -2283,6 +2701,9 @@ export function createRealDistrictScene(
       hemiLight.color.copy(tmpH);
       rimLight.intensity = 0.22 + nightFactor * 0.42;
       plazaNightLight.intensity = nightFactor * 38.0;
+      if (ferryInteriorLight) {
+        ferryInteriorLight.intensity = 14.0 + nightFactor * 22.0;
+      }
 
       if (scene.fog instanceof THREE.Fog) {
         scene.fog.color.copy(tmpH);
@@ -2467,9 +2888,10 @@ export function createRealDistrictScene(
         (ring.material as THREE.MeshBasicMaterial).color.setHex(isSel ? 0xd48a28 : 0x4fd1e0);
       });
 
-      // 6. Camera-Following Weather Volume (Crisp Angled 3D Rain Streaks vs Snow / Dust / Fog Drift)
-      const isRainNow = weatherEnabled && activeWeather === "rain";
-      const showPointWeather = weatherEnabled && (activeWeather === "snow" || activeWeather === "dust");
+      // 6. Camera-Following Weather Volume (Crisp Angled 3D Rain Streaks vs Snow / Dust / Fog Drift — sheltered indoors)
+      const indoors = isInsideBuilding(camera.position) !== null;
+      const isRainNow = !indoors && weatherEnabled && activeWeather === "rain";
+      const showPointWeather = !indoors && weatherEnabled && (activeWeather === "snow" || activeWeather === "dust");
       rainLines.visible = isRainNow;
       weatherCloud.visible = showPointWeather;
 

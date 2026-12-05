@@ -348,6 +348,7 @@ export interface PerfMetrics {
   audioSummary: string;
   walkProgressPct: number;
   nearbyStationId: string | null;
+  interiorLabel?: string | null;
 }
 
 export interface RealEarthSiteTwin {

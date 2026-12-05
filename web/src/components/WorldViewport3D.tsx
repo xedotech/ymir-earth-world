@@ -10,6 +10,7 @@ import { RGBELoader } from "three/examples/jsm/loaders/RGBELoader.js";
 import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type {
+  BuildingFootprint,
   EarthLocation,
   InspectableStation,
   PackRunResult,
@@ -56,6 +57,7 @@ interface WorldViewport3DProps {
   onStudioToast?: (msg: string) => void;
   siteTwin?: RealEarthSiteTwin | null;
   onPickGlobeCoords?: (lat: number, lon: number) => void;
+  onInspectBuilding?: (building: BuildingFootprint) => void;
 }
 
 function latLonToVec3(lat: number, lon: number, radius: number): THREE.Vector3 {
@@ -404,6 +406,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
   onStudioToast,
   siteTwin = null,
   onPickGlobeCoords,
+  onInspectBuilding,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const customGroupRef = useRef<THREE.Group | null>(null);
@@ -434,6 +437,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     onPerfUpdate,
     onStudioToast,
     onPickGlobeCoords,
+    onInspectBuilding,
     siteTwin,
   });
   stateRef.current = {
@@ -456,6 +460,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     onPerfUpdate,
     onStudioToast,
     onPickGlobeCoords,
+    onInspectBuilding,
     siteTwin,
   };
 
@@ -1430,6 +1435,14 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         }
       }
 
+      if (districtCtrl && stateRef.current.onInspectBuilding) {
+        const bHit = districtCtrl.pickBuildingAtRay(raycaster);
+        if (bHit) {
+          stateRef.current.onInspectBuilding(bHit);
+          return;
+        }
+      }
+
       if (clickableMeshes.length > 0) {
         const hits = raycaster.intersectObjects(clickableMeshes.map((c) => c.mesh));
         if (hits.length > 0) {
@@ -1499,6 +1512,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       audioSummary: "",
       walkProgressPct: 0,
       nearbyStationId: null,
+      interiorLabel: null,
     };
 
     // Expose clean automation & benchmark bridge on window.__ymirWorld
@@ -1650,6 +1664,8 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
           )
         : "clear";
       const isWetNow = Boolean(st.weatherEnabled) && effWeatherNow === "rain";
+      const interiorLabelNow = districtCtrl ? districtCtrl.isInsideBuilding(camera.position) : null;
+      const outdoorWetStep = isWetNow && !interiorLabelNow;
 
       if (isDistrict && districtCtrl && st.autoWalk) {
         if (!wasAutoWalk) {
@@ -1667,7 +1683,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         const sSign = Math.sin(stridePhase) >= 0 ? 1 : -1;
         if (sSign !== lastStrideSign) {
           lastStrideSign = sSign;
-          districtCtrl.triggerFootstep(isWetNow);
+          districtCtrl.triggerFootstep(outdoorWetStep);
         }
         if (autoWalkProgress >= 1.0) {
           wasAutoWalk = false;
@@ -1724,7 +1740,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
             const sSign = sWave >= 0 ? 1 : -1;
             if (sSign !== lastStrideSign) {
               lastStrideSign = sSign;
-              districtCtrl?.triggerFootstep(isWetNow);
+              districtCtrl?.triggerFootstep(outdoorWetStep);
             }
             const bob = sWave * 0.032;
             const groundY = isDistrict && districtCtrl ? districtCtrl.sampleTerrainY(camera.position.x, camera.position.z) + 0.12 : 0;
@@ -1764,6 +1780,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
           audioSummary: districtCtrl ? districtCtrl.getAudioSummary() : "",
           walkProgressPct: Math.round(autoWalkProgress * 100),
           nearbyStationId: nearSt?.id ?? null,
+          interiorLabel: interiorLabelNow,
         };
         st.onPerfUpdate?.(latestMetrics);
       }

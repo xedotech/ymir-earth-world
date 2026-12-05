@@ -280,8 +280,8 @@ def test_api_real_district_embarcadero_stations_coupled_dags_and_iot() -> None:
     assert len(twin["trams"]) >= 10
     assert len(twin["trees"]) >= 100
     assert twin["dem"] is not None and twin["dem"]["grid_n"] == 11
-    assert len(twin["walk_route"]) == 6
-    assert len(twin["inspectable_stations"]) == 3
+    assert len(twin["walk_route"]) == 7
+    assert len(twin["inspectable_stations"]) == 4
     assert len(twin["approximations"]) >= 5
     assert any(b.get("archetype") == "ferry_tower" for b in twin["buildings"])
     assert any(b.get("archetype") == "hyatt_stepped" for b in twin["buildings"])

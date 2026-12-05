@@ -56,6 +56,7 @@ import { WorldViewport3D } from "./components/WorldViewport3D";
 import type {
   AgentTurn,
   BootstrapData,
+  BuildingFootprint,
   Claim,
   CoupledChainMeta,
   CoupledRunResult,
@@ -126,12 +127,14 @@ export const App: React.FC = () => {
   const [isRecording, setIsRecording] = useState<boolean>(false);
   const [perfMetrics, setPerfMetrics] = useState<PerfMetrics | null>(null);
   const [inspectedStation, setInspectedStation] = useState<InspectableStation | null>(null);
+  const [selectedBuilding, setSelectedBuilding] = useState<BuildingFootprint | null>(null);
   const [showApprox, setShowApprox] = useState<boolean>(false);
   const [customModelUrl, setCustomModelUrl] = useState<string | null>(null);
   const [customModelName, setCustomModelName] = useState<string>("");
   const [studioToast, setStudioToast] = useState<string>("");
   const exportGlbRef = useRef<(() => void) | null>(null);
   const jumpWaypointRef = useRef<((idx: number) => void) | null>(null);
+  const pendingWaypointJumpRef = useRef<number | null>(null);
   const recordWalkthroughRef = useRef<((active: boolean) => void) | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -534,6 +537,7 @@ export const App: React.FC = () => {
 
   const handleSelectScene = (nextScene: WorldSceneId) => {
     setSceneId(nextScene);
+    setSelectedBuilding(null);
     setLeftTab("lab");
     runCurrentScene(nextScene, selectedLocId);
   };
@@ -544,6 +548,8 @@ export const App: React.FC = () => {
     setSceneId("real_earth");
     setLeftTab("lab");
     setAutoWalk(false);
+    setSelectedBuilding(null);
+    setInspectedStation(null);
     setActiveResult(null);
   };
 
@@ -929,6 +935,74 @@ export const App: React.FC = () => {
     [siteTwin, showStudioToast, isPhotorealisticCanvasActive]
   );
 
+  const handleEnterGrandNave = useCallback(
+    (wpIndexOverride?: number) => {
+      const wps = siteTwin?.walk_route || [];
+      const idx =
+        typeof wpIndexOverride === "number" && wpIndexOverride >= 0
+          ? wpIndexOverride
+          : wps.findIndex((w) => w.id === "wp_ferry_nave_interior");
+      if (idx < 0) return;
+      setAutoWalk(false);
+      setSceneId("real_earth");
+      setWalkMode(true);
+      if (isPhotorealisticCanvasActive || districtRenderMode === "photorealistic") {
+        pendingWaypointJumpRef.current = idx;
+        setDistrictRenderMode("osm_fallback");
+        showStudioToast(
+          "Switched to OSM+PBR mode — Google 3D Tiles are exterior photogrammetry shells; entering Ferry Building Grand Nave."
+        );
+      } else {
+        jumpWaypointRef.current?.(idx);
+      }
+    },
+    [siteTwin?.walk_route, isPhotorealisticCanvasActive, districtRenderMode, showStudioToast]
+  );
+
+  const handleInspectBuildingMicrogrid = useCallback(
+    async (b: BuildingFootprint) => {
+      if (!siteTwin) return;
+      const pvKwp = Math.max(5, Math.min(4500, Math.round(b.footprint_m2 * 0.35 * 0.21)));
+      const battBankKwh = Math.max(20, Math.min(18000, Math.round(pvKwp * 2.1)));
+      const dailyKwh = Math.max(30, Math.min(25000, Math.round(pvKwp * 3.1)));
+      const label = b.name || `OSM ${b.archetype || "Building"} (${b.id})`;
+      setBusy(true);
+      setErrorMsg("");
+      try {
+        const res = await api.runPack("energy_microgrid", {
+          location_id: siteTwin.district_id || "district_building",
+          location_name: `${label} (${siteLabel})`,
+          latitude: siteTwin.lat,
+          longitude: siteTwin.lon,
+          altitude_m: Math.max(0, siteTwin.elevation_m),
+          ambient_temp_C: Math.max(-20, Math.min(55, siteTwin.ambient_temp_C)),
+          wind_speed_m_s: siteTwin.wind_speed_m_s,
+          pv_kwp: pvKwp,
+          battery_kwh: battBankKwh,
+          daily_load_kwh: dailyKwh,
+          chemistry: "lfp_cell",
+        });
+        setActiveResult(res);
+        refreshClaims();
+        showStudioToast(`Simulated ${label}: ${pvKwp} kWp rooftop PV (${res.wall_time_ms} ms)`);
+      } catch (e) {
+        setErrorMsg(String(e));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [siteTwin, siteLabel, showStudioToast]
+  );
+
+  useEffect(() => {
+    if (!isPhotorealisticCanvasActive && sceneId === "real_earth" && siteTwin && pendingWaypointJumpRef.current !== null) {
+      const targetIdx = pendingWaypointJumpRef.current;
+      pendingWaypointJumpRef.current = null;
+      setWalkMode(true);
+      jumpWaypointRef.current?.(targetIdx);
+    }
+  }, [isPhotorealisticCanvasActive, sceneId, siteTwin]);
+
   const handleToggleAutoWalk = useCallback(() => {
     setAutoWalk((prev) => {
       const next = !prev;
@@ -971,9 +1045,10 @@ export const App: React.FC = () => {
         const found = siteTwin?.inspectable_stations?.find((s) => s.id === id);
         if (found) void handleInspectStation(found);
       },
+      enterGrandNave: () => handleEnterGrandNave(),
       clearInspectedStation: () => setInspectedStation(null),
     };
-  }, [siteTwin, handleInspectStation, handleSelectDistrictRenderMode, districtRenderMode, photoDiag]);
+  }, [siteTwin, handleInspectStation, handleEnterGrandNave, handleSelectDistrictRenderMode, districtRenderMode, photoDiag]);
 
   const simClockLabel = useMemo(() => {
     if (sceneId === "real_earth") {
@@ -1134,6 +1209,7 @@ export const App: React.FC = () => {
           onStudioToast={showStudioToast}
           siteTwin={siteTwin}
           onPickGlobeCoords={handlePickGlobeCoords}
+          onInspectBuilding={setSelectedBuilding}
         />
       )}
 
@@ -1297,11 +1373,13 @@ export const App: React.FC = () => {
       ) : (
         <div className="center-hint font-mono">
           {sceneId === "real_earth"
-            ? autoWalk
+            ? perfMetrics?.interiorLabel
+              ? `INSIDE · ${perfMetrics.interiorLabel.toUpperCase()} · WASD EXPLORE · [E] INSPECT TRUSS FEA · ${sunClockText}`
+              : autoWalk
               ? `WALKTHROUGH ${perfMetrics?.walkProgressPct ?? 0}% · 1.65m EYE LEVEL · ${activeWeatherLabel.toUpperCase()} · ${sunClockText}`
               : walkMode
               ? `EYE-LEVEL WALK (1.65m) · WASD MOVE · DRAG LOOK · [E] INSPECT · [F] ORBIT`
-              : `ORBIT VIEW · WASD FLY · [F] EYE-LEVEL WALK · CLICK STATIONS TO SOLVE`
+              : `ORBIT VIEW · WASD FLY · [F] EYE-LEVEL WALK · CLICK BUILDINGS OR STATIONS`
             : walkMode
             ? `WALK MODE (1.65m EYE LEVEL) · DRAG TO LOOK · WASD TO WALK · PRESS F TO EXIT`
             : `DRAG TO ORBIT · WASD TO FLY · F TO WALK · ${currentLoc ? `${currentLoc.name.toUpperCase()} (${currentLoc.ambient_temp_mean_C}°C · ${activeWeatherLabel.toUpperCase()})` : "EARTH"}`}
@@ -1446,10 +1524,10 @@ export const App: React.FC = () => {
       )}
 
       {sceneId === "real_earth" && !isPhotorealisticCanvasActive && !inspectedStation && nearbyStation && (
-        <div className="station-prompt" style={{ padding: "7px 12px" }}>
+        <div className="station-prompt" data-testid="station-nearby-prompt" style={{ padding: "7px 12px" }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, fontSize: 11 }}>
             <span className="font-mono">
-              NEAR <strong style={{ color: "var(--ymir-cyan)" }}>{nearbyStation.short_label.toUpperCase()}</strong> · Press <strong>[E]</strong> or click to inspect live solver
+              Press <strong style={{ color: "var(--ymir-cyan)" }}>[E]</strong> to Inspect <strong>{nearbyStation.short_label}</strong>
             </span>
             <button
               className="pill-btn primary"
@@ -1693,6 +1771,73 @@ export const App: React.FC = () => {
                           )}
                         </div>
 
+                        {siteTwin.district_id === "sf_embarcadero" && (
+                          <div style={{ marginBottom: 8 }}>
+                            <button
+                              className="pill-btn primary"
+                              style={{ width: "100%", justifyContent: "center", padding: "6px 8px", fontSize: 11 }}
+                              onClick={() => handleEnterGrandNave()}
+                              data-testid="btn-enter-ferry-nave"
+                              title="Walk inside the enterable 1898 San Francisco Ferry Building Grand Nave (OSM+PBR mode)"
+                            >
+                              <Footprints size={12} /> Enter Ferry Building Grand Nave
+                            </button>
+                          </div>
+                        )}
+
+                        {selectedBuilding && (
+                          <div
+                            data-testid="building-inspector-card"
+                            style={{
+                              background: "rgba(12, 20, 26, 0.72)",
+                              border: "1px solid rgba(212, 138, 40, 0.48)",
+                              borderRadius: 9,
+                              padding: 8,
+                              marginBottom: 8,
+                              fontSize: 10.5,
+                            }}
+                          >
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, marginBottom: 4 }}>
+                              <strong style={{ color: "var(--ymir-amber)", fontSize: 11 }}>
+                                {selectedBuilding.name || "Unnamed OSM Building"}
+                              </strong>
+                              <button
+                                className="pill-btn"
+                                style={{ padding: "1px 5px", fontSize: 9.5 }}
+                                onClick={() => setSelectedBuilding(null)}
+                                aria-label="Close building inspector"
+                              >
+                                <X size={10} />
+                              </button>
+                            </div>
+                            <div className="font-mono" style={{ fontSize: 10, color: "var(--ymir-cream-dim)", lineHeight: 1.45, marginBottom: 6 }}>
+                              <div>Height: <strong>{selectedBuilding.height_m.toFixed(1)} m</strong> · Area: <strong>{Math.round(selectedBuilding.footprint_m2).toLocaleString()} m²</strong></div>
+                              <div>Archetype: {selectedBuilding.archetype || "civic_midrise"} · Rooftop PV est.: <strong>{Math.max(5, Math.round(selectedBuilding.footprint_m2 * 0.35 * 0.21))} kWp</strong></div>
+                            </div>
+                            <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
+                              <button
+                                className="pill-btn primary"
+                                style={{ flex: 1, justifyContent: "center", padding: "4px 7px", fontSize: 10 }}
+                                disabled={busy}
+                                onClick={() => void handleInspectBuildingMicrogrid(selectedBuilding)}
+                                data-testid="btn-sim-building-pv"
+                              >
+                                <Zap size={10} /> Simulate Building Microgrid
+                              </button>
+                              {siteTwin.district_id === "sf_embarcadero" &&
+                                (selectedBuilding.archetype === "ferry_nave" || selectedBuilding.archetype === "ferry_tower") && (
+                                  <button
+                                    className="pill-btn"
+                                    style={{ justifyContent: "center", padding: "4px 7px", fontSize: 10 }}
+                                    onClick={() => handleEnterGrandNave()}
+                                  >
+                                    <Footprints size={10} /> Walk Inside
+                                  </button>
+                                )}
+                            </div>
+                          </div>
+                        )}
+
                         {siteTwin.walk_route && siteTwin.walk_route.length > 1 && (
                           <div style={{ marginBottom: 8 }}>
                             <div className="control-label" style={{ marginBottom: 4 }}>
@@ -1712,7 +1857,9 @@ export const App: React.FC = () => {
                                   className="waypoint-btn"
                                   onClick={() => {
                                     setAutoWalk(false);
-                                    if (isPhotorealisticCanvasActive) {
+                                    if (wp.id === "wp_ferry_nave_interior") {
+                                      handleEnterGrandNave(idx);
+                                    } else if (isPhotorealisticCanvasActive) {
                                       photoFlyToWaypointRef.current?.(idx);
                                     } else {
                                       setWalkMode(true);
