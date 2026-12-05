@@ -104,6 +104,14 @@ def test_nearby_place_transitions_never_bleed_curated_districts(
     assert sf_nearby["district_id"] is None
     assert sf_nearby["geometry_source"] == "no_mapped_features"
 
+    london_curated = earth_twin.fetch_real_earth_site_twin(51.5033, -0.1195)
+    assert london_curated["district_id"] == "london_southbank"
+    assert london_curated["geometry_source"] == "curated_osm"
+
+    london_nearby = earth_twin.fetch_real_earth_site_twin(51.5007, -0.1246)
+    assert london_nearby["district_id"] is None
+    assert london_nearby["geometry_source"] == "no_mapped_features"
+
     tokyo = earth_twin.fetch_real_earth_site_twin(35.6595, 139.7004)
     assert tokyo["district_id"] == "tokyo_shibuya"
     assert tokyo["geometry_source"] == "curated_osm"
@@ -115,3 +123,19 @@ def test_nearby_place_transitions_never_bleed_curated_districts(
     lagos_nearby = earth_twin.fetch_real_earth_site_twin(6.4281, 3.4219)
     assert lagos_nearby["district_id"] is None
     assert lagos_nearby["geometry_source"] == "no_mapped_features"
+
+    sydney_curated = earth_twin.fetch_real_earth_site_twin(-33.8614, 151.2108)
+    assert sydney_curated["district_id"] == "sydney_harbour"
+    assert sydney_curated["geometry_source"] == "curated_osm"
+
+    sydney_nearby = earth_twin.fetch_real_earth_site_twin(-33.8568, 151.2153)
+    assert sydney_nearby["district_id"] is None
+    assert sydney_nearby["geometry_source"] == "no_mapped_features"
+
+    sp_curated = earth_twin.fetch_real_earth_site_twin(-23.5614, -46.6559)
+    assert sp_curated["district_id"] == "saopaulo_paulista"
+    assert sp_curated["geometry_source"] == "curated_osm"
+
+    sp_nearby = earth_twin.fetch_real_earth_site_twin(-23.5505, -46.6333)
+    assert sp_nearby["district_id"] is None
+    assert sp_nearby["geometry_source"] == "no_mapped_features"

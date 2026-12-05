@@ -132,6 +132,7 @@ export const App: React.FC = () => {
   const [inspectedStation, setInspectedStation] = useState<InspectableStation | null>(null);
   const [selectedBuilding, setSelectedBuilding] = useState<BuildingFootprint | null>(null);
   const [enteredBuilding, setEnteredBuilding] = useState<BuildingFootprint | null>(null);
+  const [buildingMaterialId, setBuildingMaterialId] = useState<"steel_304" | "al6061_frame" | "ti_6al4v">("steel_304");
   const [showApprox, setShowApprox] = useState<boolean>(false);
   const [customModelUrl, setCustomModelUrl] = useState<string | null>(null);
   const [customModelName, setCustomModelName] = useState<string>("");
@@ -1056,8 +1057,9 @@ export const App: React.FC = () => {
   );
 
   const handleInspectBuildingFea = useCallback(
-    async (b: BuildingFootprint) => {
+    async (b: BuildingFootprint, matOverride?: "steel_304" | "al6061_frame" | "ti_6al4v") => {
       if (!siteTwin) return;
+      const matId = matOverride || buildingMaterialId;
       const label = b.name || `OSM ${b.archetype || "Building"} (${b.id})`;
       const lengthM = Number(Math.min(6.0, Math.max(1.2, Math.sqrt(b.footprint_m2) * 0.14)).toFixed(2));
       const tipLoadN = Math.round(
@@ -1067,7 +1069,7 @@ export const App: React.FC = () => {
       setErrorMsg("");
       try {
         const res = await api.runPack("structural_fea_2d", {
-          material_id: "steel_304",
+          material_id: matId,
           length_m: lengthM,
           height_m: 0.38,
           thickness_m: 0.06,
@@ -1075,14 +1077,14 @@ export const App: React.FC = () => {
         });
         setActiveResult(res);
         refreshClaims();
-        showStudioToast(`Structural FEA for ${label}: ${lengthM} m bay, ${tipLoadN.toLocaleString()} N load (${res.wall_time_ms} ms)`);
+        showStudioToast(`Structural FEA (${matId}) for ${label}: ${lengthM} m bay, ${tipLoadN.toLocaleString()} N load (${res.wall_time_ms} ms)`);
       } catch (e) {
         setErrorMsg(String(e));
       } finally {
         setBusy(false);
       }
     },
-    [siteTwin, showStudioToast]
+    [siteTwin, buildingMaterialId, showStudioToast]
   );
 
   const handleInspectBuildingComfort = useCallback(
@@ -1378,6 +1380,13 @@ export const App: React.FC = () => {
           onInspectBuilding={setSelectedBuilding}
           enterBuildingRef={enterBuildingRef}
           onExitBuildingInterior={() => setEnteredBuilding(null)}
+          onTriggerBuildingEquipment={(kind) => {
+            const target = enteredBuilding || selectedBuilding;
+            if (!target) return;
+            if (kind === "pv") void handleInspectBuildingMicrogrid(target);
+            else if (kind === "fea") void handleInspectBuildingFea(target);
+            else void handleInspectBuildingComfort(target);
+          }}
         />
       )}
 
@@ -2083,6 +2092,22 @@ export const App: React.FC = () => {
                                 Height: <strong>{selectedBuilding.height_m.toFixed(1)} m</strong> (~{Math.max(1, Math.round(selectedBuilding.height_m / 3.6))} fl) · Area: <strong>{Math.round(selectedBuilding.footprint_m2).toLocaleString()} m²</strong>
                               </div>
                               <div>Archetype: {selectedBuilding.archetype || "civic_midrise"} · Rooftop PV est.: <strong>{Math.max(5, Math.round(selectedBuilding.footprint_m2 * 0.35 * 0.21))} kWp</strong></div>
+                            </div>
+                            <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 6 }}>
+                              <span className="font-mono" style={{ fontSize: 9.5, color: "var(--ymir-cream-dim)", whiteSpace: "nowrap" }}>
+                                Structural Alloy:
+                              </span>
+                              <select
+                                value={buildingMaterialId}
+                                onChange={(e) => setBuildingMaterialId(e.target.value as "steel_304" | "al6061_frame" | "ti_6al4v")}
+                                style={{ flex: 1, padding: "2px 5px", fontSize: 10 }}
+                                data-testid="select-building-material"
+                                aria-label="Structural material alloy"
+                              >
+                                <option value="steel_304">AISI 304 Steel (193 GPa)</option>
+                                <option value="al6061_frame">Al 6061-T6 Alloy (68.9 GPa)</option>
+                                <option value="ti_6al4v">Ti-6Al-4V Grade 5 (113.8 GPa)</option>
+                              </select>
                             </div>
                             <div style={{ display: "flex", gap: 5, flexWrap: "wrap", marginBottom: 5 }}>
                               {enteredBuilding?.id === selectedBuilding.id ? (

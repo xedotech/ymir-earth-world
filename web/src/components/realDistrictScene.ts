@@ -31,6 +31,7 @@ export interface DistrictSceneController {
   sampleWalkFloorY: (x: number, z: number) => number;
   resolveWalkCollision: (x: number, z: number, prevX: number, prevZ: number) => [number, number];
   isInsideBuilding: (pos: THREE.Vector3) => string | null;
+  pickInteriorEquipmentAtRay: (raycaster: THREE.Raycaster) => "pv" | "fea" | "hvac" | null;
   pickBuildingAtRay: (raycaster: THREE.Raycaster) => BuildingFootprint | null;
   enterBuildingInterior: (
     b: BuildingFootprint
@@ -3215,6 +3216,7 @@ export function createRealDistrictScene(
     group: THREE.Group;
     geos: THREE.BufferGeometry[];
     mats: THREE.Material[];
+    equipClickables: Array<{ mesh: THREE.Object3D; kind: "pv" | "fea" | "hvac" }>;
   } | null = null;
 
   const disposeActiveBuildingInterior = () => {
@@ -3301,61 +3303,69 @@ export function createRealDistrictScene(
       grp.add(w);
     });
 
-    // MEP & Structural Equipment Bay along +X wall
+    // MEP & Structural Equipment Bay along +X wall (directly raycast-interactive for PV / FEA / HVAC!)
+    const equipClickables: Array<{ mesh: THREE.Object3D; kind: "pv" | "fea" | "hvac" }> = [];
     const equipX = halfW - 1.95;
-    addMesh(
+    const steelColMesh = addMesh(
       new THREE.BoxGeometry(0.48, roomH, 0.48),
       new THREE.MeshStandardMaterial({ color: 0x73818d, metalness: 0.8, roughness: 0.26 }),
       equipX,
       roomH * 0.5,
       -halfD * 0.55
     );
-    addMesh(
+    const strainMonMesh = addMesh(
       new THREE.BoxGeometry(0.14, 0.55, 0.85),
       new THREE.MeshStandardMaterial({ color: 0x4fd1e0, emissive: 0x4fd1e0, emissiveIntensity: 1.2 }),
       equipX - 0.28,
       1.7,
       -halfD * 0.55
     );
+    equipClickables.push({ mesh: steelColMesh, kind: "fea" }, { mesh: strainMonMesh, kind: "fea" });
+
     // Building LFP Microgrid Cabinet + 4 LED rack bars + Amber PCS inverter
-    addMesh(
+    const bessCabMesh = addMesh(
       new THREE.BoxGeometry(1.15, 2.0, 2.15),
       new THREE.MeshStandardMaterial({ color: 0x1e2936, metalness: 0.65, roughness: 0.34 }),
       equipX,
       1.0,
       0.0
     );
+    equipClickables.push({ mesh: bessCabMesh, kind: "pv" });
     for (let i = 0; i < 4; i++) {
-      addMesh(
+      const barMesh = addMesh(
         new THREE.BoxGeometry(0.06, 0.62, 0.14),
         new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: 0x10b981, emissiveIntensity: 1.3 }),
         equipX - 0.6,
         1.1,
         -0.66 + i * 0.44
       );
+      equipClickables.push({ mesh: barMesh, kind: "pv" });
     }
-    addMesh(
+    const pcsInvMesh = addMesh(
       new THREE.BoxGeometry(0.95, 1.55, 0.95),
       new THREE.MeshStandardMaterial({ color: 0xd48a28, metalness: 0.65, roughness: 0.28 }),
       equipX,
       0.78,
       halfD * 0.48
     );
+    equipClickables.push({ mesh: pcsInvMesh, kind: "pv" });
+
     // Brushed-aluminum HVAC Chiller / AHU unit
-    addMesh(
+    const chillerMesh = addMesh(
       new THREE.BoxGeometry(1.05, 1.75, 1.15),
       new THREE.MeshStandardMaterial({ color: 0xc2cbd2, metalness: 0.72, roughness: 0.28 }),
       equipX - 1.55,
       0.88,
       -halfD * 0.45
     );
-    addMesh(
+    const grilleMesh = addMesh(
       new THREE.BoxGeometry(0.1, 0.42, 0.68),
       new THREE.MeshStandardMaterial({ color: 0x22272c, roughness: 0.75 }),
       equipX - 2.1,
       1.15,
       -halfD * 0.45
     );
+    equipClickables.push({ mesh: chillerMesh, kind: "hvac" }, { mesh: grilleMesh, kind: "hvac" });
 
     const interiorLight = new THREE.PointLight(0xffe9c8, 15.0, 26, 1.4);
     interiorLight.position.set(0, roomH - 0.5, 0);
@@ -3373,6 +3383,7 @@ export function createRealDistrictScene(
       group: grp,
       geos,
       mats,
+      equipClickables,
     };
 
     return {
@@ -3469,6 +3480,66 @@ export function createRealDistrictScene(
     return [prevX, prevZ];
   };
 
+  // Universal Instanced Urban Streetlamps spaced cleanly along mapped OSM roads across all cities
+  {
+    const lampPlacements: Array<{ x: number; z: number; yaw: number }> = [];
+    for (const rd of twin.roads_typed || []) {
+      if (!["primary", "secondary", "tertiary", "trunk"].includes(rd.highway) || rd.points_m.length < 2) continue;
+      for (let i = 0; i < rd.points_m.length - 1; i++) {
+        const [x0, z0] = rd.points_m[i];
+        const [x1, z1] = rd.points_m[i + 1];
+        const dx = x1 - x0;
+        const dz = z1 - z0;
+        const len = Math.hypot(dx, dz);
+        if (len < 24) continue;
+        const curbOff = rd.width_m * 0.5 + 0.95;
+        const nx = (-dz / len) * curbOff;
+        const nz = (dx / len) * curbOff;
+        const px = (x0 + x1) * 0.5 + nx;
+        const pz = (z0 + z1) * 0.5 + nz;
+        if (Math.abs(px) > 195 || Math.abs(pz) > 195) continue;
+        if (isWalkBlocked(px, pz)) continue;
+        if (lampPlacements.some((lp) => Math.hypot(lp.x - px, lp.z - pz) < 28)) continue;
+        const yaw = Math.atan2(-nx, -nz);
+        lampPlacements.push({ x: px, z: pz, yaw });
+        if (lampPlacements.length >= 52) break;
+      }
+      if (lampPlacements.length >= 52) break;
+    }
+
+    if (lampPlacements.length > 0) {
+      const poleGeo = trackGeo(new THREE.CylinderGeometry(0.06, 0.1, 5.4, 7));
+      poleGeo.translate(0, 2.7, 0);
+      const armGeo = trackGeo(new THREE.BoxGeometry(0.09, 0.08, 1.35));
+      armGeo.translate(0, 5.38, 0.62);
+      const bulbGeo = trackGeo(new THREE.BoxGeometry(0.24, 0.08, 0.52));
+      bulbGeo.translate(0, 5.31, 1.15);
+
+      const poleMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x5c6670, metalness: 0.78, roughness: 0.34 }));
+      const bulbMat = trackMat(
+        new THREE.MeshStandardMaterial({ color: 0xffe4b2, emissive: 0xffc66e, emissiveIntensity: 0.18, roughness: 0.22 })
+      );
+      nightEmissiveMats.push({ mat: bulbMat, base: 0.15, nightPeak: 3.4 });
+
+      const polesMesh = new THREE.InstancedMesh(poleGeo, poleMat, lampPlacements.length);
+      const armsMesh = new THREE.InstancedMesh(armGeo, poleMat, lampPlacements.length);
+      const bulbsMesh = new THREE.InstancedMesh(bulbGeo, bulbMat, lampPlacements.length);
+      lampPlacements.forEach((lp, idx) => {
+        const y = sampleTerrainY(lp.x, lp.z);
+        dummy.position.set(lp.x, y, lp.z);
+        dummy.rotation.set(0, lp.yaw, 0);
+        dummy.scale.setScalar(1);
+        dummy.updateMatrix();
+        polesMesh.setMatrixAt(idx, dummy.matrix);
+        armsMesh.setMatrixAt(idx, dummy.matrix);
+        bulbsMesh.setMatrixAt(idx, dummy.matrix);
+      });
+      polesMesh.castShadow = true;
+      root.add(polesMesh, armsMesh, bulbsMesh);
+      instancedMeshes.push(polesMesh, armsMesh, bulbsMesh);
+    }
+  }
+
   const buildEvTelemetry = (active: boolean): VehicleTelemetry => {
     const whPerKm = evTripKm > 0.005 ? Math.round((evTotalKwhUsed * 1000) / evTripKm) : 148;
     return {
@@ -3498,6 +3569,17 @@ export function createRealDistrictScene(
     exitBuildingInterior: exitBuildingInteriorFn,
 
     getActiveBuildingInterior: () => activeBuildingInterior?.building ?? null,
+
+    pickInteriorEquipmentAtRay: (raycaster: THREE.Raycaster): "pv" | "fea" | "hvac" | null => {
+      if (!activeBuildingInterior || activeBuildingInterior.equipClickables.length === 0) return null;
+      const hits = raycaster.intersectObjects(
+        activeBuildingInterior.equipClickables.map((e) => e.mesh),
+        false
+      );
+      if (hits.length === 0) return null;
+      const obj = hits[0].object;
+      return activeBuildingInterior.equipClickables.find((e) => e.mesh === obj)?.kind ?? null;
+    },
 
     pickBuildingAtRay: (raycaster: THREE.Raycaster): BuildingFootprint | null => {
       if (buildingMeshes.length === 0) return null;

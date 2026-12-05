@@ -66,6 +66,7 @@ interface WorldViewport3DProps {
   onInspectBuilding?: (building: BuildingFootprint) => void;
   enterBuildingRef?: React.MutableRefObject<((b: BuildingFootprint | null) => void) | null>;
   onExitBuildingInterior?: () => void;
+  onTriggerBuildingEquipment?: (kind: "pv" | "fea" | "hvac") => void;
 }
 
 function latLonToVec3(lat: number, lon: number, radius: number): THREE.Vector3 {
@@ -423,6 +424,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
   onInspectBuilding,
   enterBuildingRef,
   onExitBuildingInterior,
+  onTriggerBuildingEquipment,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const customGroupRef = useRef<THREE.Group | null>(null);
@@ -462,6 +464,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     onPickGlobeCoords,
     onInspectBuilding,
     onExitBuildingInterior,
+    onTriggerBuildingEquipment,
     siteTwin,
   });
   stateRef.current = {
@@ -492,6 +495,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     onPickGlobeCoords,
     onInspectBuilding,
     onExitBuildingInterior,
+    onTriggerBuildingEquipment,
     siteTwin,
   };
 
@@ -1531,6 +1535,14 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
             stateRef.current.onInspectStation?.(matched.station);
             return;
           }
+        }
+      }
+
+      if (districtCtrl) {
+        const eqKind = districtCtrl.pickInteriorEquipmentAtRay(raycaster);
+        if (eqKind) {
+          stateRef.current.onTriggerBuildingEquipment?.(eqKind);
+          return;
         }
       }
 
