@@ -48,6 +48,10 @@ interface WorldViewport3DProps {
   onAutoWalkEnd?: () => void;
   driveMode?: boolean;
   onToggleDriveMode?: () => void;
+  driveCamView?: "chase" | "hood";
+  headlightsOn?: boolean;
+  onToggleDriveCam?: () => void;
+  onToggleHeadlights?: () => void;
   audioEnabled?: boolean;
   selectedStationId?: string | null;
   onInspectStation?: (station: InspectableStation) => void;
@@ -399,6 +403,10 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
   onAutoWalkEnd,
   driveMode = false,
   onToggleDriveMode,
+  driveCamView = "chase",
+  headlightsOn = false,
+  onToggleDriveCam,
+  onToggleHeadlights,
   audioEnabled = false,
   selectedStationId = null,
   onInspectStation,
@@ -438,6 +446,10 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     onAutoWalkEnd,
     driveMode,
     onToggleDriveMode,
+    driveCamView,
+    headlightsOn,
+    onToggleDriveCam,
+    onToggleHeadlights,
     audioEnabled,
     selectedStationId,
     onInspectStation,
@@ -463,6 +475,10 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     onAutoWalkEnd,
     driveMode,
     onToggleDriveMode,
+    driveCamView,
+    headlightsOn,
+    onToggleDriveCam,
+    onToggleHeadlights,
     audioEnabled,
     selectedStationId,
     onInspectStation,
@@ -1411,6 +1427,21 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         stateRef.current.onToggleDriveMode?.();
         return;
       }
+      if (stateRef.current.driveMode && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (k === "c") {
+          stateRef.current.onToggleDriveCam?.();
+          return;
+        }
+        if (k === "l") {
+          stateRef.current.onToggleHeadlights?.();
+          return;
+        }
+        if (k === "h") {
+          districtCtrl?.triggerHorn();
+          stateRef.current.onStudioToast?.("EV Horn [H]");
+          return;
+        }
+      }
       if (k === " " && stateRef.current.driveMode) {
         e.preventDefault();
       }
@@ -1699,6 +1730,8 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
           handbrake,
           weather: effWeatherNow,
           sunHour: st.sunHour ?? 13.5,
+          cameraView: st.driveCamView || "chase",
+          headlightsOn: Boolean(st.headlightsOn),
           camera,
           controls,
         });

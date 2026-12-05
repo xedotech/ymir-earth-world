@@ -45,10 +45,13 @@ export interface DistrictSceneController {
     handbrake: boolean;
     weather: "clear" | "rain" | "fog" | "dust" | "snow";
     sunHour: number;
+    cameraView: "chase" | "hood";
+    headlightsOn: boolean;
     camera: THREE.PerspectiveCamera;
     controls: { target: THREE.Vector3 };
   }) => VehicleTelemetry;
   getVehicleTelemetry: (active: boolean) => VehicleTelemetry;
+  triggerHorn: () => void;
   setAudioEnabled: (on: boolean) => void;
   triggerFootstep: (wet: boolean) => void;
   getAudioSummary: () => string;
@@ -627,8 +630,11 @@ export function createRealDistrictScene(
   anisotropy: number
 ): DistrictSceneController {
   const isSF = twin.district_id === "sf_embarcadero";
+  const isLondon = twin.district_id === "london_southbank";
   const isTokyo = twin.district_id === "tokyo_shibuya";
   const isLagos = twin.district_id === "lagos_victoria_island";
+  const londonPavCenter: [number, number] =
+    (isLondon && twin.inspectable_stations?.find((s) => s.id === "station_london_microgrid")?.pos_m) || [14.0, 12.0];
   const FB_CX = 50.8;
   const FB_CZ = -16.2;
   const FB_ROT_Y = -0.939;
@@ -1919,6 +1925,61 @@ export function createRealDistrictScene(
     lGroup.add(pavInteriorLight);
   }
 
+  if (isLondon) {
+    const [pcx, pcz] = londonPavCenter;
+    const lonGroup = new THREE.Group();
+    const ly = sampleTerrainY(pcx, pcz);
+    lonGroup.position.set(pcx, ly, pcz);
+    root.add(lonGroup);
+
+    const floorMesh = new THREE.Mesh(
+      trackGeo(new THREE.PlaneGeometry(16.0, 12.0)),
+      trackMat(new THREE.MeshStandardMaterial({ color: 0xd9d3c7, roughness: 0.38, metalness: 0.08 }))
+    );
+    floorMesh.rotation.x = -Math.PI / 2;
+    floorMesh.position.y = 0.145;
+    floorMesh.receiveShadow = true;
+    lonGroup.add(floorMesh);
+
+    const portlandMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xded9cc, roughness: 0.68 }));
+    const brassMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xb98a3b, metalness: 0.8, roughness: 0.28 }));
+    const lowIronGlass = trackMat(
+      new THREE.MeshPhysicalMaterial({ color: 0xa6d2df, transparent: true, opacity: 0.3, roughness: 0.1, metalness: 0.15, side: THREE.DoubleSide })
+    );
+    [
+      [-7.7, -5.7], [-2.5, -5.7], [2.5, -5.7], [7.7, -5.7],
+      [-7.7, 5.7], [-2.5, 5.7], [2.5, 5.7], [7.7, 5.7],
+    ].forEach(([cx, cz]) => {
+      const col = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.26, 0.29, 6.4, 10)), portlandMat);
+      col.position.set(cx, 3.2, cz);
+      col.castShadow = true;
+      lonGroup.add(col);
+    });
+    [-5.85, 5.85].forEach((wz) => {
+      const gw = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(15.6, 5.4, 0.16)), lowIronGlass);
+      gw.position.set(0, 2.85, wz);
+      const trim = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(16.2, 0.45, 0.38)), brassMat);
+      trim.position.set(0, 6.0, wz);
+      lonGroup.add(gw, trim);
+    });
+    [-7.85, 7.85].forEach((wx) => {
+      [-4.5, 4.5].forEach((wz) => {
+        const wing = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.42, 6.4, 3.0)), portlandMat);
+        wing.position.set(wx, 3.2, wz);
+        lonGroup.add(wing);
+      });
+      const beam = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.46, 1.7, 12.0)), portlandMat);
+      beam.position.set(wx, 5.55, 0);
+      lonGroup.add(beam);
+    });
+    const skyRoof = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(16.8, 0.28, 12.8)), lowIronGlass);
+    skyRoof.position.set(0, 6.5, 0);
+    lonGroup.add(skyRoof);
+    pavInteriorLight = new THREE.PointLight(0xffe6bd, 12.0, 28, 1.4);
+    pavInteriorLight.position.set(0, 5.2, 0);
+    lonGroup.add(pavInteriorLight);
+  }
+
   // --- 8. Real Mapped Street Trees (Instanced Canary Island Date Palms + Broad-Canopy Street Trees!) ---
   const mappedTrees = twin.trees && twin.trees.length > 0 ? twin.trees : [];
   const palms = mappedTrees.filter((tr) => tr.kind === "palm");
@@ -2113,7 +2174,15 @@ export function createRealDistrictScene(
     stationBeacons.push({ ring, station: st, pos: new THREE.Vector3(sx, sy + 1.4, sz) });
 
     if (st.pack_id === "energy_microgrid") {
-      // Detailed Ferry Plaza Solar PV Canopy + Containerized LiFePO4 BESS + PCS Inverter Cabinet
+      // Detailed Solar PV Canopy + Containerized LiFePO4 BESS + PCS Inverter Cabinet (or clean interior plinth inside curated pavilions)
+      const isIndoorPavilionStation =
+        st.id === "station_london_microgrid" ||
+        st.id === "station_shibuya_microgrid" ||
+        st.id === "station_lagos_microgrid";
+      if (st.id === "station_london_microgrid") {
+        stGroup.rotation.y = -Math.PI / 2;
+      }
+
       const steel = trackMat(new THREE.MeshStandardMaterial({ color: 0x8d9aa4, metalness: 0.78, roughness: 0.28 }));
       const darkCabinet = trackMat(new THREE.MeshStandardMaterial({ color: 0x222c38, metalness: 0.65, roughness: 0.32 }));
       const pvMat = trackMat(new THREE.MeshStandardMaterial({ map: solarStationTex, roughness: 0.24, metalness: 0.35 }));
@@ -2122,20 +2191,30 @@ export function createRealDistrictScene(
       );
       bessLedMats.push(ledMat);
 
-      // 4 structural canopy pillars + tilted 6-panel mono-Si solar canopy roof
-      [
-        [-2.8, -1.6], [2.8, -1.6], [-2.8, 1.6], [2.8, 1.6],
-      ].forEach(([px, pz]) => {
-        const post = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.11, 0.13, 3.4, 8)), steel);
-        post.position.set(px, 1.7, pz);
-        post.castShadow = true;
-        stGroup.add(post);
-      });
-      const pvRoof = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(6.4, 0.14, 3.9)), [steel, steel, pvMat, steel, steel, steel]);
-      pvRoof.position.set(0, 3.45, 0);
-      pvRoof.rotation.x = 0.18;
-      pvRoof.castShadow = true;
-      stGroup.add(pvRoof);
+      if (!isIndoorPavilionStation) {
+        // 4 structural canopy pillars + tilted 6-panel mono-Si solar canopy roof
+        [
+          [-2.8, -1.6], [2.8, -1.6], [-2.8, 1.6], [2.8, 1.6],
+        ].forEach(([px, pz]) => {
+          const post = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.11, 0.13, 3.4, 8)), steel);
+          post.position.set(px, 1.7, pz);
+          post.castShadow = true;
+          stGroup.add(post);
+        });
+        const pvRoof = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(6.4, 0.14, 3.9)), [steel, steel, pvMat, steel, steel, steel]);
+        pvRoof.position.set(0, 3.45, 0);
+        pvRoof.rotation.x = 0.18;
+        pvRoof.castShadow = true;
+        stGroup.add(pvRoof);
+      } else {
+        const plinth = new THREE.Mesh(
+          trackGeo(new THREE.BoxGeometry(5.8, 0.16, 2.8)),
+          trackMat(new THREE.MeshStandardMaterial({ color: 0xb9b3a7, roughness: 0.55 }))
+        );
+        plinth.position.set(0.3, 0.08, 0);
+        plinth.receiveShadow = true;
+        stGroup.add(plinth);
+      }
 
       // Containerized LFP BESS enclosure beneath canopy with glowing thermal rack status bars
       const bessBox = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(3.4, 2.05, 1.65)), darkCabinet);
@@ -2232,6 +2311,64 @@ export function createRealDistrictScene(
       );
       feaScreen.position.set(0, 1.05, 1.61);
       stGroup.add(kiosk, feaScreen);
+    } else if (st.pack_id === "electromagnetics") {
+      // 3.5 GHz 5G / mmWave Phased-Array RF Link Mast (1D Yee FDTD Solver)
+      const base = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(2.8, 0.28, 2.2)),
+        trackMat(new THREE.MeshStandardMaterial({ color: 0x8f9499, roughness: 0.78 }))
+      );
+      base.position.y = 0.14;
+      const poleMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xd0d7de, metalness: 0.82, roughness: 0.24 }));
+      const mast = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.11, 0.18, 5.8, 10)), poleMat);
+      mast.position.y = 3.0;
+      mast.castShadow = true;
+      const antMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xf4f6f8, roughness: 0.38 }));
+      const rfGlow = trackMat(new THREE.MeshStandardMaterial({ color: 0x4fd1e0, emissive: 0x4fd1e0, emissiveIntensity: 1.5 }));
+      bessLedMats.push(rfGlow);
+      [0, (Math.PI * 2) / 3, (Math.PI * 4) / 3].forEach((a) => {
+        const panel = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.32, 1.15, 0.16)), antMat);
+        panel.position.set(Math.sin(a) * 0.42, 5.3, Math.cos(a) * 0.42);
+        panel.rotation.y = a;
+        stGroup.add(panel);
+      });
+      const rfRing = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.65, 0.04, 8, 20)), rfGlow);
+      rfRing.rotation.x = Math.PI / 2;
+      rfRing.position.y = 5.3;
+      const transBox = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(1.1, 1.4, 0.7)),
+        trackMat(new THREE.MeshStandardMaterial({ color: 0x26323e, metalness: 0.65, roughness: 0.34 }))
+      );
+      transBox.position.set(0.85, 0.85, 0);
+      stGroup.add(base, mast, rfRing, transBox);
+    } else if (st.pack_id === "human_physiology_cardio") {
+      // Thames Biometeorology & Human Cardiopulmonary Pod (Windkessel + West Alveolar ODE)
+      const podBase = new THREE.Mesh(
+        trackGeo(new THREE.CylinderGeometry(1.5, 1.65, 0.24, 18)),
+        trackMat(new THREE.MeshStandardMaterial({ color: 0x3b444c, metalness: 0.65, roughness: 0.38 }))
+      );
+      podBase.position.y = 0.12;
+      const kiosk = new THREE.Mesh(
+        trackGeo(new THREE.CylinderGeometry(0.55, 0.65, 2.1, 14)),
+        trackMat(new THREE.MeshStandardMaterial({ color: 0xdbe2e8, metalness: 0.45, roughness: 0.3 }))
+      );
+      kiosk.position.y = 1.2;
+      kiosk.castShadow = true;
+      const ecgBar = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(0.9, 0.45, 0.1)),
+        trackMat(new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: 0x10b981, emissiveIntensity: 1.3 }))
+      );
+      ecgBar.position.set(0, 1.55, 0.56);
+      const wbgtStem = new THREE.Mesh(
+        trackGeo(new THREE.CylinderGeometry(0.05, 0.05, 0.9, 8)),
+        trackMat(new THREE.MeshStandardMaterial({ color: 0xc0cad2, metalness: 0.8 }))
+      );
+      wbgtStem.position.y = 2.65;
+      const wbgtGlobe = new THREE.Mesh(
+        trackGeo(new THREE.SphereGeometry(0.22, 12, 10)),
+        trackMat(new THREE.MeshStandardMaterial({ color: 0x1a1c1e, roughness: 0.42, metalness: 0.2 }))
+      );
+      wbgtGlobe.position.y = 3.15;
+      stGroup.add(podBase, kiosk, ecgBar, wbgtStem, wbgtGlobe);
     } else {
       // Bayfront Coastal Airflow & Structural Wind Mast with spinning 3-cup anemometer!
       const mastMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xd8dee4, metalness: 0.78, roughness: 0.24 }));
@@ -2618,6 +2755,8 @@ export function createRealDistrictScene(
   // --- 13B. Physics-Coupled Drivable Fastback EV (Matched to EVVehiclePack 1840kg / 280kW / Cd=0.22 / 75kWh) ---
   const evInitPos = isSF
     ? { x: 16.0, z: 6.0, heading: 0.635 }
+    : isLondon
+    ? { x: londonPavCenter[0] - 11.5, z: londonPavCenter[1], heading: 1.57 }
     : isTokyo
     ? { x: -14.0, z: 20.0, heading: 0.55 }
     : isLagos
@@ -2631,6 +2770,8 @@ export function createRealDistrictScene(
   const evBrakeMat = trackMat(
     new THREE.MeshStandardMaterial({ color: 0xff2d20, emissive: 0xff2216, emissiveIntensity: 0.9, roughness: 0.2 })
   );
+  const evHeadlight = new THREE.SpotLight(0xfff4dd, 0.0, 62, Math.PI / 5.5, 0.45, 1.3);
+  const evHeadTarget = new THREE.Object3D();
   {
     const evProfile = new THREE.Shape();
     evProfile.moveTo(-2.15, 0.22);
@@ -2708,6 +2849,10 @@ export function createRealDistrictScene(
     const wheelRR = makeWheel();
     wheelRR.position.set(-0.92, 0.34, -1.38);
     playerEvGroup.add(evSteerFL, evSteerFR, wheelRL, wheelRR);
+    evHeadlight.position.set(0, 0.68, 2.35);
+    evHeadTarget.position.set(0, 0.22, 22.0);
+    evHeadlight.target = evHeadTarget;
+    playerEvGroup.add(evHeadlight, evHeadTarget);
 
     playerEvGroup.position.set(evInitPos.x, sampleTerrainY(evInitPos.x, evInitPos.z) + 0.08, evInitPos.z);
     playerEvGroup.rotation.y = evInitPos.heading;
@@ -2725,6 +2870,8 @@ export function createRealDistrictScene(
   let evGradePct = 0.0;
   let evRegenActive = false;
   let evTotalKwhUsed = 0.0;
+  let evDriveAudioActive = false;
+  let evHeadlightRequested = false;
   const evCamDesired = new THREE.Vector3();
   const evLookDesired = new THREE.Vector3();
 
@@ -2798,6 +2945,13 @@ export function createRealDistrictScene(
       if (Math.abs(wz - 10.15) < 0.65 || Math.abs(wz - 21.85) < 0.65) return true;
       if ((Math.abs(wx + 21.85) < 0.65 || Math.abs(wx + 6.15) < 0.65) && Math.abs(wz - 16.0) > 2.9) return true;
     }
+    if (isLondon) {
+      const [pcx, pcz] = londonPavCenter;
+      if (wx >= pcx - 8.5 && wx <= pcx + 8.5 && wz >= pcz - 6.5 && wz <= pcz + 6.5) {
+        if (Math.abs(wz - (pcz - 5.85)) < 0.65 || Math.abs(wz - (pcz + 5.85)) < 0.65) return true;
+        if ((Math.abs(wx - (pcx - 7.85)) < 0.65 || Math.abs(wx - (pcx + 7.85)) < 0.65) && Math.abs(wz - pcz) > 2.9) return true;
+      }
+    }
     for (const fp of collisionFootprints) {
       if (
         wx >= fp.minX - 0.8 &&
@@ -2825,6 +2979,12 @@ export function createRealDistrictScene(
     }
     if (isLagos && pos.x > -21.8 && pos.x < -6.2 && pos.z > 10.2 && pos.z < 21.8 && pos.y < sampleTerrainY(-14, 16) + 7.5) {
       return "Victoria Island Microgrid Control Pavilion";
+    }
+    if (isLondon) {
+      const [pcx, pcz] = londonPavCenter;
+      if (pos.x > pcx - 7.8 && pos.x < pcx + 7.8 && pos.z > pcz - 5.8 && pos.z < pcz + 5.8 && pos.y < sampleTerrainY(pcx, pcz) + 7.5) {
+        return "Thames Riverfront Urban Science Pavilion";
+      }
     }
     return null;
   };
@@ -2948,7 +3108,11 @@ export function createRealDistrictScene(
 
     getVehicleTelemetry: (active: boolean) => buildEvTelemetry(active),
 
-    updateDriveVehicle: ({ dt, throttle, brake, steer, handbrake, weather, camera, controls }) => {
+    triggerHorn: () => soundscape.triggerHorn(),
+
+    updateDriveVehicle: ({ dt, throttle, brake, steer, handbrake, weather, cameraView, headlightsOn, camera, controls }) => {
+      evDriveAudioActive = true;
+      evHeadlightRequested = headlightsOn;
       const mass = 1840.0;
       const mEff = 1.04 * mass;
       const cd = 0.22;
@@ -3055,14 +3219,25 @@ export function createRealDistrictScene(
       }
       evBrakeMat.emissiveIntensity = brake > 0 || handbrake || evRegenActive ? 3.4 : 0.75;
 
-      // Smooth GTA-style 3rd-person trailing chase camera
+      // Smooth GTA-style 3rd-person chase camera OR sculpted Hood Cockpit view [C]
       const cFwdX = Math.sin(evHeading);
       const cFwdZ = Math.cos(evHeading);
-      evCamDesired.set(evX - cFwdX * 7.6, evY + 2.85, evZ - cFwdZ * 7.6);
-      evLookDesired.set(evX + cFwdX * 5.0, evY + 1.35, evZ + cFwdZ * 5.0);
-      const camAlpha = 1 - Math.exp(-dt * 7.5);
-      camera.position.lerp(evCamDesired, camAlpha);
-      controls.target.lerp(evLookDesired, camAlpha);
+      if (cameraView === "hood") {
+        evCamDesired.set(evX + cFwdX * 0.55, evY + 1.48, evZ + cFwdZ * 0.55);
+        evLookDesired.set(
+          evX + cFwdX * 18.0,
+          evY + 1.28 - Math.sin(gradeRad) * 18.0,
+          evZ + cFwdZ * 18.0
+        );
+        camera.position.copy(evCamDesired);
+        controls.target.copy(evLookDesired);
+      } else {
+        evCamDesired.set(evX - cFwdX * 7.6, evY + 2.85, evZ - cFwdZ * 7.6);
+        evLookDesired.set(evX + cFwdX * 5.0, evY + 1.35, evZ + cFwdZ * 5.0);
+        const camAlpha = 1 - Math.exp(-dt * 7.5);
+        camera.position.lerp(evCamDesired, camAlpha);
+        controls.target.lerp(evLookDesired, camAlpha);
+      }
 
       return buildEvTelemetry(true);
     },
@@ -3129,6 +3304,8 @@ export function createRealDistrictScene(
       if (pavInteriorLight) {
         pavInteriorLight.intensity = 10.0 + nightFactor * 18.0;
       }
+      const nightHeadlightAuto = sunHour < 6.5 || sunHour > 18.2;
+      evHeadlight.intensity = evHeadlightRequested || (evDriveAudioActive && nightHeadlightAuto) ? 46.0 : 0.0;
 
       if (scene.fog instanceof THREE.Fog) {
         scene.fog.color.copy(tmpH);
@@ -3389,7 +3566,12 @@ export function createRealDistrictScene(
         windSpeedMs,
         bessLoadNorm,
         timeSec: t,
+        driveActive: evDriveAudioActive,
+        evSpeedMs,
+        evPowerKw,
+        evRegen: evRegenActive,
       });
+      evDriveAudioActive = false;
     },
 
     dispose: () => {

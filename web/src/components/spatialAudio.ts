@@ -14,6 +14,10 @@ export interface SpatialAudioUpdate {
   windSpeedMs: number;
   bessLoadNorm: number; // 0..1 modulated by solver thermal/load state
   timeSec: number;
+  driveActive?: boolean;
+  evSpeedMs?: number;
+  evPowerKw?: number;
+  evRegen?: boolean;
 }
 
 /**
@@ -51,6 +55,13 @@ export class DistrictSoundscape {
   private windFilter: BiquadFilterNode | null = null;
   private rainGain: GainNode | null = null;
   private rainFilter: BiquadFilterNode | null = null;
+
+  // Physics-coupled EV drivetrain inverter + tire-roll buses
+  private evMotorOsc1: OscillatorNode | null = null;
+  private evMotorOsc2: OscillatorNode | null = null;
+  private evMotorGain: GainNode | null = null;
+  private evTireFilter: BiquadFilterNode | null = null;
+  private evTireGain: GainNode | null = null;
 
   // Periodic spatial event timers
   private lastBellTime = -10;
@@ -212,6 +223,40 @@ export class DistrictSoundscape {
     rainSrc.connect(rainFilter).connect(rainGain).connect(master);
     this.rainFilter = rainFilter;
     this.rainGain = rainGain;
+
+    // 7. Drivable Fastback EV Traction Inverter & Tire-Roll Synthesis
+    const evMotorGain = ctx.createGain();
+    evMotorGain.gain.value = 0.0001;
+    const evMotorLp = ctx.createBiquadFilter();
+    evMotorLp.type = "lowpass";
+    evMotorLp.frequency.value = 1100;
+    const evOsc1 = ctx.createOscillator();
+    evOsc1.type = "sine";
+    evOsc1.frequency.value = 145;
+    const evOsc2 = ctx.createOscillator();
+    evOsc2.type = "triangle";
+    evOsc2.frequency.value = 290;
+    const evHarmGain = ctx.createGain();
+    evHarmGain.gain.value = 0.35;
+    evOsc1.connect(evMotorLp);
+    evOsc2.connect(evHarmGain).connect(evMotorLp);
+    evMotorLp.connect(evMotorGain).connect(master);
+    evOsc1.start();
+    evOsc2.start();
+    this.evMotorOsc1 = evOsc1;
+    this.evMotorOsc2 = evOsc2;
+    this.evMotorGain = evMotorGain;
+
+    const evTireSrc = this.makeLoopingNoise(ctx);
+    const evTireFilter = ctx.createBiquadFilter();
+    evTireFilter.type = "bandpass";
+    evTireFilter.frequency.value = 280;
+    evTireFilter.Q.value = 0.9;
+    const evTireGain = ctx.createGain();
+    evTireGain.gain.value = 0.0001;
+    evTireSrc.connect(evTireFilter).connect(evTireGain).connect(master);
+    this.evTireFilter = evTireFilter;
+    this.evTireGain = evTireGain;
   }
 
   public setEnabled(on: boolean): void {
@@ -261,6 +306,30 @@ export class DistrictSoundscape {
 
     src.connect(filt).connect(env).connect(this.masterGain);
     src.start(now, Math.random() * 1.5, wet ? 0.14 : 0.09);
+  }
+
+  /** Synthesize a realistic dual-tone automotive horn [H]. */
+  public triggerHorn(): void {
+    if (!this.enabled || !this.ctx || !this.masterGain || this.ctx.state !== "running") return;
+    const now = this.ctx.currentTime;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.value = 1450;
+    const env = this.ctx.createGain();
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(0.14, now + 0.018);
+    env.gain.setValueAtTime(0.13, now + 0.2);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + 0.3);
+    [415.0, 523.25].forEach((freq) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      osc.type = "sawtooth";
+      osc.frequency.value = freq;
+      osc.connect(lp);
+      osc.start(now);
+      osc.stop(now + 0.32);
+    });
+    lp.connect(env).connect(this.masterGain);
   }
 
   private playStreetcarBell(now: number): void {
@@ -369,9 +438,13 @@ export class DistrictSoundscape {
 
     const distBess = u.cameraPos.distanceTo(u.bessPos);
     const distTram = u.cameraPos.distanceTo(u.tramPos);
-    if (distBess < 38) cues.push(`BESS 120Hz (${Math.round(distBess)}m)`);
-    if (distTram < 55) cues.push(`F-Tram (${Math.round(distTram)}m)`);
-    cues.push(u.daylight > 0.35 ? "DayTraffic" : "QuietNight");
+    if (u.driveActive) {
+      cues.push(`EV Drive (${Math.round(Math.abs(u.evSpeedMs || 0) * 3.6)} km/h)`);
+    } else {
+      if (distBess < 38) cues.push(`BESS 120Hz (${Math.round(distBess)}m)`);
+      if (distTram < 55) cues.push(`F-Tram (${Math.round(distTram)}m)`);
+      cues.push(u.daylight > 0.35 ? "DayTraffic" : "QuietNight");
+    }
 
     if (!this.enabled) {
       this.activeSummary = `Muted · Ready: ${cues.join(" · ")}`;
@@ -449,6 +522,28 @@ export class DistrictSoundscape {
       this.rainFilter.frequency.setTargetAtTime(1050 + 250 * Math.sin(u.timeSec * 0.5), now, 0.3);
     }
 
+    // Physics-coupled EV inverter pitch + tire roll noise
+    if (this.evMotorGain && this.evMotorOsc1 && this.evMotorOsc2 && this.evTireGain && this.evTireFilter) {
+      if (u.driveActive) {
+        const absSpd = Math.abs(u.evSpeedMs || 0);
+        const absPow = Math.abs(u.evPowerKw || 0);
+        const fBase = 145 + absSpd * 22;
+        const fHarm = 290 + absSpd * 44 + (u.evRegen ? 38 : 0);
+        const motorTarget = 0.012 + Math.min(1, absSpd / 25) * 0.075 + Math.min(1, absPow / 180) * 0.04;
+        this.evMotorOsc1.frequency.setTargetAtTime(fBase, now, 0.08);
+        this.evMotorOsc2.frequency.setTargetAtTime(fHarm, now, 0.08);
+        this.evMotorGain.gain.setTargetAtTime(motorTarget, now, 0.08);
+
+        const tireFreq = u.weather === "rain" ? 900 + absSpd * 28 : 260 + absSpd * 16;
+        const tireGain = Math.min(1, absSpd / 28) * (u.weather === "rain" ? 0.14 : 0.08);
+        this.evTireFilter.frequency.setTargetAtTime(tireFreq, now, 0.1);
+        this.evTireGain.gain.setTargetAtTime(Math.max(0.0001, tireGain), now, 0.1);
+      } else {
+        this.evMotorGain.gain.setTargetAtTime(0.0001, now, 0.12);
+        this.evTireGain.gain.setTargetAtTime(0.0001, now, 0.12);
+      }
+    }
+
     // Spatialized timed events (streetcar bell, foghorn, seabirds, clock chime)
     if (distTram < 58 && u.timeSec - this.lastBellTime > 9.5) {
       this.lastBellTime = u.timeSec;
@@ -474,6 +569,8 @@ export class DistrictSoundscape {
       this.bessOsc1?.stop();
       this.bessOsc2?.stop();
       this.tramOsc?.stop();
+      this.evMotorOsc1?.stop();
+      this.evMotorOsc2?.stop();
       if (this.ctx && this.ctx.state !== "closed") {
         void this.ctx.close();
       }

@@ -64,10 +64,12 @@ class HumanPhysiologyPack(PhysicsPack):
                 EnvelopeBound("ambient_temp_C", -10.0, 50.0, "degC", "Human thermoregulatory exposure envelope."),
                 EnvelopeBound("metabolic_mets", 0.9, 14.0, "dimensionless", "Resting (1 MET) to maximal aerobic exertion."),
                 EnvelopeBound("hydration_pct", 85.0, 100.0, "percent", "Hydration status (100% euhydrated)."),
+                EnvelopeBound("clothing_clo", 0.0, 2.5, "clo", "ISO 9920 clothing thermal insulation (0.0 bare skin, 0.7 everyday attire, 1.0 autumn jacket)."),
             ],
             assumptions=[
                 "Arterial pressure integrates a 2-element Windkessel C*dP/dt + P/R = Q_ventricle(t).",
                 "Alveolar oxygen partial pressure couples ISA-1976 barometric pressure to Hill SpO2 dissociation.",
+                "Core temperature integrates Pennes/ISO 9920 series thermal resistance (air film + clothing clo over 1.8 m^2 BSA).",
             ],
             known_limitations=[
                 "Population-mean healthy adult parameters (70 kg); individual cardiovascular pathology not modeled.",
@@ -83,6 +85,7 @@ class HumanPhysiologyPack(PhysicsPack):
             "relative_humidity_pct": float(spec.get("relative_humidity_pct", loc.relative_humidity_pct if loc else 75.0)),
             "metabolic_mets": float(spec.get("metabolic_mets", 2.5)),
             "hydration_pct": float(spec.get("hydration_pct", 98.0)),
+            "clothing_clo": float(spec.get("clothing_clo", 0.7)),
         }
 
     def run(self, solver_input: dict[str, Any]) -> dict[str, Any]:
@@ -91,6 +94,7 @@ class HumanPhysiologyPack(PhysicsPack):
         rh = solver_input["relative_humidity_pct"] / 100.0
         mets = solver_input["metabolic_mets"]
         hyd = solver_input["hydration_pct"] / 100.0
+        clo = solver_input["clothing_clo"]
 
         pao2, spo2, p_baro = compute_alveolar_pao2(alt)
 
@@ -100,9 +104,11 @@ class HumanPhysiologyPack(PhysicsPack):
         evap_capacity = max(40.0, 320.0 * (1.0 - 0.55 * rh) * hyd)
         thermal_load = max(0.0, q_met_W - evap_capacity * 0.45 + max(0.0, t_amb - 26.0) * 14.0)
 
-        # Integrate 20-minute core body temperature ODE: C_body * dT_core/dt = Q_met - h_skin*(T_core - T_amb) - E_sweat
+        # Integrate 20-minute core body temperature ODE: C_body * dT_core/dt = Q_met - h_eff*(T_core - T_amb) - E_sweat
         C_body = 70.0 * 3470.0  # 70 kg * 3470 J/(kg*K)
-        h_eff = 28.0 + 18.0 * (1.0 - 0.5 * rh)
+        h_air = 28.0 + 18.0 * (1.0 - 0.5 * rh)
+        r_cl = (0.155 * clo) / 1.8
+        h_eff = 1.0 / ((1.0 / h_air) + r_cl)
 
         def temp_ode(_t: float, y: np.ndarray) -> list[float]:
             tc = y[0]

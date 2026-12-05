@@ -123,6 +123,8 @@ export const App: React.FC = () => {
   const [weatherOverride, setWeatherOverride] = useState<WeatherOverride>("auto");
   const [walkMode, setWalkMode] = useState<boolean>(true);
   const [driveMode, setDriveMode] = useState<boolean>(false);
+  const [driveCamView, setDriveCamView] = useState<"chase" | "hood">("chase");
+  const [headlightsOn, setHeadlightsOn] = useState<boolean>(false);
   const [autoWalk, setAutoWalk] = useState<boolean>(false);
   const [audioEnabled, setAudioEnabled] = useState<boolean>(false);
   const [isRecording, setIsRecording] = useState<boolean>(false);
@@ -1100,6 +1102,8 @@ export const App: React.FC = () => {
       },
       enterGrandNave: () => handleEnterGrandNave(),
       setDriveMode: (on: boolean) => setDriveMode(Boolean(on)),
+      setDriveCamView,
+      setHeadlightsOn,
       clearInspectedStation: () => setInspectedStation(null),
     };
   }, [siteTwin, handleInspectStation, handleEnterGrandNave, handleSelectDistrictRenderMode, districtRenderMode, photoDiag]);
@@ -1109,6 +1113,8 @@ export const App: React.FC = () => {
       const distLabel =
         siteTwin?.district_id === "sf_embarcadero"
           ? "SF Embarcadero"
+          : siteTwin?.district_id === "london_southbank"
+          ? "London Thames"
           : siteTwin?.district_id === "tokyo_shibuya"
           ? "Tokyo Shibuya"
           : siteTwin?.district_id === "lagos_victoria_island"
@@ -1254,6 +1260,10 @@ export const App: React.FC = () => {
           }}
           driveMode={driveMode}
           onToggleDriveMode={handleToggleDriveMode}
+          driveCamView={driveCamView}
+          headlightsOn={headlightsOn}
+          onToggleDriveCam={() => setDriveCamView((v) => (v === "chase" ? "hood" : "chase"))}
+          onToggleHeadlights={() => setHeadlightsOn((v) => !v)}
           audioEnabled={audioEnabled}
           selectedStationId={inspectedStation?.id ?? null}
           onInspectStation={handleInspectStation}
@@ -1612,6 +1622,24 @@ export const App: React.FC = () => {
                 <CheckCircle2 size={10} /> Verify EV (RK45)
               </button>
               <button
+                className={`pill-btn ${driveCamView === "hood" ? "primary" : ""}`}
+                style={{ padding: "3px 7px", fontSize: 10 }}
+                onClick={() => setDriveCamView((v) => (v === "chase" ? "hood" : "chase"))}
+                data-testid="btn-ev-cam-view"
+                title="Cycle 3rd-Person Chase vs Hood Cockpit Camera (Shortcut: C)"
+              >
+                {driveCamView === "hood" ? "Hood [C]" : "Chase [C]"}
+              </button>
+              <button
+                className={`pill-btn ${headlightsOn || sunHour < 6.5 || sunHour > 18.2 ? "primary" : ""}`}
+                style={{ padding: "3px 7px", fontSize: 10 }}
+                onClick={() => setHeadlightsOn((v) => !v)}
+                data-testid="btn-ev-headlights"
+                title="Toggle dynamic EV SpotLight headlights (Shortcut: L · Auto-on at dusk/night)"
+              >
+                <Sun size={10} /> Lights [L]
+              </button>
+              <button
                 className="pill-btn"
                 style={{ padding: "3px 8px", fontSize: 10 }}
                 onClick={handleToggleDriveMode}
@@ -1698,7 +1726,7 @@ export const App: React.FC = () => {
                           <Search size={12} /> Go
                         </button>
                       </div>
-                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 4, marginTop: 5 }}>
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4, marginTop: 5 }}>
                         <button
                           className={`pill-btn ${siteTwin?.district_id === "sf_embarcadero" ? "primary" : ""}`}
                           style={{ padding: "4px 5px", fontSize: 10, justifyContent: "center" }}
@@ -1707,6 +1735,15 @@ export const App: React.FC = () => {
                           data-testid="btn-district-sf"
                         >
                           SF Embarcadero
+                        </button>
+                        <button
+                          className={`pill-btn ${siteTwin?.district_id === "london_southbank" ? "primary" : ""}`}
+                          style={{ padding: "4px 5px", fontSize: 10, justifyContent: "center" }}
+                          disabled={busy}
+                          onClick={() => handleLoadEarthPlace("London — South Bank & Thames Embankment")}
+                          data-testid="btn-district-london"
+                        >
+                          London Thames
                         </button>
                         <button
                           className={`pill-btn ${siteTwin?.district_id === "tokyo_shibuya" ? "primary" : ""}`}
@@ -1885,6 +1922,8 @@ export const App: React.FC = () => {
                                 ? "Enter Shibuya Concourse Pavilion"
                                 : siteTwin.district_id === "lagos_victoria_island"
                                 ? "Enter VI Microgrid Pavilion"
+                                : siteTwin.district_id === "london_southbank"
+                                ? "Enter Thames Science Pavilion"
                                 : "Enter Ferry Building Grand Nave"}
                             </button>
                           </div>

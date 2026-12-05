@@ -13,7 +13,7 @@ from ymir.packs import get_pack
 from ymir.proofpack.builder import build_proof_pack_json, verify_proof_pack_bundle
 
 
-@pytest.mark.parametrize("location_id", ["san_francisco_embarcadero", "tokyo", "lagos"])
+@pytest.mark.parametrize("location_id", ["london_southbank", "san_francisco_embarcadero", "tokyo", "lagos"])
 def test_all_four_coupled_chains_execute_and_preserve_lineage(location_id: str) -> None:
     _seed_reality_gap_anchors()
     for chain_id, meta in COUPLED_CHAINS.items():

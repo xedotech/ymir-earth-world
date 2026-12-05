@@ -50,6 +50,14 @@ FEATURED_DISTRICTS: list[dict[str, Any]] = [
         "tagline": "1898 Ferry Building & Clock Tower, Harry Bridges Plaza, F-Market Streetcars, One Market, Hyatt Regency & Bayfront Microgrid",
     },
     {
+        "district_id": "london_southbank",
+        "name": "London — South Bank & Thames Embankment",
+        "lat": 51.5033,
+        "lon": -0.1195,
+        "radius_m": 310,
+        "tagline": "Thames Waterfront Civic Plaza, Queen's Walk, 3.5 GHz 5G FDTD Link Mast & Cardiopulmonary Biometeorology Pod",
+    },
+    {
         "district_id": "tokyo_shibuya",
         "name": "Tokyo — Shibuya Crossing & Station Valley",
         "lat": 35.6595,
@@ -69,6 +77,7 @@ FEATURED_DISTRICTS: list[dict[str, Any]] = [
 
 GLOBAL_PLACES: list[dict[str, Any]] = [
     {"name": "San Francisco — Embarcadero & Ferry Building, USA", "lat": 37.7953, "lon": -122.3942, "location_id": None, "district_id": "sf_embarcadero"},
+    {"name": "London — South Bank & Thames Embankment, UK", "lat": 51.5033, "lon": -0.1195, "location_id": "london", "district_id": "london_southbank"},
     {"name": "Tokyo — Shibuya Crossing & Station Valley, Japan", "lat": 35.6595, "lon": 139.7004, "location_id": "tokyo", "district_id": "tokyo_shibuya"},
     {"name": "Lagos — Victoria Island Coastal District, Nigeria", "lat": 6.4302, "lon": 3.4196, "location_id": "lagos", "district_id": "lagos_victoria_island"},
     {"name": "London, UK", "lat": 51.5007, "lon": -0.1246, "location_id": "london"},
@@ -168,6 +177,7 @@ def geocode_place(query: str) -> list[dict[str, Any]]:
         for p in GLOBAL_PLACES
         if ql in p["name"].lower()
         or (ql in {"embarcadero", "ferry building", "sf"} and p.get("district_id") == "sf_embarcadero")
+        or (ql in {"south bank", "southbank", "thames", "waterloo"} and p.get("district_id") == "london_southbank")
         or (ql in {"shibuya", "scramble"} and p.get("district_id") == "tokyo_shibuya")
         or (ql in {"victoria island", "ahmadu bello", "adeola odeku"} and p.get("district_id") == "lagos_victoria_island")
     ]

@@ -292,9 +292,20 @@ def dew_point_C(temp_C: float, rh_pct: float) -> float:
 
 def _district_location_profiles() -> dict[str, EarthLocationProfile]:
     """District-level EarthLocationProfile anchors resolvable by get_location without altering core 10 bootstrap slots."""
+    london = EARTH_LOCATIONS["london"]
     tokyo = EARTH_LOCATIONS["tokyo"]
     lagos = EARTH_LOCATIONS["lagos"]
     return {
+        "london_southbank": london.model_copy(
+            update={
+                "location_id": "london_southbank",
+                "name": "London — South Bank & Thames Embankment",
+                "latitude": 51.5033,
+                "longitude": -0.1195,
+                "altitude_m": 6.0,
+            },
+            deep=True,
+        ),
         "san_francisco_embarcadero": EarthLocationProfile(
             location_id="san_francisco_embarcadero",
             name="San Francisco Embarcadero (Ferry Plaza)",
