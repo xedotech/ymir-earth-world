@@ -337,6 +337,17 @@ export interface DemGrid {
 
 export type WeatherOverride = "auto" | "clear" | "rain" | "fog" | "dust" | "snow";
 
+export interface VehicleTelemetry {
+  active: boolean;
+  speedKmh: number;
+  powerKw: number;
+  socPct: number;
+  gradePct: number;
+  tripKm: number;
+  whPerKm: number;
+  regenActive: boolean;
+}
+
 export interface PerfMetrics {
   fps: number;
   avgFps: number;
@@ -349,6 +360,7 @@ export interface PerfMetrics {
   walkProgressPct: number;
   nearbyStationId: string | null;
   interiorLabel?: string | null;
+  vehicleTelemetry?: VehicleTelemetry | null;
 }
 
 export interface RealEarthSiteTwin {

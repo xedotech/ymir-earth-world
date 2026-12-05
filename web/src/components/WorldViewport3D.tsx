@@ -46,6 +46,8 @@ interface WorldViewport3DProps {
   onToggleWalkMode?: () => void;
   autoWalk?: boolean;
   onAutoWalkEnd?: () => void;
+  driveMode?: boolean;
+  onToggleDriveMode?: () => void;
   audioEnabled?: boolean;
   selectedStationId?: string | null;
   onInspectStation?: (station: InspectableStation) => void;
@@ -395,6 +397,8 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
   onToggleWalkMode,
   autoWalk = false,
   onAutoWalkEnd,
+  driveMode = false,
+  onToggleDriveMode,
   audioEnabled = false,
   selectedStationId = null,
   onInspectStation,
@@ -411,6 +415,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const customGroupRef = useRef<THREE.Group | null>(null);
   const districtRef = useRef<DistrictSceneController | null>(null);
+  const wasDrivingRef = useRef<boolean>(false);
   const camControlsRef = useRef<{
     camera: THREE.PerspectiveCamera;
     controls: OrbitControls;
@@ -431,6 +436,8 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     onToggleWalkMode,
     autoWalk,
     onAutoWalkEnd,
+    driveMode,
+    onToggleDriveMode,
     audioEnabled,
     selectedStationId,
     onInspectStation,
@@ -454,6 +461,8 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     onToggleWalkMode,
     autoWalk,
     onAutoWalkEnd,
+    driveMode,
+    onToggleDriveMode,
     audioEnabled,
     selectedStationId,
     onInspectStation,
@@ -1398,6 +1407,13 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         stateRef.current.onToggleWalkMode?.();
         return;
       }
+      if (k === "v" && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        stateRef.current.onToggleDriveMode?.();
+        return;
+      }
+      if (k === " " && stateRef.current.driveMode) {
+        e.preventDefault();
+      }
       if (k === "e" && !e.repeat && districtCtrl) {
         const near = districtCtrl.getNearestStation(camera.position, 28.0);
         if (near) {
@@ -1513,6 +1529,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       walkProgressPct: 0,
       nearbyStationId: null,
       interiorLabel: null,
+      vehicleTelemetry: null,
     };
 
     // Expose clean automation & benchmark bridge on window.__ymirWorld
@@ -1667,7 +1684,25 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       const interiorLabelNow = districtCtrl ? districtCtrl.isInsideBuilding(camera.position) : null;
       const outdoorWetStep = isWetNow && !interiorLabelNow;
 
-      if (isDistrict && districtCtrl && st.autoWalk) {
+      let latestDriveTel = districtCtrl ? districtCtrl.getVehicleTelemetry(false) : null;
+      if (isDistrict && districtCtrl && st.driveMode) {
+        wasAutoWalk = false;
+        const throttle = keys.has("w") || keys.has("arrowup") ? 1 : 0;
+        const brake = keys.has("s") || keys.has("arrowdown") ? 1 : 0;
+        const steer = (keys.has("a") || keys.has("arrowleft") ? 1 : 0) - (keys.has("d") || keys.has("arrowright") ? 1 : 0);
+        const handbrake = keys.has(" ");
+        latestDriveTel = districtCtrl.updateDriveVehicle({
+          dt,
+          throttle,
+          brake,
+          steer,
+          handbrake,
+          weather: effWeatherNow,
+          sunHour: st.sunHour ?? 13.5,
+          camera,
+          controls,
+        });
+      } else if (isDistrict && districtCtrl && st.autoWalk) {
         if (!wasAutoWalk) {
           autoWalkProgress = 0;
           wasAutoWalk = true;
@@ -1762,7 +1797,8 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
 
       // Emit real measured FPS & telemetry every 500ms without causing React frame jitter
       const nowPerf = performance.now();
-      if (nowPerf - lastPerfEmit > 500 && frameTimesMs.length > 0) {
+      const emitIntervalMs = st.driveMode ? 200 : 500;
+      if (nowPerf - lastPerfEmit > emitIntervalMs && frameTimesMs.length > 0) {
         lastPerfEmit = nowPerf;
         const avgMs = frameTimesMs.reduce((a, b) => a + b, 0) / frameTimesMs.length;
         const sorted = [...frameTimesMs].sort((a, b) => b - a);
@@ -1781,6 +1817,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
           walkProgressPct: Math.round(autoWalkProgress * 100),
           nearbyStationId: nearSt?.id ?? null,
           interiorLabel: interiorLabelNow,
+          vehicleTelemetry: latestDriveTel,
         };
         st.onPerfUpdate?.(latestMetrics);
       }
@@ -1822,10 +1859,38 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     districtRef.current?.setAudioEnabled(Boolean(audioEnabled));
   }, [audioEnabled]);
 
+  // Smooth Drive Mode camera framing & step-out pose beside parked EV
+  useEffect(() => {
+    const cc = camControlsRef.current;
+    if (!cc || sceneId !== "real_earth" || !districtRef.current) {
+      wasDrivingRef.current = false;
+      return;
+    }
+    if (driveMode) {
+      wasDrivingRef.current = true;
+      cc.controls.maxDistance = 24.0;
+      cc.controls.minDistance = 2.0;
+    } else if (wasDrivingRef.current) {
+      wasDrivingRef.current = false;
+      if (stateRef.current.walkMode) {
+        const exitPose = districtRef.current.getVehicleExitPose();
+        cc.camera.position.copy(exitPose.pos);
+        const dir = exitPose.look.clone().sub(exitPose.pos).normalize();
+        cc.controls.target.copy(exitPose.pos).addScaledVector(dir, 3.2);
+        cc.controls.maxDistance = 5.0;
+        cc.controls.minDistance = 0.25;
+      } else {
+        cc.controls.maxDistance = 320;
+        cc.controls.minDistance = 0.35;
+      }
+      cc.controls.update();
+    }
+  }, [driveMode, sceneId]);
+
   // Smooth First-Person Lab / District Eye-Level Walk Mode toggle (without rebuilding Three.js scene)
   useEffect(() => {
     const cc = camControlsRef.current;
-    if (!cc || sceneId === "earth") return;
+    if (!cc || sceneId === "earth" || stateRef.current.driveMode) return;
     if (walkMode) {
       if (sceneId === "real_earth" && districtRef.current) {
         const start = districtRef.current.getDefaultWalkStart();

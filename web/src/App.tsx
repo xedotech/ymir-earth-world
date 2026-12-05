@@ -122,6 +122,7 @@ export const App: React.FC = () => {
   const [weatherEnabled, setWeatherEnabled] = useState<boolean>(true);
   const [weatherOverride, setWeatherOverride] = useState<WeatherOverride>("auto");
   const [walkMode, setWalkMode] = useState<boolean>(true);
+  const [driveMode, setDriveMode] = useState<boolean>(false);
   const [autoWalk, setAutoWalk] = useState<boolean>(false);
   const [audioEnabled, setAudioEnabled] = useState<boolean>(false);
   const [isRecording, setIsRecording] = useState<boolean>(false);
@@ -257,6 +258,7 @@ export const App: React.FC = () => {
   }, []);
 
   const handleToggleWalkMode = useCallback(() => {
+    setDriveMode(false);
     setWalkMode((prev) => {
       const next = !prev;
       showStudioToast(next ? "Walk Mode ON (Eye-level 1.65m · Drag to look · WASD/Arrows to walk · F to exit)" : "Orbital Camera restored");
@@ -537,6 +539,7 @@ export const App: React.FC = () => {
 
   const handleSelectScene = (nextScene: WorldSceneId) => {
     setSceneId(nextScene);
+    setDriveMode(false);
     setSelectedBuilding(null);
     setLeftTab("lab");
     runCurrentScene(nextScene, selectedLocId);
@@ -548,6 +551,7 @@ export const App: React.FC = () => {
     setSceneId("real_earth");
     setLeftTab("lab");
     setAutoWalk(false);
+    setDriveMode(false);
     setSelectedBuilding(null);
     setInspectedStation(null);
     setActiveResult(null);
@@ -804,6 +808,7 @@ export const App: React.FC = () => {
       }
 
       setAutoWalk(false);
+      setDriveMode(false);
       setDistrictRenderMode("photorealistic");
 
       if (!localhostAllowedClient) {
@@ -941,16 +946,17 @@ export const App: React.FC = () => {
       const idx =
         typeof wpIndexOverride === "number" && wpIndexOverride >= 0
           ? wpIndexOverride
-          : wps.findIndex((w) => w.id === "wp_ferry_nave_interior");
+          : wps.findIndex((w) => w.id.endsWith("_interior"));
       if (idx < 0) return;
       setAutoWalk(false);
+      setDriveMode(false);
       setSceneId("real_earth");
       setWalkMode(true);
       if (isPhotorealisticCanvasActive || districtRenderMode === "photorealistic") {
         pendingWaypointJumpRef.current = idx;
         setDistrictRenderMode("osm_fallback");
         showStudioToast(
-          "Switched to OSM+PBR mode — Google 3D Tiles are exterior photogrammetry shells; entering Ferry Building Grand Nave."
+          "Switched to OSM+PBR mode — Google 3D Tiles are exterior photogrammetry shells; entering interior."
         );
       } else {
         jumpWaypointRef.current?.(idx);
@@ -958,6 +964,53 @@ export const App: React.FC = () => {
     },
     [siteTwin?.walk_route, isPhotorealisticCanvasActive, districtRenderMode, showStudioToast]
   );
+
+  const handleToggleDriveMode = useCallback(() => {
+    setAutoWalk(false);
+    setSceneId("real_earth");
+    if (isPhotorealisticCanvasActive || districtRenderMode === "photorealistic") {
+      setDistrictRenderMode("osm_fallback");
+      setDriveMode(true);
+      showStudioToast("Switched to OSM+PBR · Driving Fastback EV (WASD steer/accel · Space brake · V exit)");
+      return;
+    }
+    setDriveMode((prev) => {
+      const next = !prev;
+      if (!next) setWalkMode(true);
+      showStudioToast(
+        next
+          ? "Driving Fastback EV (1840 kg · 280 kW · 75 kWh) · WASD/Arrows drive · Space brake · V exit"
+          : "Exited EV · Eye-level walk active"
+      );
+      return next;
+    });
+  }, [isPhotorealisticCanvasActive, districtRenderMode, showStudioToast]);
+
+  const handleVerifyEvDrive = useCallback(async () => {
+    if (!siteTwin) return;
+    const speedKmh = Math.max(45, Math.min(130, Math.round(perfMetrics?.vehicleTelemetry?.speedKmh || 70)));
+    setBusy(true);
+    setErrorMsg("");
+    try {
+      const res = await api.runPack("ev_vehicle", {
+        location_name: siteLabel,
+        altitude_m: Math.max(0, siteTwin.elevation_m),
+        ambient_temp_C: Math.max(-30, Math.min(55, siteTwin.ambient_temp_C)),
+        cd: 0.22,
+        curb_mass_kg: 1840,
+        battery_kwh: 75,
+        motor_power_kW: 280,
+        cruise_speed_kmh: speedKmh,
+      });
+      setActiveResult(res);
+      refreshClaims();
+      showStudioToast(`EV Trip verified by ev_vehicle RK45 solver (${speedKmh} km/h · ${res.wall_time_ms} ms)`);
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }, [siteTwin, siteLabel, perfMetrics?.vehicleTelemetry?.speedKmh, showStudioToast]);
 
   const handleInspectBuildingMicrogrid = useCallback(
     async (b: BuildingFootprint) => {
@@ -1046,6 +1099,7 @@ export const App: React.FC = () => {
         if (found) void handleInspectStation(found);
       },
       enterGrandNave: () => handleEnterGrandNave(),
+      setDriveMode: (on: boolean) => setDriveMode(Boolean(on)),
       clearInspectedStation: () => setInspectedStation(null),
     };
   }, [siteTwin, handleInspectStation, handleEnterGrandNave, handleSelectDistrictRenderMode, districtRenderMode, photoDiag]);
@@ -1198,6 +1252,8 @@ export const App: React.FC = () => {
             setAutoWalk(false);
             showStudioToast("Guided district walkthrough complete");
           }}
+          driveMode={driveMode}
+          onToggleDriveMode={handleToggleDriveMode}
           audioEnabled={audioEnabled}
           selectedStationId={inspectedStation?.id ?? null}
           onInspectStation={handleInspectStation}
@@ -1373,13 +1429,15 @@ export const App: React.FC = () => {
       ) : (
         <div className="center-hint font-mono">
           {sceneId === "real_earth"
-            ? perfMetrics?.interiorLabel
-              ? `INSIDE · ${perfMetrics.interiorLabel.toUpperCase()} · WASD EXPLORE · [E] INSPECT TRUSS FEA · ${sunClockText}`
+            ? driveMode
+              ? `DRIVE EV (${perfMetrics?.vehicleTelemetry?.speedKmh ?? 0} km/h · ${perfMetrics?.vehicleTelemetry?.socPct ?? 82}% SoC) · WASD DRIVE · SPACE BRAKE · [V] EXIT`
+              : perfMetrics?.interiorLabel
+              ? `INSIDE · ${perfMetrics.interiorLabel.toUpperCase()} · WASD EXPLORE · [E] INSPECT STATION · ${sunClockText}`
               : autoWalk
               ? `WALKTHROUGH ${perfMetrics?.walkProgressPct ?? 0}% · 1.65m EYE LEVEL · ${activeWeatherLabel.toUpperCase()} · ${sunClockText}`
               : walkMode
-              ? `EYE-LEVEL WALK (1.65m) · WASD MOVE · DRAG LOOK · [E] INSPECT · [F] ORBIT`
-              : `ORBIT VIEW · WASD FLY · [F] EYE-LEVEL WALK · CLICK BUILDINGS OR STATIONS`
+              ? `EYE-LEVEL WALK (1.65m) · WASD MOVE · DRAG LOOK · [E] INSPECT · [V] DRIVE EV · [F] ORBIT`
+              : `ORBIT VIEW · WASD FLY · [F] EYE-LEVEL WALK · [V] DRIVE EV · CLICK BUILDINGS OR STATIONS`
             : walkMode
             ? `WALK MODE (1.65m EYE LEVEL) · DRAG TO LOOK · WASD TO WALK · PRESS F TO EXIT`
             : `DRAG TO ORBIT · WASD TO FLY · F TO WALK · ${currentLoc ? `${currentLoc.name.toUpperCase()} (${currentLoc.ambient_temp_mean_C}°C · ${activeWeatherLabel.toUpperCase()})` : "EARTH"}`}
@@ -1523,7 +1581,49 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {sceneId === "real_earth" && !isPhotorealisticCanvasActive && !inspectedStation && nearbyStation && (
+      {sceneId === "real_earth" && driveMode && !isPhotorealisticCanvasActive && (
+        <div
+          className="station-prompt"
+          data-testid="ev-drive-hud"
+          style={{ padding: "8px 12px", borderColor: "rgba(79, 209, 224, 0.72)", bottom: "118px" }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+            <div className="font-mono" style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 11 }}>
+              <span style={{ color: "var(--ymir-cyan)", fontWeight: 700, display: "inline-flex", alignItems: "center", gap: 4 }}>
+                <Car size={13} /> {perfMetrics?.vehicleTelemetry?.speedKmh ?? 0} km/h
+              </span>
+              <span style={{ color: perfMetrics?.vehicleTelemetry?.regenActive ? "#34d399" : "var(--ymir-amber)" }}>
+                {(perfMetrics?.vehicleTelemetry?.powerKw ?? 0) >= 0 ? "+" : ""}
+                {perfMetrics?.vehicleTelemetry?.powerKw ?? 0} kW
+                {perfMetrics?.vehicleTelemetry?.regenActive ? " REGEN" : ""}
+              </span>
+              <span>SoC {perfMetrics?.vehicleTelemetry?.socPct ?? 82}%</span>
+              <span>Grade {perfMetrics?.vehicleTelemetry?.gradePct ?? 0}%</span>
+              <span>Trip {perfMetrics?.vehicleTelemetry?.tripKm ?? 0} km</span>
+            </div>
+            <div style={{ display: "flex", gap: 5 }}>
+              <button
+                className="pill-btn primary"
+                style={{ padding: "3px 8px", fontSize: 10 }}
+                disabled={busy}
+                onClick={() => void handleVerifyEvDrive()}
+                data-testid="btn-verify-ev-trip"
+              >
+                <CheckCircle2 size={10} /> Verify EV (RK45)
+              </button>
+              <button
+                className="pill-btn"
+                style={{ padding: "3px 8px", fontSize: 10 }}
+                onClick={handleToggleDriveMode}
+              >
+                Exit [V]
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {sceneId === "real_earth" && !isPhotorealisticCanvasActive && !inspectedStation && nearbyStation && !driveMode && (
         <div className="station-prompt" data-testid="station-nearby-prompt" style={{ padding: "7px 12px" }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, fontSize: 11 }}>
             <span className="font-mono">
@@ -1771,16 +1871,21 @@ export const App: React.FC = () => {
                           )}
                         </div>
 
-                        {siteTwin.district_id === "sf_embarcadero" && (
+                        {siteTwin.walk_route?.some((w) => w.id.endsWith("_interior")) && (
                           <div style={{ marginBottom: 8 }}>
                             <button
                               className="pill-btn primary"
                               style={{ width: "100%", justifyContent: "center", padding: "6px 8px", fontSize: 11 }}
                               onClick={() => handleEnterGrandNave()}
                               data-testid="btn-enter-ferry-nave"
-                              title="Walk inside the enterable 1898 San Francisco Ferry Building Grand Nave (OSM+PBR mode)"
+                              title="Walk inside the enterable landmark interior for this district (OSM+PBR mode)"
                             >
-                              <Footprints size={12} /> Enter Ferry Building Grand Nave
+                              <Footprints size={12} />{" "}
+                              {siteTwin.district_id === "tokyo_shibuya"
+                                ? "Enter Shibuya Concourse Pavilion"
+                                : siteTwin.district_id === "lagos_victoria_island"
+                                ? "Enter VI Microgrid Pavilion"
+                                : "Enter Ferry Building Grand Nave"}
                             </button>
                           </div>
                         )}
@@ -1857,7 +1962,7 @@ export const App: React.FC = () => {
                                   className="waypoint-btn"
                                   onClick={() => {
                                     setAutoWalk(false);
-                                    if (wp.id === "wp_ferry_nave_interior") {
+                                    if (wp.id.endsWith("_interior")) {
                                       handleEnterGrandNave(idx);
                                     } else if (isPhotorealisticCanvasActive) {
                                       photoFlyToWaypointRef.current?.(idx);
@@ -2859,6 +2964,15 @@ export const App: React.FC = () => {
             </button>
             {sceneId === "real_earth" && (
               <>
+                <button
+                  className={`pill-btn ${driveMode ? "primary" : ""}`}
+                  style={{ padding: "4px 7px", fontSize: 10.5 }}
+                  onClick={handleToggleDriveMode}
+                  title="Drive physics-coupled Fastback EV around the district (Shortcut: V)"
+                  data-testid="btn-drive-ev"
+                >
+                  <Car size={12} /> {driveMode ? "Exit EV (V)" : "Drive EV (V)"}
+                </button>
                 <button
                   className={`pill-btn ${districtRenderMode === "photorealistic" ? "primary" : ""}`}
                   style={{ padding: "4px 7px", fontSize: 10.5 }}

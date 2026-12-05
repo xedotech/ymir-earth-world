@@ -5,6 +5,7 @@ import type {
   InspectableStation,
   PackRunResult,
   RealEarthSiteTwin,
+  VehicleTelemetry,
   WalkWaypoint,
   WeatherOverride,
 } from "../types";
@@ -35,6 +36,19 @@ export interface DistrictSceneController {
   getWaypointPose: (idx: number) => { pos: THREE.Vector3; look: THREE.Vector3; waypoint: WalkWaypoint } | null;
   getStationClickables: () => Array<{ mesh: THREE.Object3D; station: InspectableStation }>;
   getNearestStation: (pos: THREE.Vector3, maxDist?: number) => InspectableStation | null;
+  getVehicleExitPose: () => { pos: THREE.Vector3; look: THREE.Vector3 };
+  updateDriveVehicle: (params: {
+    dt: number;
+    throttle: number;
+    brake: number;
+    steer: number;
+    handbrake: boolean;
+    weather: "clear" | "rain" | "fog" | "dust" | "snow";
+    sunHour: number;
+    camera: THREE.PerspectiveCamera;
+    controls: { target: THREE.Vector3 };
+  }) => VehicleTelemetry;
+  getVehicleTelemetry: (active: boolean) => VehicleTelemetry;
   setAudioEnabled: (on: boolean) => void;
   triggerFootstep: (wet: boolean) => void;
   getAudioSummary: () => string;
@@ -613,6 +627,8 @@ export function createRealDistrictScene(
   anisotropy: number
 ): DistrictSceneController {
   const isSF = twin.district_id === "sf_embarcadero";
+  const isTokyo = twin.district_id === "tokyo_shibuya";
+  const isLagos = twin.district_id === "lagos_victoria_island";
   const FB_CX = 50.8;
   const FB_CZ = -16.2;
   const FB_ROT_Y = -0.939;
@@ -1387,6 +1403,7 @@ export function createRealDistrictScene(
   let minuteHandPivot: THREE.Group | null = null;
   let ferryFlagMesh: THREE.Mesh | null = null;
   let ferryInteriorLight: THREE.PointLight | null = null;
+  let pavInteriorLight: THREE.PointLight | null = null;
   const dummy = new THREE.Object3D();
 
   if (isSF) {
@@ -1541,15 +1558,18 @@ export function createRealDistrictScene(
     pushNormBox(fbTrimGeos, 43.3, 0.5, 8.8, 0.95, 15.85, 8.3, 10, 10);
     pushNormBox(fbTrimGeos, 112.0, 0.5, 14.4, 0.0, 15.85, -36.2, 10, 10);
     pushNormBox(fbTrimGeos, 112.0, 0.5, 8.9, 0.0, 15.85, -0.55, 10, 10);
-    pushNormBox(fbTrimGeos, 108.0, 0.45, 7.0, 0.0, 6.2, -37.5, 10, 10);
-    pushNormBox(fbTrimGeos, 108.0, 0.45, 7.0, 0.0, 6.2, -1.5, 10, 10);
+    // Split Grand Nave mezzanine balconies into North & South wing galleries so central 31m rotunda & arches open full 15.8m height!
+    pushNormBox(fbTrimGeos, 38.5, 0.45, 7.0, -34.75, 6.2, -37.5, 10, 10);
+    pushNormBox(fbTrimGeos, 38.5, 0.45, 7.0, 34.75, 6.2, -37.5, 10, 10);
+    pushNormBox(fbTrimGeos, 38.5, 0.45, 7.0, -34.75, 6.2, -1.5, 10, 10);
+    pushNormBox(fbTrimGeos, 38.5, 0.45, 7.0, 34.75, 6.2, -1.5, 10, 10);
     for (let px = -48; px <= 48; px += 12) {
       if (px === 0) continue;
       pushNormBox(fbTrimGeos, 0.9, 15.4, 0.7, px, 7.8, -41.05, 8, 8);
       pushNormBox(fbTrimGeos, 0.9, 15.4, 0.7, px, 7.8, 1.55, 8, 8);
     }
 
-    // 6) Exposed riveted bowstring steel skylight trusses & mezzanine guardrails
+    // 6) Exposed riveted bowstring steel skylight trusses & split mezzanine guardrails
     for (let tx = -48; tx <= 48; tx += 12) {
       pushNormBox(fbSteelGeos, 0.34, 0.34, 24.0, tx, 15.7, -17.0, 4, 4);
       pushNormBox(fbSteelGeos, 0.24, 3.85, 0.26, tx, 17.65, -17.0, 4, 4);
@@ -1567,8 +1587,10 @@ export function createRealDistrictScene(
       fbSteelGeos.push(normalizeForMerge(rafterS));
       rafterS.dispose();
     }
-    pushNormBox(fbSteelGeos, 108.0, 1.05, 0.14, 0.0, 6.95, -34.0, 4, 4);
-    pushNormBox(fbSteelGeos, 108.0, 1.05, 0.14, 0.0, 6.95, -5.0, 4, 4);
+    pushNormBox(fbSteelGeos, 38.5, 1.05, 0.14, -34.75, 6.95, -34.0, 4, 4);
+    pushNormBox(fbSteelGeos, 38.5, 1.05, 0.14, 34.75, 6.95, -34.0, 4, 4);
+    pushNormBox(fbSteelGeos, 38.5, 1.05, 0.14, -34.75, 6.95, -5.0, 4, 4);
+    pushNormBox(fbSteelGeos, 38.5, 1.05, 0.14, 34.75, 6.95, -5.0, 4, 4);
 
     const fbSandMesh = new THREE.Mesh(trackGeo(mergeGeometries(fbSandstoneGeos, false)), archetypeMats.ferry_nave);
     fbSandstoneGeos.forEach((g) => g.dispose());
@@ -1778,6 +1800,123 @@ export function createRealDistrictScene(
       lamp.position.set(tx, 16.2, tz);
       root.add(base, shaft, flare, lamp);
     });
+  }
+
+  // --- 7B. Enterable Landmark Pavilions for Tokyo Shibuya & Lagos Victoria Island ---
+  if (isTokyo) {
+    const tGroup = new THREE.Group();
+    const ty = sampleTerrainY(16.0, 8.0);
+    tGroup.position.set(16.0, ty, 8.0);
+    root.add(tGroup);
+
+    const floorMesh = new THREE.Mesh(
+      trackGeo(new THREE.PlaneGeometry(18.0, 14.0)),
+      trackMat(new THREE.MeshStandardMaterial({ color: 0xc8c5bc, roughness: 0.42, metalness: 0.08 }))
+    );
+    floorMesh.rotation.x = -Math.PI / 2;
+    floorMesh.position.y = 0.145;
+    floorMesh.receiveShadow = true;
+    const tactileLine = new THREE.Mesh(
+      trackGeo(new THREE.PlaneGeometry(17.4, 0.65)),
+      trackMat(new THREE.MeshStandardMaterial({ color: 0xe6b422, roughness: 0.55 }))
+    );
+    tactileLine.rotation.x = -Math.PI / 2;
+    tactileLine.position.set(0, 0.155, 0);
+    tGroup.add(floorMesh, tactileLine);
+
+    const colMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x333c46, metalness: 0.78, roughness: 0.3 }));
+    const cedarMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x9c6e44, roughness: 0.68 }));
+    const glassMat = trackMat(
+      new THREE.MeshPhysicalMaterial({ color: 0x8fd2e8, transparent: true, opacity: 0.3, roughness: 0.1, metalness: 0.15, side: THREE.DoubleSide })
+    );
+    [
+      [-8.7, -6.7], [-3.0, -6.7], [3.0, -6.7], [8.7, -6.7],
+      [-8.7, 6.7], [-3.0, 6.7], [3.0, 6.7], [8.7, 6.7],
+    ].forEach(([cx, cz]) => {
+      const col = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.45, 7.2, 0.45)), colMat);
+      col.position.set(cx, 3.6, cz);
+      col.castShadow = true;
+      tGroup.add(col);
+    });
+    // Translucent low-iron glass N/S walls + cedar fascia header & E/W portal side walls (leaving 6.4m wide West/East entries!)
+    [-6.9, 6.9].forEach((wz) => {
+      const glassWall = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(17.8, 6.4, 0.16)), glassMat);
+      glassWall.position.set(0, 3.35, wz);
+      tGroup.add(glassWall);
+    });
+    [-8.9, 8.9].forEach((wx) => {
+      [-5.1, 5.1].forEach((wz) => {
+        const wing = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.45, 7.2, 3.8)), colMat);
+        wing.position.set(wx, 3.6, wz);
+        tGroup.add(wing);
+      });
+      const portalHeader = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.5, 2.2, 14.0)), cedarMat);
+      portalHeader.position.set(wx, 6.1, 0);
+      tGroup.add(portalHeader);
+    });
+    const roofDeck = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(18.8, 0.36, 14.8)), glassMat);
+    roofDeck.position.set(0, 7.35, 0);
+    tGroup.add(roofDeck);
+    pavInteriorLight = new THREE.PointLight(0xfff0d4, 12.0, 28, 1.5);
+    pavInteriorLight.position.set(0, 5.8, 0);
+    tGroup.add(pavInteriorLight);
+  }
+
+  if (isLagos) {
+    const lGroup = new THREE.Group();
+    const ly = sampleTerrainY(-14.0, 16.0);
+    lGroup.position.set(-14.0, ly, 16.0);
+    root.add(lGroup);
+
+    const floorMesh = new THREE.Mesh(
+      trackGeo(new THREE.PlaneGeometry(16.0, 12.0)),
+      trackMat(new THREE.MeshStandardMaterial({ color: 0xd8d0c0, roughness: 0.45, metalness: 0.06 }))
+    );
+    floorMesh.rotation.x = -Math.PI / 2;
+    floorMesh.position.y = 0.145;
+    floorMesh.receiveShadow = true;
+    lGroup.add(floorMesh);
+
+    const concMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xc9bfa8, roughness: 0.78 }));
+    const louverMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x2f434a, metalness: 0.65, roughness: 0.35 }));
+    const scadaMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x4fd1e0, emissive: 0x4fd1e0, emissiveIntensity: 0.9 }));
+    [
+      [-7.7, -5.7], [-2.5, -5.7], [2.5, -5.7], [7.7, -5.7],
+      [-7.7, 5.7], [-2.5, 5.7], [2.5, 5.7], [7.7, 5.7],
+    ].forEach(([cx, cz]) => {
+      const col = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.48, 6.2, 0.48)), concMat);
+      col.position.set(cx, 3.1, cz);
+      col.castShadow = true;
+      lGroup.add(col);
+    });
+    // Horizontal brise-soleil coastal louvers along N/S walls + SCADA wall displays + wide 6m E/W open portals
+    [-5.85, 5.85].forEach((wz) => {
+      for (let h = 1.6; h <= 5.4; h += 0.95) {
+        const louver = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(15.6, 0.16, 0.42)), louverMat);
+        louver.position.set(0, h, wz);
+        lGroup.add(louver);
+      }
+      const scadaBar = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(5.2, 0.75, 0.12)), scadaMat);
+      scadaBar.position.set(0, 2.3, wz > 0 ? wz - 0.35 : wz + 0.35);
+      lGroup.add(scadaBar);
+    });
+    [-7.85, 7.85].forEach((wx) => {
+      [-4.5, 4.5].forEach((wz) => {
+        const wing = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.45, 6.2, 3.0)), concMat);
+        wing.position.set(wx, 3.1, wz);
+        lGroup.add(wing);
+      });
+      const portalBeam = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.48, 1.8, 12.0)), concMat);
+      portalBeam.position.set(wx, 5.3, 0);
+      lGroup.add(portalBeam);
+    });
+    const overhang = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(17.4, 0.35, 13.4)), louverMat);
+    overhang.position.set(0, 6.35, 0);
+    overhang.castShadow = true;
+    lGroup.add(overhang);
+    pavInteriorLight = new THREE.PointLight(0xffe6ba, 12.0, 26, 1.5);
+    pavInteriorLight.position.set(0, 5.1, 0);
+    lGroup.add(pavInteriorLight);
   }
 
   // --- 8. Real Mapped Street Trees (Instanced Canary Island Date Palms + Broad-Canopy Street Trees!) ---
@@ -2473,8 +2612,121 @@ export function createRealDistrictScene(
           { id: "wp0", label: "District Start", pos_m: [-22, 38], look_m: [51, -16], note: "Entry" },
           { id: "wp1", label: "Center Plaza", pos_m: [16, 12], look_m: [51, -16], note: "Plaza" },
         ];
-  const outdoorRouteWps = routeWps.filter((wp) => wp.id !== "wp_ferry_nave_interior");
+  const outdoorRouteWps = routeWps.filter((wp) => !wp.id.endsWith("_interior"));
   const splineWps = outdoorRouteWps.length >= 2 ? outdoorRouteWps : routeWps;
+
+  // --- 13B. Physics-Coupled Drivable Fastback EV (Matched to EVVehiclePack 1840kg / 280kW / Cd=0.22 / 75kWh) ---
+  const evInitPos = isSF
+    ? { x: 8.5, z: 22.0, heading: 0.635 }
+    : isTokyo
+    ? { x: -14.0, z: 20.0, heading: 0.55 }
+    : isLagos
+    ? { x: -32.0, z: 24.0, heading: 1.2 }
+    : { x: 0.0, z: 12.0, heading: 0.0 };
+
+  const playerEvGroup = new THREE.Group();
+  const evSteerFL = new THREE.Group();
+  const evSteerFR = new THREE.Group();
+  const evWheelMeshes: THREE.Group[] = [];
+  const evBrakeMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xff2d20, emissive: 0xff2216, emissiveIntensity: 0.9, roughness: 0.2 })
+  );
+  {
+    const evProfile = new THREE.Shape();
+    evProfile.moveTo(-2.15, 0.22);
+    evProfile.lineTo(-2.22, 0.68);
+    evProfile.quadraticCurveTo(-1.35, 1.28, -0.15, 1.34);
+    evProfile.quadraticCurveTo(0.85, 1.32, 1.35, 0.86);
+    evProfile.quadraticCurveTo(2.12, 0.78, 2.24, 0.48);
+    evProfile.lineTo(2.15, 0.22);
+    evProfile.closePath();
+
+    const evBodyGeo = trackGeo(
+      new THREE.ExtrudeGeometry(evProfile, {
+        depth: 1.66,
+        bevelEnabled: true,
+        bevelSegments: 3,
+        steps: 1,
+        bevelSize: 0.1,
+        bevelThickness: 0.1,
+      })
+    );
+    evBodyGeo.center();
+    evBodyGeo.rotateY(-Math.PI / 2); // Nose maps cleanly onto local +Z!
+    const evBodyMesh = new THREE.Mesh(
+      evBodyGeo,
+      trackMat(
+        new THREE.MeshPhysicalMaterial({
+          color: 0xdbe5f0,
+          roughness: 0.14,
+          metalness: 0.65,
+          clearcoat: 1.0,
+          clearcoatRoughness: 0.08,
+        })
+      )
+    );
+    evBodyMesh.position.y = 0.76;
+    evBodyMesh.castShadow = true;
+    playerEvGroup.add(evBodyMesh);
+
+    const canopyGlass = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(1.52, 0.42, 2.2)),
+      trackMat(new THREE.MeshPhysicalMaterial({ color: 0x15232e, roughness: 0.08, metalness: 0.4, clearcoat: 1.0 }))
+    );
+    canopyGlass.position.set(0, 1.15, -0.2);
+    playerEvGroup.add(canopyGlass);
+
+    const headStrip = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(1.48, 0.1, 0.08)),
+      trackMat(new THREE.MeshStandardMaterial({ color: 0xe6fbff, emissive: 0x4fd1e0, emissiveIntensity: 1.4 }))
+    );
+    headStrip.position.set(0, 0.56, 2.31);
+    const tailStrip = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.56, 0.1, 0.08)), evBrakeMat);
+    tailStrip.position.set(0, 0.72, -2.28);
+    playerEvGroup.add(headStrip, tailStrip);
+
+    const tireMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x1b1e23, roughness: 0.75 }));
+    const rimMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xb6bec6, metalness: 0.85, roughness: 0.22 }));
+    const tireGeo = trackGeo(new THREE.CylinderGeometry(0.34, 0.34, 0.24, 16));
+    tireGeo.rotateZ(Math.PI / 2);
+    const rimGeo = trackGeo(new THREE.CylinderGeometry(0.21, 0.21, 0.25, 12));
+    rimGeo.rotateZ(Math.PI / 2);
+    const spokeGeo = trackGeo(new THREE.BoxGeometry(0.26, 0.06, 0.38));
+
+    const makeWheel = () => {
+      const wg = new THREE.Group();
+      wg.add(new THREE.Mesh(tireGeo, tireMat), new THREE.Mesh(rimGeo, rimMat), new THREE.Mesh(spokeGeo, rimMat));
+      evWheelMeshes.push(wg);
+      return wg;
+    };
+    evSteerFL.position.set(0.92, 0.34, 1.38);
+    evSteerFL.add(makeWheel());
+    evSteerFR.position.set(-0.92, 0.34, 1.38);
+    evSteerFR.add(makeWheel());
+    const wheelRL = makeWheel();
+    wheelRL.position.set(0.92, 0.34, -1.38);
+    const wheelRR = makeWheel();
+    wheelRR.position.set(-0.92, 0.34, -1.38);
+    playerEvGroup.add(evSteerFL, evSteerFR, wheelRL, wheelRR);
+
+    playerEvGroup.position.set(evInitPos.x, sampleTerrainY(evInitPos.x, evInitPos.z) + 0.08, evInitPos.z);
+    playerEvGroup.rotation.y = evInitPos.heading;
+    root.add(playerEvGroup);
+  }
+
+  let evX = evInitPos.x;
+  let evZ = evInitPos.z;
+  let evHeading = evInitPos.heading;
+  let evSpeedMs = 0;
+  let evSteerRad = 0;
+  let evSocPct = 82.0;
+  let evTripKm = 0.0;
+  let evPowerKw = 0.0;
+  let evGradePct = 0.0;
+  let evRegenActive = false;
+  let evTotalKwhUsed = 0.0;
+  const evCamDesired = new THREE.Vector3();
+  const evLookDesired = new THREE.Vector3();
 
   const posCurve = new THREE.CatmullRomCurve3(
     splineWps.map((wp) => new THREE.Vector3(wp.pos_m[0], sampleTerrainY(wp.pos_m[0], wp.pos_m[1]) + 1.77, wp.pos_m[1]))
@@ -2538,6 +2790,14 @@ export function createRealDistrictScene(
         }
       }
     }
+    if (isTokyo && wx >= 6.4 && wx <= 25.6 && wz >= 0.4 && wz <= 15.6) {
+      if (Math.abs(wz - 1.1) < 0.65 || Math.abs(wz - 14.9) < 0.65) return true;
+      if ((Math.abs(wx - 7.1) < 0.65 || Math.abs(wx - 24.9) < 0.65) && Math.abs(wz - 8.0) > 3.1) return true;
+    }
+    if (isLagos && wx >= -22.5 && wx <= -5.5 && wz >= 9.5 && wz <= 22.5) {
+      if (Math.abs(wz - 10.15) < 0.65 || Math.abs(wz - 21.85) < 0.65) return true;
+      if ((Math.abs(wx + 21.85) < 0.65 || Math.abs(wx + 6.15) < 0.65) && Math.abs(wz - 16.0) > 2.9) return true;
+    }
     for (const fp of collisionFootprints) {
       if (
         wx >= fp.minX - 0.8 &&
@@ -2554,25 +2814,48 @@ export function createRealDistrictScene(
   };
 
   const isInsideBuilding = (pos: THREE.Vector3): string | null => {
-    if (!isSF || pos.y >= 19.5) return null;
-    const [lx, lz] = worldToFerryLocal(pos.x, pos.z);
-    if (lx > -55.5 && lx < 55.5 && lz > -42.2 && lz < 11.6) {
-      return "San Francisco Ferry Building \u00b7 Grand Nave";
+    if (isSF && pos.y < 19.5) {
+      const [lx, lz] = worldToFerryLocal(pos.x, pos.z);
+      if (lx > -55.5 && lx < 55.5 && lz > -42.2 && lz < 11.6) {
+        return "San Francisco Ferry Building \u00b7 Grand Nave";
+      }
+    }
+    if (isTokyo && pos.x > 7.2 && pos.x < 24.8 && pos.z > 1.2 && pos.z < 14.8 && pos.y < sampleTerrainY(16, 8) + 8.0) {
+      return "Shibuya Station Concourse Pavilion";
+    }
+    if (isLagos && pos.x > -21.8 && pos.x < -6.2 && pos.z > 10.2 && pos.z < 21.8 && pos.y < sampleTerrainY(-14, 16) + 7.5) {
+      return "Victoria Island Microgrid Control Pavilion";
     }
     return null;
+  };
+
+  const resolveWalkFn = (x: number, z: number, prevX: number, prevZ: number): [number, number] => {
+    const clampedX = THREE.MathUtils.clamp(x, -260, 175);
+    const clampedZ = THREE.MathUtils.clamp(z, -200, 260);
+    if (!isWalkBlocked(clampedX, clampedZ)) return [clampedX, clampedZ];
+    if (!isWalkBlocked(clampedX, prevZ)) return [clampedX, prevZ];
+    if (!isWalkBlocked(prevX, clampedZ)) return [prevX, clampedZ];
+    return [prevX, prevZ];
+  };
+
+  const buildEvTelemetry = (active: boolean): VehicleTelemetry => {
+    const whPerKm = evTripKm > 0.005 ? Math.round((evTotalKwhUsed * 1000) / evTripKm) : 148;
+    return {
+      active,
+      speedKmh: Math.round(Math.abs(evSpeedMs) * 3.6),
+      powerKw: Math.round(evPowerKw),
+      socPct: Number(evSocPct.toFixed(2)),
+      gradePct: Number(evGradePct.toFixed(1)),
+      tripKm: Number(evTripKm.toFixed(3)),
+      whPerKm,
+      regenActive: evRegenActive,
+    };
   };
 
   return {
     sampleTerrainY,
 
-    resolveWalkCollision: (x: number, z: number, prevX: number, prevZ: number): [number, number] => {
-      const clampedX = THREE.MathUtils.clamp(x, -260, 175);
-      const clampedZ = THREE.MathUtils.clamp(z, -200, 260);
-      if (!isWalkBlocked(clampedX, clampedZ)) return [clampedX, clampedZ];
-      if (!isWalkBlocked(clampedX, prevZ)) return [clampedX, prevZ];
-      if (!isWalkBlocked(prevX, clampedZ)) return [prevX, clampedZ];
-      return [prevX, prevZ];
-    },
+    resolveWalkCollision: resolveWalkFn,
 
     isInsideBuilding,
 
@@ -2622,7 +2905,14 @@ export function createRealDistrictScene(
     getWaypointPose: (idx: number) => {
       const wp = routeWps[idx];
       if (!wp) return null;
-      const lookYOff = wp.id === "wp_ferry_nave_interior" ? 2.4 : isSF && idx <= 2 ? 18.0 : 4.5;
+      const lookYOff =
+        wp.id === "wp_ferry_nave_interior"
+          ? 3.2
+          : wp.id.endsWith("_interior")
+          ? 2.1
+          : isSF && idx <= 2
+          ? 18.0
+          : 4.5;
       return {
         waypoint: wp,
         pos: new THREE.Vector3(wp.pos_m[0], sampleTerrainY(wp.pos_m[0], wp.pos_m[1]) + 1.77, wp.pos_m[1]),
@@ -2643,6 +2933,138 @@ export function createRealDistrictScene(
         }
       }
       return best;
+    },
+
+    getVehicleExitPose: () => {
+      const sideX = Math.cos(evHeading);
+      const sideZ = -Math.sin(evHeading);
+      const [ex, ez] = resolveWalkFn(evX + sideX * 2.4, evZ + sideZ * 2.4, evX, evZ);
+      const ey = sampleTerrainY(ex, ez) + 1.77;
+      return {
+        pos: new THREE.Vector3(ex, ey, ez),
+        look: new THREE.Vector3(ex + Math.sin(evHeading) * 8, ey - 0.1, ez + Math.cos(evHeading) * 8),
+      };
+    },
+
+    getVehicleTelemetry: (active: boolean) => buildEvTelemetry(active),
+
+    updateDriveVehicle: ({ dt, throttle, brake, steer, handbrake, weather, camera, controls }) => {
+      const mass = 1840.0;
+      const mEff = 1.04 * mass;
+      const cd = 0.22;
+      const area = 2.22;
+      const cRr = 0.0085;
+      const pMaxW = 280_000;
+      const mu = weather === "snow" ? 0.38 : weather === "rain" ? 0.58 : 0.92;
+      const g0 = 9.80665;
+      const rho = 1.225;
+
+      const fwdX = Math.sin(evHeading);
+      const fwdZ = Math.cos(evHeading);
+      const hFront = sampleTerrainY(evX + fwdX * 2.0, evZ + fwdZ * 2.0);
+      const hBack = sampleTerrainY(evX - fwdX * 2.0, evZ - fwdZ * 2.0);
+      const gradeRad = Math.atan2(hFront - hBack, 4.0);
+      evGradePct = Math.tan(gradeRad) * 100.0;
+
+      const vAbs = Math.abs(evSpeedMs);
+      const fAero = 0.5 * rho * cd * area * evSpeedMs * vAbs;
+      const fRoll = evSpeedMs === 0 ? 0 : Math.sign(evSpeedMs) * cRr * mass * g0 * Math.cos(gradeRad);
+      const fGrade = mass * g0 * Math.sin(gradeRad);
+      const fMaxGrip = mu * mass * g0;
+
+      let fDrive = 0;
+      evRegenActive = false;
+      if (handbrake) {
+        fDrive = -Math.sign(evSpeedMs || 1) * Math.min(fMaxGrip, 11000);
+        evPowerKw = 0;
+      } else if (throttle > 0) {
+        const motorCap = Math.min(fMaxGrip, 6800, pMaxW / Math.max(vAbs, 3.0));
+        fDrive = throttle * motorCap;
+        evPowerKw = (fDrive * vAbs) / (0.9 * 1000) + 1.2;
+      } else if (brake > 0) {
+        if (evSpeedMs > 0.6) {
+          const regenForce = Math.min(fMaxGrip * 0.72, 6200 * brake);
+          fDrive = -regenForce;
+          evRegenActive = true;
+          evPowerKw = -((regenForce * evSpeedMs * 0.72) / 1000);
+        } else {
+          fDrive = -brake * Math.min(fMaxGrip * 0.55, 3400);
+          evPowerKw = evSpeedMs < -0.1 ? (Math.abs(fDrive * evSpeedMs) / 1000) + 1.0 : 1.0;
+        }
+      } else {
+        if (evSpeedMs > 1.0) {
+          fDrive = -420;
+          evRegenActive = true;
+          evPowerKw = -((420 * evSpeedMs * 0.65) / 1000);
+        } else {
+          evPowerKw = 0.6;
+        }
+      }
+
+      const fNet = fDrive - fAero - fRoll - fGrade;
+      evSpeedMs = THREE.MathUtils.clamp(evSpeedMs + (fNet / mEff) * dt, -6.5, 33.3);
+      if (throttle === 0 && brake === 0 && Math.abs(evSpeedMs) < 0.14 && Math.abs(evGradePct) < 2.0) {
+        evSpeedMs = 0;
+      }
+
+      // Smooth bicycle steering & return-to-center
+      const targetSteer = steer * 0.44;
+      evSteerRad = THREE.MathUtils.lerp(evSteerRad, targetSteer, Math.min(1, dt * 8.5));
+      if (Math.abs(evSpeedMs) > 0.25) {
+        const wheelbase = 2.86;
+        const speedDamp = 1.0 / (1.0 + Math.pow(Math.abs(evSpeedMs) / 16.0, 2));
+        const yawRate = (evSpeedMs / wheelbase) * Math.tan(evSteerRad) * (0.45 + 0.55 * speedDamp);
+        evHeading += yawRate * dt;
+      }
+
+      const ds = evSpeedMs * dt;
+      const candX = evX + Math.sin(evHeading) * ds;
+      const candZ = evZ + Math.cos(evHeading) * ds;
+      const frontTipX = candX + Math.sin(evHeading) * 1.9;
+      const frontTipZ = candZ + Math.cos(evHeading) * 1.9;
+      if (isWalkBlocked(candX, candZ) || isWalkBlocked(frontTipX, frontTipZ)) {
+        const [rx, rz] = resolveWalkFn(candX, candZ, evX, evZ);
+        if (Math.hypot(rx - evX, rz - evZ) < 0.001) {
+          evSpeedMs *= -0.22;
+        } else {
+          evSpeedMs *= 0.65;
+        }
+        evX = rx;
+        evZ = rz;
+      } else {
+        evX = THREE.MathUtils.clamp(candX, -255, 170);
+        evZ = THREE.MathUtils.clamp(candZ, -195, 255);
+      }
+
+      const dKm = Math.abs(ds) / 1000.0;
+      evTripKm += dKm;
+      const dKwh = (evPowerKw * dt) / 3600.0;
+      evTotalKwhUsed += dKwh;
+      evSocPct = THREE.MathUtils.clamp(evSocPct - (dKwh / 75.0) * 100.0, 5.0, 99.5);
+
+      const evY = sampleTerrainY(evX, evZ) + 0.08;
+      playerEvGroup.position.set(evX, evY, evZ);
+      playerEvGroup.rotation.order = "YXZ";
+      playerEvGroup.rotation.set(-gradeRad, evHeading, -evSteerRad * Math.min(1, vAbs / 18) * 0.12);
+
+      evSteerFL.rotation.y = evSteerRad;
+      evSteerFR.rotation.y = evSteerRad;
+      const wheelSpin = ds / 0.34;
+      for (const wg of evWheelMeshes) {
+        wg.rotation.x += wheelSpin;
+      }
+      evBrakeMat.emissiveIntensity = brake > 0 || handbrake || evRegenActive ? 3.4 : 0.75;
+
+      // Smooth GTA-style 3rd-person trailing chase camera
+      const cFwdX = Math.sin(evHeading);
+      const cFwdZ = Math.cos(evHeading);
+      evCamDesired.set(evX - cFwdX * 7.6, evY + 2.85, evZ - cFwdZ * 7.6);
+      evLookDesired.set(evX + cFwdX * 5.0, evY + 1.35, evZ + cFwdZ * 5.0);
+      const camAlpha = 1 - Math.exp(-dt * 7.5);
+      camera.position.lerp(evCamDesired, camAlpha);
+      controls.target.lerp(evLookDesired, camAlpha);
+
+      return buildEvTelemetry(true);
     },
 
     setAudioEnabled: (on: boolean) => soundscape.setEnabled(on),
@@ -2703,6 +3125,9 @@ export function createRealDistrictScene(
       plazaNightLight.intensity = nightFactor * 38.0;
       if (ferryInteriorLight) {
         ferryInteriorLight.intensity = 14.0 + nightFactor * 22.0;
+      }
+      if (pavInteriorLight) {
+        pavInteriorLight.intensity = 10.0 + nightFactor * 18.0;
       }
 
       if (scene.fog instanceof THREE.Fog) {

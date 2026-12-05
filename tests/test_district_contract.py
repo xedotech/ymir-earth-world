@@ -45,6 +45,12 @@ def test_curated_district_snapshot_and_stations_pass_contract(featured: dict[str
         wp_ids = {w["id"] for w in snap["walk_route"]}
         assert "station_ferry_nave_structural" in station_ids
         assert "wp_ferry_nave_interior" in wp_ids
+    elif did == "tokyo_shibuya":
+        wp_ids = {w["id"] for w in snap["walk_route"]}
+        assert "wp_shibuya_pavilion_interior" in wp_ids
+    elif did == "lagos_victoria_island":
+        wp_ids = {w["id"] for w in snap["walk_route"]}
+        assert "wp_lagos_pavilion_interior" in wp_ids
 
     for station in snap["inspectable_stations"]:
         resp = client.post(
