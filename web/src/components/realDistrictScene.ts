@@ -1438,15 +1438,15 @@ export function createRealDistrictScene(
     // Split rooftop sign "PORT OF" (left of clock tower) & "SAN FRANCISCO" (right) matching real reference!
     const makeRoofSign = (txt: string, xOffset: number, widthM: number) => {
       const sc = document.createElement("canvas");
-      sc.width = 512;
+      sc.width = 1024;
       sc.height = 128;
       const sctx = sc.getContext("2d")!;
-      sctx.clearRect(0, 0, 512, 128);
+      sctx.clearRect(0, 0, 1024, 128);
       sctx.fillStyle = "#f4f1e6";
-      sctx.font = "700 62px Georgia, serif";
+      sctx.font = "700 66px Georgia, serif";
       sctx.textAlign = "center";
       sctx.textBaseline = "middle";
-      sctx.fillText(txt, 256, 68);
+      sctx.fillText(txt, 512, 68);
       const stex = new THREE.CanvasTexture(sc);
       stex.colorSpace = THREE.SRGBColorSpace;
       textures.push(stex);
@@ -1831,15 +1831,44 @@ export function createRealDistrictScene(
       });
     }
   } else {
-    for (let i = 0; i < 10; i++) {
-      carAgents.push({
-        start: new THREE.Vector2(-85, -24 + (i % 2) * 46),
-        end: new THREE.Vector2(85, -24 + (i % 2) * 46),
-        phase: i / 10,
-        speed: 8.5,
-        kind: "sedan",
-        color: vehicleColors[i % vehicleColors.length],
-      });
+    const drivableRoads = (twin.roads_typed || [])
+      .filter((r) =>
+        ["primary", "secondary", "tertiary", "trunk", "residential", "unclassified"].includes(r.highway) &&
+        r.points_m.length >= 2
+      )
+      .map((r) => {
+        const pStart = r.points_m[0];
+        const pEnd = r.points_m[r.points_m.length - 1];
+        const len = Math.hypot(pEnd[0] - pStart[0], pEnd[1] - pStart[1]);
+        return { pStart, pEnd, len };
+      })
+      .filter((s) => s.len >= 28)
+      .sort((a, b) => b.len - a.len);
+
+    if (drivableRoads.length > 0) {
+      for (let i = 0; i < 12; i++) {
+        const seg = drivableRoads[i % drivableRoads.length];
+        const rev = i % 2 === 1;
+        carAgents.push({
+          start: new THREE.Vector2(rev ? seg.pEnd[0] : seg.pStart[0], rev ? seg.pEnd[1] : seg.pStart[1]),
+          end: new THREE.Vector2(rev ? seg.pStart[0] : seg.pEnd[0], rev ? seg.pStart[1] : seg.pEnd[1]),
+          phase: (i * 0.23) % 1,
+          speed: 8.5 + (i % 3) * 1.4,
+          kind: i % 5 === 0 ? "bus" : i % 3 === 0 ? "van" : "sedan",
+          color: vehicleColors[i % vehicleColors.length],
+        });
+      }
+    } else {
+      for (let i = 0; i < 10; i++) {
+        carAgents.push({
+          start: new THREE.Vector2(-85, -24 + (i % 2) * 46),
+          end: new THREE.Vector2(85, -24 + (i % 2) * 46),
+          phase: i / 10,
+          speed: 8.5,
+          kind: "sedan",
+          color: vehicleColors[i % vehicleColors.length],
+        });
+      }
     }
   }
 
@@ -1931,6 +1960,21 @@ export function createRealDistrictScene(
   }
   const pedAgents: PedAgent[] = [];
   const pedPalette = [0x2b4156, 0x7c3b2f, 0x3b5946, 0x4b4a52, 0xc28a3a, 0x2a2f36, 0x627382, 0x8f6b4f];
+  const roadSegmentsForPeds = !isSF
+    ? (twin.roads_typed || [])
+        .filter((r) => r.points_m.length >= 2)
+        .map((r) => {
+          const pA = r.points_m[0];
+          const pB = r.points_m[r.points_m.length - 1];
+          const dx = pB[0] - pA[0];
+          const dz = pB[1] - pA[1];
+          const len = Math.hypot(dx, dz);
+          return { pA, pB, dx, dz, len, widthM: r.width_m || 7.0 };
+        })
+        .filter((s) => s.len >= 20)
+        .sort((a, b) => b.len - a.len)
+    : [];
+
   for (let i = 0; i < 34; i++) {
     let p0: THREE.Vector2;
     let p1: THREE.Vector2;
@@ -1951,6 +1995,14 @@ export function createRealDistrictScene(
         p0 = new THREE.Vector2(45 + sideOff, 15);
         p1 = new THREE.Vector2(115 + sideOff, 86);
       }
+    } else if (roadSegmentsForPeds.length > 0) {
+      const seg = roadSegmentsForPeds[i % roadSegmentsForPeds.length];
+      const side = i % 2 === 0 ? 1 : -1;
+      const offsetDist = Math.min(4.8, seg.widthM * 0.45 + 0.9);
+      const nx = (-seg.dz / seg.len) * side * offsetDist;
+      const nz = (seg.dx / seg.len) * side * offsetDist;
+      p0 = new THREE.Vector2(seg.pA[0] + nx, seg.pA[1] + nz);
+      p1 = new THREE.Vector2(seg.pB[0] + nx, seg.pB[1] + nz);
     } else {
       p0 = new THREE.Vector2(-40 + (i % 6) * 14, -20);
       p1 = new THREE.Vector2(-40 + (i % 6) * 14, 30);
@@ -1972,6 +2024,9 @@ export function createRealDistrictScene(
   // Pivot leg cleanly at the HIP (local y=0) hanging downward to -0.78m!
   const pedLegGeo = trackGeo(new THREE.CylinderGeometry(0.068, 0.056, 0.78, 6));
   pedLegGeo.translate(0, -0.39, 0);
+  // Pivot arm cleanly at shoulder (local y=0) hanging downward to -0.56m!
+  const pedArmGeo = trackGeo(new THREE.CylinderGeometry(0.052, 0.044, 0.56, 6));
+  pedArmGeo.translate(0, -0.28, 0);
 
   const pedTorsos = new THREE.InstancedMesh(
     pedTorsoGeo,
@@ -1993,10 +2048,25 @@ export function createRealDistrictScene(
     trackMat(new THREE.MeshStandardMaterial({ color: 0x242930, roughness: 0.85 })),
     pedAgents.length
   );
-  pedAgents.forEach((p, i) => pedTorsos.setColorAt(i, new THREE.Color(p.coatColor)));
+  const pedArmsL = new THREE.InstancedMesh(
+    pedArmGeo,
+    trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72 })),
+    pedAgents.length
+  );
+  const pedArmsR = new THREE.InstancedMesh(
+    pedArmGeo,
+    trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72 })),
+    pedAgents.length
+  );
+  pedAgents.forEach((p, i) => {
+    const coat = new THREE.Color(p.coatColor);
+    pedTorsos.setColorAt(i, coat);
+    pedArmsL.setColorAt(i, coat);
+    pedArmsR.setColorAt(i, coat);
+  });
   pedTorsos.castShadow = true;
-  root.add(pedTorsos, pedHeads, pedLegsL, pedLegsR);
-  instancedMeshes.push(pedTorsos, pedHeads, pedLegsL, pedLegsR);
+  root.add(pedTorsos, pedHeads, pedLegsL, pedLegsR, pedArmsL, pedArmsR);
+  instancedMeshes.push(pedTorsos, pedHeads, pedLegsL, pedLegsR, pedArmsL, pedArmsR);
 
   // --- 12. Camera-Following Weather Volume (Crisp Angled 3D Rain Streaks + Soft Snow/Dust/Fog Particles) ---
   const WEATHER_COUNT = 520;
@@ -2312,7 +2382,7 @@ export function createRealDistrictScene(
         }
       });
 
-      // 4. Animate Articulated Walking Pedestrians (Stride Cycle + Day/Night Activity Level)
+      // 4. Animate Articulated Walking Pedestrians (Stride Cycle + Swinging Arms + Day/Night Activity)
       pedAgents.forEach((p, i) => {
         // Hide half the crowd late at night for believable street rhythm
         const nightHidden = daylight < 0.18 && i % 2 === 1;
@@ -2324,6 +2394,8 @@ export function createRealDistrictScene(
           pedHeads.setMatrixAt(i, dummy.matrix);
           pedLegsL.setMatrixAt(i, dummy.matrix);
           pedLegsR.setMatrixAt(i, dummy.matrix);
+          pedArmsL.setMatrixAt(i, dummy.matrix);
+          pedArmsR.setMatrixAt(i, dummy.matrix);
           return;
         }
         const segLen = p.p0.distanceTo(p.p1) || 1;
@@ -2338,6 +2410,7 @@ export function createRealDistrictScene(
           : Math.atan2(p.p0.x - p.p1.x, p.p0.y - p.p1.y);
         const stride = Math.sin(t * 7.2 + i * 1.9) * 0.36;
 
+        dummy.rotation.order = "YXZ";
         dummy.position.set(px, py + Math.abs(stride) * 0.04, pz);
         dummy.rotation.set(0, heading, 0);
         dummy.scale.setScalar(1);
@@ -2355,11 +2428,27 @@ export function createRealDistrictScene(
         dummy.rotation.set(-stride, heading, 0);
         dummy.updateMatrix();
         pedLegsR.setMatrixAt(i, dummy.matrix);
+
+        // Swing arms opposite leg stride at shoulder height
+        const armY = py + Math.abs(stride) * 0.04 + 1.44;
+        const armOffX = Math.cos(heading) * 0.23;
+        const armOffZ = -Math.sin(heading) * 0.23;
+        dummy.position.set(px + armOffX, armY, pz + armOffZ);
+        dummy.rotation.set(-stride * 0.75, heading, 0);
+        dummy.updateMatrix();
+        pedArmsL.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(px - armOffX, armY, pz - armOffZ);
+        dummy.rotation.set(stride * 0.75, heading, 0);
+        dummy.updateMatrix();
+        pedArmsR.setMatrixAt(i, dummy.matrix);
       });
       pedTorsos.instanceMatrix.needsUpdate = true;
       pedHeads.instanceMatrix.needsUpdate = true;
       pedLegsL.instanceMatrix.needsUpdate = true;
       pedLegsR.instanceMatrix.needsUpdate = true;
+      pedArmsL.instanceMatrix.needsUpdate = true;
+      pedArmsR.instanceMatrix.needsUpdate = true;
 
       // 5. Animate Inspectable Solver Stations (Microgrid BESS Thermal LEDs + Spinning Wind Mast)
       if (anemometerRotor) {

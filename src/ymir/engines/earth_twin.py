@@ -18,8 +18,7 @@ from ymir.engines.environment import EARTH_LOCATIONS, custom_location
 LOGGER = logging.getLogger(__name__)
 
 _DATA_DIR = Path(__file__).resolve().parents[1] / "data"
-_SF_DISTRICT_PATH = _DATA_DIR / "sf_embarcadero_district.json"
-_SF_DISTRICT_CACHE: dict[str, Any] | None = None
+_CURATED_DISTRICT_CACHE: dict[str, dict[str, Any]] = {}
 
 OVERPASS_MIRRORS: tuple[str, ...] = (
     "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
@@ -50,10 +49,28 @@ FEATURED_DISTRICTS: list[dict[str, Any]] = [
         "radius_m": 340,
         "tagline": "1898 Ferry Building & Clock Tower, Harry Bridges Plaza, F-Market Streetcars, One Market, Hyatt Regency & Bayfront Microgrid",
     },
+    {
+        "district_id": "tokyo_shibuya",
+        "name": "Tokyo — Shibuya Crossing & Station Valley",
+        "lat": 35.6595,
+        "lon": 139.7004,
+        "radius_m": 300,
+        "tagline": "Shibuya Scramble Crossing, Hachiko Forecourt, Dogenzaka Incline DEM & 66 kV Urban Feeder",
+    },
+    {
+        "district_id": "lagos_victoria_island",
+        "name": "Lagos — Victoria Island Coastal District",
+        "lat": 6.4302,
+        "lon": 3.4196,
+        "radius_m": 320,
+        "tagline": "Ahmadu Bello Way Atlantic Coastline, Adeola Odeku Commercial Grid & Tropical 31°C LFP Microgrid",
+    },
 ]
 
 GLOBAL_PLACES: list[dict[str, Any]] = [
     {"name": "San Francisco — Embarcadero & Ferry Building, USA", "lat": 37.7953, "lon": -122.3942, "location_id": None, "district_id": "sf_embarcadero"},
+    {"name": "Tokyo — Shibuya Crossing & Station Valley, Japan", "lat": 35.6595, "lon": 139.7004, "location_id": "tokyo", "district_id": "tokyo_shibuya"},
+    {"name": "Lagos — Victoria Island Coastal District, Nigeria", "lat": 6.4302, "lon": 3.4196, "location_id": "lagos", "district_id": "lagos_victoria_island"},
     {"name": "London, UK", "lat": 51.5007, "lon": -0.1246, "location_id": "london"},
     {"name": "Tokyo, Japan", "lat": 35.6812, "lon": 139.7671, "location_id": "tokyo"},
     {"name": "New York, USA", "lat": 40.7061, "lon": -74.0088, "location_id": None},
@@ -83,13 +100,13 @@ _TILE_CACHE: dict[tuple[int, int, int], bytes] = {}
 _GEOCODE_CACHE: dict[str, list[dict[str, Any]]] = {}
 
 
-def _load_sf_district_snapshot() -> dict[str, Any] | None:
-    global _SF_DISTRICT_CACHE
-    if _SF_DISTRICT_CACHE is not None:
-        return copy.deepcopy(_SF_DISTRICT_CACHE)
-    if _SF_DISTRICT_PATH.exists():
-        _SF_DISTRICT_CACHE = json.loads(_SF_DISTRICT_PATH.read_text(encoding="utf-8"))
-        return copy.deepcopy(_SF_DISTRICT_CACHE)
+def _load_curated_district_snapshot(district_id: str) -> dict[str, Any] | None:
+    if district_id in _CURATED_DISTRICT_CACHE:
+        return copy.deepcopy(_CURATED_DISTRICT_CACHE[district_id])
+    snap_path = _DATA_DIR / f"{district_id}_district.json"
+    if snap_path.exists():
+        _CURATED_DISTRICT_CACHE[district_id] = json.loads(snap_path.read_text(encoding="utf-8"))
+        return copy.deepcopy(_CURATED_DISTRICT_CACHE[district_id])
     return None
 
 
@@ -146,7 +163,14 @@ def geocode_place(query: str) -> list[dict[str, Any]]:
     if ql in _GEOCODE_CACHE:
         return _GEOCODE_CACHE[ql]
 
-    local_hits = [p for p in GLOBAL_PLACES if ql in p["name"].lower() or (ql in {"embarcadero", "ferry building", "sf"} and p.get("district_id") == "sf_embarcadero")]
+    local_hits = [
+        p
+        for p in GLOBAL_PLACES
+        if ql in p["name"].lower()
+        or (ql in {"embarcadero", "ferry building", "sf"} and p.get("district_id") == "sf_embarcadero")
+        or (ql in {"shibuya", "scramble"} and p.get("district_id") == "tokyo_shibuya")
+        or (ql in {"victoria island", "ahmadu bello", "adeola odeku"} and p.get("district_id") == "lagos_victoria_island")
+    ]
     if local_hits:
         res = [{**h, "source": "ymir_atlas"} for h in local_hits[:5]]
         _GEOCODE_CACHE[ql] = res
@@ -207,7 +231,7 @@ def _synthetic_fallback_city_block(lat: float, lon: float) -> tuple[list[dict[st
                 "height_m": round(h, 1),
                 "min_height_m": 0.0,
                 "footprint_m2": area,
-                "rooftop_kwp": round(area * 0.13, 1),
+                "rooftop_kwp": 0.0,
                 "polygon_m": poly,
                 "center_m": [float(cx), float(cz)],
             }
@@ -249,24 +273,20 @@ def _fetch_live_weather(lat: float, lon: float, fallback_loc: Any) -> dict[str, 
         )
         if r_w.status_code == 200:
             wjson = r_w.json()
-            weather["elevation_m"] = round(float(wjson.get("elevation", weather["elevation_m"])), 1)
-            cur = wjson.get("current", {})
-            if "temperature_2m" in cur:
-                weather["ambient_temp_C"] = round(float(cur["temperature_2m"]), 2)
-            if "relative_humidity_2m" in cur:
-                weather["relative_humidity_pct"] = round(float(cur["relative_humidity_2m"]), 1)
-            if "wind_speed_10m" in cur:
-                weather["wind_speed_m_s"] = round(float(cur["wind_speed_10m"]) / 3.6, 2)
-            if "shortwave_radiation" in cur:
-                weather["shortwave_radiation_W_m2"] = round(float(cur["shortwave_radiation"]), 1)
-            if "surface_pressure" in cur:
-                weather["surface_pressure_hpa"] = round(float(cur["surface_pressure"]), 1)
-            if "precipitation" in cur:
-                weather["precipitation_mm"] = round(float(cur["precipitation"]), 2)
-            if "cloud_cover" in cur:
-                weather["cloud_cover_pct"] = round(float(cur["cloud_cover"]), 1)
-            weather["weather_live"] = True
-    except (httpx.HTTPError, ValueError, KeyError) as exc:
+            cur = wjson["current"]
+            current_weather = {
+                "ambient_temp_C": round(float(cur["temperature_2m"]), 2),
+                "relative_humidity_pct": round(float(cur["relative_humidity_2m"]), 1),
+                "wind_speed_m_s": round(float(cur["wind_speed_10m"]) / 3.6, 2),
+                "shortwave_radiation_W_m2": round(float(cur["shortwave_radiation"]), 1),
+                "surface_pressure_hpa": round(float(cur["surface_pressure"]), 1),
+                "precipitation_mm": round(float(cur["precipitation"]), 2),
+                "cloud_cover_pct": round(float(cur["cloud_cover"]), 1),
+            }
+            elevation = round(float(wjson.get("elevation", weather["elevation_m"])), 1)
+            if all(math.isfinite(v) for v in current_weather.values()) and math.isfinite(elevation):
+                weather.update(current_weather, elevation_m=elevation, weather_live=True)
+    except (httpx.HTTPError, TypeError, ValueError, KeyError) as exc:
         LOGGER.debug("Site twin Open-Meteo fallback: %s", exc)
     return weather
 
@@ -285,22 +305,32 @@ def _fetch_dem_grid(lat: float, lon: float, half_span_m: float = 240.0, grid_n: 
             lats.append(round(la, 6))
             lons.append(round(lo, 6))
     try:
-        r = httpx.get(
-            "https://api.open-meteo.com/v1/elevation",
-            params={"latitude": ",".join(str(x) for x in lats), "longitude": ",".join(str(x) for x in lons)},
-            timeout=4.5,
-        )
-        if r.status_code == 200:
-            vals = r.json().get("elevation", [])
-            if len(vals) == grid_n * grid_n:
-                return {
-                    "grid_n": grid_n,
-                    "width_m": round(half_span_m * 2.0, 2),
-                    "depth_m": round(half_span_m * 2.0, 2),
-                    "center_m": [0.0, 0.0],
-                    "elevation_m": [vals[i * grid_n : (i + 1) * grid_n] for i in range(grid_n)],
-                }
-    except (httpx.HTTPError, ValueError, KeyError) as exc:
+        vals: list[float] = []
+        chunk_size = 90
+        for start in range(0, len(lats), chunk_size):
+            r = httpx.get(
+                "https://api.open-meteo.com/v1/elevation",
+                params={
+                    "latitude": ",".join(str(x) for x in lats[start : start + chunk_size]),
+                    "longitude": ",".join(str(x) for x in lons[start : start + chunk_size]),
+                },
+                timeout=6.0,
+            )
+            if r.status_code != 200:
+                return None
+            chunk_vals = r.json().get("elevation", [])
+            if not isinstance(chunk_vals, list):
+                return None
+            vals.extend(float(v) for v in chunk_vals)
+        if len(vals) == grid_n * grid_n:
+            return {
+                "grid_n": grid_n,
+                "width_m": round(half_span_m * 2.0, 2),
+                "depth_m": round(half_span_m * 2.0, 2),
+                "center_m": [0.0, 0.0],
+                "elevation_m": [vals[i * grid_n : (i + 1) * grid_n] for i in range(grid_n)],
+            }
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
         LOGGER.debug("DEM grid fetch skipped: %s", exc)
     return None
 
@@ -311,9 +341,16 @@ def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) 
     lon = max(-180.0, min(180.0, float(lon)))
     rad = int(max(80, min(400, round(radius_m))))
 
-    # Check if targeting our curated flagship real-OSM+DEM San Francisco Embarcadero & Ferry Building district
-    is_sf_embarcadero = abs(lat - 37.7953) < 0.0045 and abs(lon - (-122.3942)) < 0.0055
-    cache_key = (37.7953, -122.3942, 340) if is_sf_embarcadero else (round(lat, 4), round(lon, 4), rad)
+    # Curated districts have fixed local projection origins; nearby pins resolve fresh via live OSM.
+    matched_featured = next(
+        (d for d in FEATURED_DISTRICTS if (round(lat, 4), round(lon, 4)) == (d["lat"], d["lon"])),
+        None,
+    )
+    cache_key = (
+        (matched_featured["lat"], matched_featured["lon"], matched_featured["radius_m"])
+        if matched_featured is not None
+        else (round(lat, 5), round(lon, 5), rad)
+    )
     if cache_key in _SITE_TWIN_CACHE:
         return _SITE_TWIN_CACHE[cache_key]
 
@@ -326,8 +363,8 @@ def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) 
     weather = _fetch_live_weather(lat, lon, base_loc)
     zoom = 16
 
-    if is_sf_embarcadero:
-        snap = _load_sf_district_snapshot()
+    if matched_featured is not None:
+        snap = _load_curated_district_snapshot(str(matched_featured["district_id"]))
         if snap is not None:
             tile_span_m, off_x, off_z = _tile_center_offset_m(snap["lat"], snap["lon"], zoom)
             buildings = snap["buildings"]
@@ -337,6 +374,7 @@ def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) 
                 **snap,
                 **weather,
                 "elevation_m": snap.get("elevation_m", weather["elevation_m"]),
+                "geometry_source": "curated_osm",
                 "building_count": len(buildings),
                 "road_count": len(snap.get("roads_typed", [])),
                 "total_rooftop_m2": total_rooftop_area,
@@ -349,7 +387,7 @@ def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) 
             _SITE_TWIN_CACHE[cache_key] = twin
             return twin
 
-    osm_live = False
+    geometry_source = "synthetic_preview"
     buildings: list[dict[str, Any]] = []
     roads: list[list[list[float]]] = []
     roads_typed: list[dict[str, Any]] = []
@@ -380,8 +418,13 @@ def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) 
                 headers={"User-Agent": "YmirWorld/1.0"},
                 timeout=7.0,
             )
-            if r_osm.status_code == 200 and r_osm.content.startswith(b"{"):
-                elements = r_osm.json().get("elements", [])
+            if r_osm.status_code == 200:
+                payload = r_osm.json()
+                elements = payload.get("elements") if isinstance(payload, dict) else None
+                if not isinstance(elements, list) or payload.get("remark"):
+                    continue
+
+                buildings, roads, roads_typed, trees = [], [], [], []
                 nodes: dict[int, tuple[float, float]] = {}
                 for el in elements:
                     if el.get("type") == "node" and "id" in el:
@@ -463,21 +506,24 @@ def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) 
                                 }
                             )
 
-                if buildings:
-                    osm_live = True
-                    break
-        except (httpx.HTTPError, ValueError, KeyError) as exc:
+                geometry_source = (
+                    "live_osm" if buildings or roads_typed or trees else "no_mapped_features"
+                )
+                break
+        except (httpx.HTTPError, TypeError, ValueError, KeyError) as exc:
             LOGGER.debug("Overpass mirror %s unavailable: %s", mirror, exc)
 
-    if not buildings:
+    mapped_buildings = buildings if geometry_source == "live_osm" else []
+    if geometry_source == "synthetic_preview":
         buildings, roads, roads_typed = _synthetic_fallback_city_block(lat, lon)
+        trees = []
 
     dem_grid = _fetch_dem_grid(lat, lon, half_span_m=float(rad), grid_n=5)
     tile_span_m, off_x, off_z = _tile_center_offset_m(lat, lon, zoom)
-    total_rooftop_area = round(sum(b["footprint_m2"] for b in buildings), 1)
-    total_rooftop_kwp = round(sum(b["rooftop_kwp"] for b in buildings), 1)
+    total_rooftop_area = round(sum(b["footprint_m2"] for b in mapped_buildings), 1)
+    total_rooftop_kwp = round(sum(b["rooftop_kwp"] for b in mapped_buildings), 1)
 
-    # Default inspectable site microgrid at clear spot near origin
+    # A design scenario can be attached only where the provider supplied building footprints.
     inspectable_stations = [
         {
             "id": "station_site_microgrid",
@@ -499,11 +545,34 @@ def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) 
                 "daily_load_kwh": max(30.0, min(900.0, round(total_rooftop_kwp * 0.85, 1))),
                 "chemistry": "lfp_cell",
             },
-            "description": "Local solar PV + LFP storage node sized directly from the site's OSM rooftop potential.",
+            "description": "Illustrative solar PV and storage design estimated from available OSM footprints.",
             "analytics_hint": "Runs pvlib solar irradiance + 720h blackout dispatch + PyBaMM LFP thermal aging.",
         }
-    ]
+    ] if mapped_buildings else []
 
+    walk_route = [
+        {"id": "wp_start", "label": "District Origin", "pos_m": [-16.0, 22.0], "look_m": [12.0, 12.0], "note": "Eye-level district entry."},
+    ]
+    if inspectable_stations:
+        walk_route.append(
+            {"id": "wp_station", "label": "District Microgrid Hub", "pos_m": [4.0, 16.0], "look_m": [14.0, 12.0], "note": "Inspect the illustrative microgrid design."}
+        )
+
+    geometry_notes = {
+        "live_osm": (
+            "Live OpenStreetMap Overpass API (ODbL)",
+            "Available OSM height and level tags are extruded with procedural facades. Missing heights are estimated.",
+        ),
+        "no_mapped_features": (
+            "Live OpenStreetMap Overpass API (ODbL)",
+            "The query returned no renderable buildings, roads or trees within the requested area.",
+        ),
+        "synthetic_preview": (
+            "Generated preview geometry",
+            "The map service could not provide a complete response. Buildings and streets shown here are illustrative.",
+        ),
+    }
+    geometry_provenance, geometry_limit = geometry_notes[geometry_source]
     twin = {
         "district_id": None,
         "name": f"GPS Site ({lat:.4f}°, {lon:.4f}°)",
@@ -511,8 +580,9 @@ def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) 
         "lon": round(lon, 5),
         "radius_m": rad,
         **weather,
-        "osm_live": osm_live,
-        "osm_attribution": "OpenStreetMap contributors (ODbL)" if osm_live else "Synthetic fallback block (Overpass unavailable)",
+        "geometry_source": geometry_source,
+        "osm_live": geometry_source == "live_osm",
+        "osm_attribution": geometry_provenance,
         "dem_attribution": "Copernicus GLO-90 DEM via Open-Meteo" if dem_grid else "Flat sea-level fallback",
         "imagery_attribution": "ESRI World Imagery Aerial Orthophoto (zoom 16)",
         "material_attribution": "CC0 1.0 Poly Haven PBR + original procedural facades",
@@ -531,16 +601,13 @@ def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) 
         "piers": [],
         "coastline": [],
         "trees": trees,
-        "walk_route": [
-            {"id": "wp_start", "label": "District Origin", "pos_m": [-16.0, 22.0], "look_m": [12.0, 12.0], "note": "Eye-level district entry."},
-            {"id": "wp_station", "label": "District Microgrid Hub", "pos_m": [4.0, 16.0], "look_m": [14.0, 12.0], "note": "Inspectable microgrid hub."},
-        ],
+        "walk_route": walk_route,
         "inspectable_stations": inspectable_stations,
         "approximations": [
             {
                 "layer": "Building Footprints",
-                "source": "Live OpenStreetMap Overpass API (ODbL)" if osm_live else "Deterministic synthetic block fallback",
-                "approximation": "OSM height/level tags extruded with archetype-matched procedural facades.",
+                "source": geometry_provenance,
+                "approximation": geometry_limit,
             },
             {
                 "layer": "Terrain & Imagery",
@@ -550,7 +617,8 @@ def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) 
         ],
         "fetched_at_utc": datetime.now(UTC).isoformat(),
     }
-    _SITE_TWIN_CACHE[cache_key] = twin
+    if geometry_source != "synthetic_preview":
+        _SITE_TWIN_CACHE[cache_key] = twin
     return twin
 
 

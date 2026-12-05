@@ -3,6 +3,8 @@
 **Fail virtually, ship once.**
 *An interactive 1:1 meter 3D real-world district twin and scientific R&D operating system backed by 23 real numerical solvers, an append-only SHA-256 Claim Ledger, a public Reality-Gap Meter, Multi-Scale Coupled Physics DAGs, Live HIL/IoT Telemetry, EPC Quote Underwriting, and tamper-evident Proof Packs.*
 
+See [Ymir World completion criteria](docs/WORLD_SCOPE.md) for the full scope and the evidence required to expand coverage beyond the reference district.
+
 ## Core Guarantee
 **The AI never authors a number.** Every numeric claim is produced by a real scientific solver, a cited physical constant (`pint` units + uncertainty), or a timestamped empirical dataset—verified against conservation, convergence, and validity-envelope checks, then hashed (SHA-256) into an append-only Claim Ledger (SQLite WAL or PostgreSQL 16).
 

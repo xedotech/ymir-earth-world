@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
+import * as THREE from "three";
 import "cesium/Build/Cesium/Widgets/widgets.css";
 import type {
   InspectableStation,
@@ -9,6 +10,7 @@ import type {
   RealEarthSiteTwin,
 } from "../types";
 export type { PhotorealisticPreset, PhotorealisticQuality };
+import { DistrictSoundscape } from "./spatialAudio";
 import {
   createStationPinSvgDataUrl,
   DEFAULT_GOOGLE_3D_TILES_ASSET_ID,
@@ -32,6 +34,10 @@ interface PhotorealisticDistrictViewportProps {
   assetId?: number;
   sunHour: number;
   sseQuality?: PhotorealisticQuality;
+  walkMode?: boolean;
+  onToggleWalkMode?: () => void;
+  audioEnabled?: boolean;
+  effectiveWeather?: "clear" | "rain" | "fog" | "dust" | "snow";
   selectedStationId: string | null;
   onInspectStation: (station: InspectableStation) => void;
   onDiagnosticsChange: (diag: PhotorealisticDiagnostics) => void;
@@ -89,6 +95,10 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
   assetId = DEFAULT_GOOGLE_3D_TILES_ASSET_ID,
   sunHour,
   sseQuality = "balanced",
+  walkMode = false,
+  onToggleWalkMode,
+  audioEnabled = false,
+  effectiveWeather = "clear",
   selectedStationId,
   onInspectStation,
   onDiagnosticsChange,
@@ -101,6 +111,7 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
   const creditContainerRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<Cesium.Viewer | null>(null);
   const tilesetRef = useRef<Cesium.Cesium3DTileset | null>(null);
+  const soundscapeRef = useRef<DistrictSoundscape | null>(null);
   const stationEntitiesRef = useRef<
     Map<
       string,
@@ -117,16 +128,24 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
   const callbacksRef = useRef({
     onInspectStation,
     onDiagnosticsChange,
+    onToggleWalkMode,
     selectedStationId,
     sunHour,
     sseQuality,
+    walkMode,
+    audioEnabled,
+    effectiveWeather,
   });
   callbacksRef.current = {
     onInspectStation,
     onDiagnosticsChange,
+    onToggleWalkMode,
     selectedStationId,
     sunHour,
     sseQuality,
+    walkMode,
+    audioEnabled,
+    effectiveWeather,
   };
 
   const siteKey = `${siteTwin.district_id ?? "gps"}:${siteTwin.lat.toFixed(5)}:${siteTwin.lon.toFixed(5)}:${siteTwin.inspectable_stations?.length ?? 0}`;
@@ -168,9 +187,47 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
     creditEl.innerHTML = "";
     Cesium.Ion.defaultAccessToken = "";
 
-    const isSF = siteTwin.district_id === "sf_embarcadero";
-    // WGS84 ellipsoidal ground baseline (SF geoid undulation is ~ -32 m, so 3 m MSL ≈ -29 m ellipsoidal).
-    const initialEllipsoidalGround = isSF ? -29.0 : siteTwin.elevation_m;
+    const districtId = siteTwin.district_id ?? "";
+    const isSF = districtId === "sf_embarcadero";
+    const isTokyo = districtId === "tokyo_shibuya";
+    const isLagos = districtId === "lagos_victoria_island";
+    // Approximate WGS84 ellipsoidal ground baselines accounting for regional geoid undulations.
+    const initialEllipsoidalGround = isSF
+      ? -29.0
+      : isTokyo
+      ? siteTwin.elevation_m + 36.0
+      : isLagos
+      ? siteTwin.elevation_m + 21.0
+      : siteTwin.elevation_m;
+
+    const soundscape = new DistrictSoundscape();
+    soundscape.setEnabled(Boolean(callbacksRef.current.audioEnabled));
+    soundscapeRef.current = soundscape;
+
+    const originEcef = Cesium.Cartesian3.fromDegrees(siteTwin.lon, siteTwin.lat, initialEllipsoidalGround);
+    const enuMat = Cesium.Transforms.eastNorthUpToFixedFrame(originEcef);
+    const enuEast = Cesium.Matrix4.getColumn(enuMat, 0, new Cesium.Cartesian4());
+    const enuNorth = Cesium.Matrix4.getColumn(enuMat, 1, new Cesium.Cartesian4());
+    const enuUp = Cesium.Matrix4.getColumn(enuMat, 2, new Cesium.Cartesian4());
+    const eastVec = new Cesium.Cartesian3(enuEast.x, enuEast.y, enuEast.z);
+    const northVec = new Cesium.Cartesian3(enuNorth.x, enuNorth.y, enuNorth.z);
+    const upVec = new Cesium.Cartesian3(enuUp.x, enuUp.y, enuUp.z);
+    const mPerDegLat = 111_320.0;
+    const mPerDegLon = 111_320.0 * Math.max(0.15, Math.cos((siteTwin.lat * Math.PI) / 180));
+    const stationZero = siteTwin.inspectable_stations?.[0];
+    const audioBessPos = new THREE.Vector3(
+      stationZero?.pos_m[0] ?? 20,
+      2.0,
+      stationZero?.pos_m[1] ?? 10
+    );
+    const audioBayPos = new THREE.Vector3(isSF ? 165 : 140, 0.0, isSF ? -20 : 80);
+    const audioClockPos = new THREE.Vector3(isSF ? 52 : 0, isSF ? 45 : 28, isSF ? -15 : 0);
+    const audioTramPos = new THREE.Vector3(0, 1.5, 0);
+    const audioTrafficPos = new THREE.Vector3(10, 1.0, 10);
+    const audioCamPos = new THREE.Vector3(0, 18, 0);
+    const audioCamFwd = new THREE.Vector3(0, 0, -1);
+    const audioCamUp = new THREE.Vector3(0, 1, 0);
+    const startAudioPerfMs = performance.now();
 
     let fatalError: string | null = null;
     let lastTileError: string | null = null;
@@ -244,8 +301,8 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
       let targetLat = siteTwin.lat;
       let targetLon = siteTwin.lon;
       let targetHeight = initialEllipsoidalGround + 12.0;
-      let headingDeg = 35;
-      let pitchDeg = -24;
+      let headingDeg = 225;
+      let pitchDeg = -22;
       let rangeM = 260;
 
       if (isSF) {
@@ -271,6 +328,50 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
           headingDeg = 236;
           pitchDeg = -20;
           rangeM = 295;
+        }
+      } else if (isTokyo) {
+        if (preset === "street_plaza") {
+          headingDeg = 325;
+          pitchDeg = -6;
+          rangeM = 78;
+        } else if (preset === "bay_bridge") {
+          headingDeg = 135;
+          pitchDeg = -32;
+          rangeM = 360;
+        } else {
+          targetHeight = initialEllipsoidalGround + 22.0;
+          headingDeg = 315;
+          pitchDeg = -22;
+          rangeM = 285;
+        }
+      } else if (isLagos) {
+        if (preset === "street_plaza") {
+          headingDeg = 90;
+          pitchDeg = -6;
+          rangeM = 85;
+        } else if (preset === "bay_bridge") {
+          headingDeg = 35;
+          pitchDeg = -30;
+          rangeM = 380;
+        } else {
+          targetHeight = initialEllipsoidalGround + 18.0;
+          headingDeg = 215;
+          pitchDeg = -20;
+          rangeM = 310;
+        }
+      } else {
+        if (preset === "street_plaza") {
+          headingDeg = 45;
+          pitchDeg = -7;
+          rangeM = 85;
+        } else if (preset === "bay_bridge") {
+          headingDeg = 135;
+          pitchDeg = -32;
+          rangeM = 360;
+        } else {
+          headingDeg = 225;
+          pitchDeg = -22;
+          rangeM = 260;
         }
       }
 
@@ -444,7 +545,7 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
         const target = Cesium.Cartesian3.fromDegrees(coords.lon, coords.lat, coords.h + 6.0);
         viewer.camera.flyToBoundingSphere(new Cesium.BoundingSphere(target, 28), {
           offset: new Cesium.HeadingPitchRange(
-            Cesium.Math.toRadians(isSF ? 236 : 42),
+            Cesium.Math.toRadians(isSF ? 236 : isTokyo ? 315 : isLagos ? 215 : 42),
             Cesium.Math.toRadians(-22),
             118
           ),
@@ -499,6 +600,11 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
       };
       const onKeyDown = (ev: KeyboardEvent) => {
         if (isTextInputFocused()) return;
+        if (ev.code === "KeyF" && !ev.repeat) {
+          ev.preventDefault();
+          callbacksRef.current.onToggleWalkMode?.();
+          return;
+        }
         pressedKeys.add(ev.code);
       };
       const onKeyUp = (ev: KeyboardEvent) => {
@@ -517,8 +623,9 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
         pressedKeys.clear();
       };
 
-      // Per-frame tile visibility, keyboard flight & attribution audit listeners.
+      // Per-frame tile visibility, keyboard street-walk/flight, spatial audio & attribution audit.
       let lastFrameTimeMs = performance.now();
+      let lastWalkSampleMs = 0;
       removePreRender = viewer.scene.preRender.addEventListener(() => {
         frameVisibleContentTiles = 0;
         frameVisibleTriangles = 0;
@@ -529,15 +636,89 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
         if (viewer && !viewer.isDestroyed() && pressedKeys.size > 0 && !isTextInputFocused()) {
           const carto = viewer.camera.positionCartographic;
           const heightAboveGround = carto ? Math.max(2, carto.height - initialEllipsoidalGround) : 40;
+          const isWalk = Boolean(callbacksRef.current.walkMode);
           const boost = pressedKeys.has("ShiftLeft") || pressedKeys.has("ShiftRight") ? 2.5 : 1.0;
-          const step = Math.max(12, Math.min(180, heightAboveGround * 0.55)) * boost * dt;
+          const step = isWalk
+            ? (boost > 1.0 ? 14.0 : 5.5) * dt
+            : Math.max(12, Math.min(180, heightAboveGround * 0.55)) * boost * dt;
 
           if (pressedKeys.has("KeyW") || pressedKeys.has("ArrowUp")) viewer.camera.moveForward(step);
           if (pressedKeys.has("KeyS") || pressedKeys.has("ArrowDown")) viewer.camera.moveBackward(step);
           if (pressedKeys.has("KeyA") || pressedKeys.has("ArrowLeft")) viewer.camera.moveLeft(step);
           if (pressedKeys.has("KeyD") || pressedKeys.has("ArrowRight")) viewer.camera.moveRight(step);
-          if (pressedKeys.has("KeyQ")) viewer.camera.moveUp(step * 0.7);
-          if (pressedKeys.has("KeyE")) viewer.camera.moveDown(step * 0.7);
+          if (!isWalk) {
+            if (pressedKeys.has("KeyQ")) viewer.camera.moveUp(step * 0.7);
+            if (pressedKeys.has("KeyE")) viewer.camera.moveDown(step * 0.7);
+          } else if (nowMs - lastWalkSampleMs > 400) {
+            lastWalkSampleMs = nowMs;
+            const movedCarto = viewer.camera.positionCartographic;
+            if (movedCarto) {
+              const clampedH = viewer.scene.sampleHeight(movedCarto);
+              if (typeof clampedH === "number" && Number.isFinite(clampedH)) {
+                viewer.camera.setView({
+                  destination: Cesium.Cartesian3.fromRadians(
+                    movedCarto.longitude,
+                    movedCarto.latitude,
+                    clampedH + 2.2
+                  ),
+                  orientation: {
+                    heading: viewer.camera.heading,
+                    pitch: viewer.camera.pitch,
+                    roll: viewer.camera.roll,
+                  },
+                });
+              }
+            }
+          }
+        }
+
+        if (viewer && !viewer.isDestroyed()) {
+          const camCarto = viewer.camera.positionCartographic;
+          if (camCarto) {
+            audioCamPos.set(
+              (Cesium.Math.toDegrees(camCarto.longitude) - siteTwin.lon) * mPerDegLon,
+              Math.max(0.5, camCarto.height - initialEllipsoidalGround),
+              -(Cesium.Math.toDegrees(camCarto.latitude) - siteTwin.lat) * mPerDegLat
+            );
+          }
+          const dirWC = viewer.camera.directionWC;
+          const upWC = viewer.camera.upWC;
+          audioCamFwd
+            .set(
+              Cesium.Cartesian3.dot(dirWC, eastVec),
+              Cesium.Cartesian3.dot(dirWC, upVec),
+              -Cesium.Cartesian3.dot(dirWC, northVec)
+            )
+            .normalize();
+          audioCamUp
+            .set(
+              Cesium.Cartesian3.dot(upWC, eastVec),
+              Cesium.Cartesian3.dot(upWC, upVec),
+              -Cesium.Cartesian3.dot(upWC, northVec)
+            )
+            .normalize();
+          const tSec = (nowMs - startAudioPerfMs) / 1000;
+          audioTramPos.set(Math.sin(tSec * 0.35) * 40, 1.5, Math.cos(tSec * 0.35) * 20);
+          audioTrafficPos.set(Math.cos(tSec * 0.5) * 28, 1.0, Math.sin(tSec * 0.5) * 28);
+          const daylight = Math.max(
+            0,
+            Math.min(1, Math.sin(((callbacksRef.current.sunHour - 6) / 12) * Math.PI))
+          );
+          soundscape.update({
+            cameraPos: audioCamPos,
+            cameraForward: audioCamFwd,
+            cameraUp: audioCamUp,
+            tramPos: audioTramPos,
+            bessPos: audioBessPos,
+            bayPos: audioBayPos,
+            trafficPos: audioTrafficPos,
+            clockTowerPos: audioClockPos,
+            daylight,
+            weather: callbacksRef.current.effectiveWeather ?? "clear",
+            windSpeedMs: siteTwin.wind_speed_m_s ?? 4.5,
+            bessLoadNorm: 0.45,
+            timeSec: tSec,
+          });
         }
       });
 
@@ -687,6 +868,8 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
       }
       resetViewRef.current = null;
       tilesetRef.current = null;
+      soundscape.dispose();
+      soundscapeRef.current = null;
       stationEntitiesRef.current.clear();
       if (handler && !handler.isDestroyed()) {
         handler.destroy();
@@ -708,6 +891,55 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
     if (!ts || ts.isDestroyed()) return;
     ts.maximumScreenSpaceError = sseForQuality(sseQuality);
   }, [sseQuality]);
+
+  // Toggle 3D Spatial Soundscape in Photorealistic mode without rebuilding Viewer.
+  useEffect(() => {
+    soundscapeRef.current?.setEnabled(Boolean(audioEnabled));
+  }, [audioEnabled]);
+
+  // Enter Street-Level Eye-Height Walk Mode when walkMode switches ON.
+  useEffect(() => {
+    const v = viewerRef.current;
+    if (!v || v.isDestroyed() || !walkMode) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const carto = v.camera.positionCartographic;
+        const targetLon = carto ? Cesium.Math.toDegrees(carto.longitude) : siteTwin.lon;
+        const targetLat = carto ? Cesium.Math.toDegrees(carto.latitude) : siteTwin.lat;
+        const distDeg = Math.hypot(targetLat - siteTwin.lat, targetLon - siteTwin.lon);
+        const sampleLon = distDeg < 0.01 ? targetLon : siteTwin.lon;
+        const sampleLat = distDeg < 0.01 ? targetLat : siteTwin.lat;
+        const sampleCarto = Cesium.Cartographic.fromDegrees(sampleLon, sampleLat);
+        const sampled = await v.scene.sampleHeightMostDetailed([sampleCarto]);
+        if (cancelled || v.isDestroyed()) return;
+        const groundFallback =
+          siteTwin.district_id === "sf_embarcadero"
+            ? -29.0
+            : siteTwin.district_id === "tokyo_shibuya"
+            ? siteTwin.elevation_m + 36.0
+            : siteTwin.district_id === "lagos_victoria_island"
+            ? siteTwin.elevation_m + 21.0
+            : siteTwin.elevation_m;
+        const surfaceH =
+          sampled[0] && Number.isFinite(sampled[0].height) ? sampled[0].height : groundFallback;
+        v.camera.flyTo({
+          destination: Cesium.Cartesian3.fromDegrees(sampleLon, sampleLat, surfaceH + 2.2),
+          orientation: {
+            heading: v.camera.heading,
+            pitch: Cesium.Math.toRadians(-2),
+            roll: 0,
+          },
+          duration: 0.7,
+        });
+      } catch {
+        // Ignore if tileset isn't ready for street-level height sampling yet.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [walkMode, siteTwin.lat, siteTwin.lon, siteTwin.elevation_m, siteTwin.district_id]);
 
   // Sync Sun Hour lighting without rebuilding Cesium Viewer.
   useEffect(() => {

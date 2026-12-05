@@ -977,7 +977,15 @@ export const App: React.FC = () => {
 
   const simClockLabel = useMemo(() => {
     if (sceneId === "real_earth") {
-      return `${siteTwin?.district_id === "sf_embarcadero" ? "SF Embarcadero" : "Real Earth"} (${siteTwin?.lat.toFixed(4) ?? "37.7953"}°, ${siteTwin?.lon.toFixed(4) ?? "-122.3942"}°)`;
+      const distLabel =
+        siteTwin?.district_id === "sf_embarcadero"
+          ? "SF Embarcadero"
+          : siteTwin?.district_id === "tokyo_shibuya"
+          ? "Tokyo Shibuya"
+          : siteTwin?.district_id === "lagos_victoria_island"
+          ? "Lagos VI"
+          : "Real Earth";
+      return `${distLabel} (${siteTwin?.lat.toFixed(4) ?? "37.7953"}°, ${siteTwin?.lon.toFixed(4) ?? "-122.3942"}°)`;
     }
     if (sceneId === "microgrid") return `Year ${(timeProgress * 5).toFixed(2)} / 5.00`;
     if (sceneId === "ev_lab") return `Year ${(timeProgress * 10).toFixed(1)} / 10.0`;
@@ -1006,6 +1014,23 @@ export const App: React.FC = () => {
     if (currentLoc.dust_soiling_loss_pct >= 7 && currentLoc.relative_humidity_pct < 55) return "Dust";
     return "Breeze";
   }, [currentLoc, sceneId, siteTwin, weatherOverride]);
+
+  const effectiveWeather = useMemo<"clear" | "rain" | "fog" | "dust" | "snow">(() => {
+    if (!weatherEnabled) return "clear";
+    if (weatherOverride !== "auto") return weatherOverride;
+    if (sceneId === "real_earth" && siteTwin) {
+      if ((siteTwin.precipitation_mm ?? 0) >= 0.4) return "rain";
+      if (siteTwin.ambient_temp_C <= 4) return "snow";
+      if (siteTwin.relative_humidity_pct >= 82 && siteTwin.ambient_temp_C <= 19) return "fog";
+      if (siteTwin.relative_humidity_pct >= 78) return "rain";
+      return "clear";
+    }
+    if (!currentLoc || sceneId === "earth") return "clear";
+    if (currentLoc.ambient_temp_mean_C <= 10) return "snow";
+    if (currentLoc.relative_humidity_pct >= 76) return "rain";
+    if (currentLoc.dust_soiling_loss_pct >= 7 && currentLoc.relative_humidity_pct < 55) return "dust";
+    return "clear";
+  }, [weatherEnabled, weatherOverride, sceneId, siteTwin, currentLoc]);
 
   const sunClockText = useMemo(() => {
     const hh = Math.floor(sunHour) % 24;
@@ -1064,6 +1089,10 @@ export const App: React.FC = () => {
             assetId={photoAssetId}
             sunHour={sunHour}
             sseQuality={photoQuality}
+            walkMode={walkMode}
+            onToggleWalkMode={handleToggleWalkMode}
+            audioEnabled={audioEnabled}
+            effectiveWeather={effectiveWeather}
             selectedStationId={inspectedStation?.id ?? null}
             onInspectStation={handleInspectStation}
             onDiagnosticsChange={setPhotoDiag}
@@ -1172,47 +1201,37 @@ export const App: React.FC = () => {
             <div style={{ display: "inline-flex", flexWrap: "wrap", gap: 4, marginLeft: "auto" }}>
               {isPhotorealisticCanvasActive && (
                 <>
-                  {siteTwin?.district_id === "sf_embarcadero" ? (
-                    <>
-                      <button
-                        className="pill-btn"
-                        style={{ padding: "2px 7px", fontSize: 10 }}
-                        onClick={() => photoFlyToPresetRef.current?.("skyline")}
-                        title="Frame Ferry Building & Downtown SF Skyline"
-                        data-testid="btn-photo-preset-skyline"
-                      >
-                        <MapPin size={10} color="#4fd1e0" /> Skyline
-                      </button>
-                      <button
-                        className="pill-btn"
-                        style={{ padding: "2px 7px", fontSize: 10 }}
-                        onClick={() => photoFlyToPresetRef.current?.("street_plaza")}
-                        title="Eye-level plaza view looking up at the Ferry Building arches"
-                        data-testid="btn-photo-preset-street"
-                      >
-                        Street Plaza
-                      </button>
-                      <button
-                        className="pill-btn"
-                        style={{ padding: "2px 7px", fontSize: 10 }}
-                        onClick={() => photoFlyToPresetRef.current?.("bay_bridge")}
-                        title="Waterfront view toward the Bay Bridge suspension span"
-                        data-testid="btn-photo-preset-bay"
-                      >
-                        Bay Bridge
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      className="pill-btn"
-                      style={{ padding: "2px 7px", fontSize: 10 }}
-                      onClick={() => photoResetViewRef.current?.()}
-                      title="Recenter camera on the current district"
-                      data-testid="btn-photo-preset-skyline"
-                    >
-                      <MapPin size={10} color="#4fd1e0" /> Recenter
-                    </button>
-                  )}
+                  <button
+                    className="pill-btn"
+                    style={{ padding: "2px 7px", fontSize: 10 }}
+                    onClick={() => photoFlyToPresetRef.current?.("skyline")}
+                    title="Frame District Skyline"
+                    data-testid="btn-photo-preset-skyline"
+                  >
+                    <MapPin size={10} color="#4fd1e0" /> Skyline
+                  </button>
+                  <button
+                    className="pill-btn"
+                    style={{ padding: "2px 7px", fontSize: 10 }}
+                    onClick={() => photoFlyToPresetRef.current?.("street_plaza")}
+                    title="Eye-level street plaza angle"
+                    data-testid="btn-photo-preset-street"
+                  >
+                    Street Plaza
+                  </button>
+                  <button
+                    className="pill-btn"
+                    style={{ padding: "2px 7px", fontSize: 10 }}
+                    onClick={() => photoFlyToPresetRef.current?.("bay_bridge")}
+                    title={
+                      siteTwin?.district_id === "sf_embarcadero"
+                        ? "Waterfront view toward the Bay Bridge suspension span"
+                        : "Wide district aerial overview"
+                    }
+                    data-testid="btn-photo-preset-bay"
+                  >
+                    {siteTwin?.district_id === "sf_embarcadero" ? "Bay Bridge" : "Overview"}
+                  </button>
                   <button
                     className="pill-btn"
                     style={{ padding: "2px 7px", fontSize: 10 }}
@@ -1269,7 +1288,7 @@ export const App: React.FC = () => {
               ))}
               {isPhotorealisticCanvasActive && (
                 <span className="font-mono" style={{ fontSize: 9, color: "var(--ymir-cream-dim)", marginLeft: "auto" }}>
-                  Drag orbit · Scroll zoom · WASD/QE glide · Shift boost
+                  [F] Street Walk · WASD/QE glide · Shift boost · Sound
                 </span>
               )}
             </div>
@@ -1501,14 +1520,35 @@ export const App: React.FC = () => {
                           <Search size={12} /> Go
                         </button>
                       </div>
-                      <button
-                        className="pill-btn"
-                        style={{ marginTop: 5, padding: "4px 7px", fontSize: 10.5, justifyContent: "center" }}
-                        disabled={busy}
-                        onClick={() => handleLoadEarthPlace("San Francisco — Embarcadero & Ferry Building")}
-                      >
-                        <MapPin size={11} color="#4fd1e0" /> Featured: SF Embarcadero &amp; Ferry Building
-                      </button>
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 4, marginTop: 5 }}>
+                        <button
+                          className={`pill-btn ${siteTwin?.district_id === "sf_embarcadero" ? "primary" : ""}`}
+                          style={{ padding: "4px 5px", fontSize: 10, justifyContent: "center" }}
+                          disabled={busy}
+                          onClick={() => handleLoadEarthPlace("San Francisco — Embarcadero & Ferry Building")}
+                          data-testid="btn-district-sf"
+                        >
+                          SF Embarcadero
+                        </button>
+                        <button
+                          className={`pill-btn ${siteTwin?.district_id === "tokyo_shibuya" ? "primary" : ""}`}
+                          style={{ padding: "4px 5px", fontSize: 10, justifyContent: "center" }}
+                          disabled={busy}
+                          onClick={() => handleLoadEarthPlace("Tokyo — Shibuya Crossing & Station Valley")}
+                          data-testid="btn-district-tokyo"
+                        >
+                          Tokyo Shibuya
+                        </button>
+                        <button
+                          className={`pill-btn ${siteTwin?.district_id === "lagos_victoria_island" ? "primary" : ""}`}
+                          style={{ padding: "4px 5px", fontSize: 10, justifyContent: "center" }}
+                          disabled={busy}
+                          onClick={() => handleLoadEarthPlace("Lagos — Victoria Island Coastal District")}
+                          data-testid="btn-district-lagos"
+                        >
+                          Lagos VI
+                        </button>
+                      </div>
                     </div>
 
                     {/* Optional Localhost-Only Photorealistic 3D Tiles View (Cesium ion + Google Photorealistic 3D Tiles) */}
@@ -1653,10 +1693,10 @@ export const App: React.FC = () => {
                           )}
                         </div>
 
-                        {siteTwin.walk_route && siteTwin.walk_route.length > 0 && (
+                        {siteTwin.walk_route && siteTwin.walk_route.length > 1 && (
                           <div style={{ marginBottom: 8 }}>
                             <div className="control-label" style={{ marginBottom: 4 }}>
-                              <span>Ground-Level Route (260 m)</span>
+                              <span>{siteTwin.district_id === "sf_embarcadero" ? "Ground-Level Route (260 m)" : "Local waypoints"}</span>
                               <button
                                 className={`pill-btn ${autoWalk ? "primary" : ""}`}
                                 style={{ padding: "2px 7px", fontSize: 10 }}
@@ -2658,13 +2698,13 @@ export const App: React.FC = () => {
         <div className="studio-row">
           <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
             <button
-              className={`pill-btn ${walkMode && !isPhotorealisticCanvasActive ? "primary" : ""}`}
+              className={`pill-btn ${walkMode ? "primary" : ""}`}
               style={{ padding: "4px 7px", fontSize: 10.5 }}
               onClick={handleToggleWalkMode}
-              disabled={sceneId === "earth" || isPhotorealisticCanvasActive}
+              disabled={sceneId === "earth"}
               title={
                 isPhotorealisticCanvasActive
-                  ? "Use drag/wheel/right-drag in Photorealistic Cesium view, or switch to OSM Fallback for 1.65m Walk Mode"
+                  ? "Sample live 3D Tiles surface & walk at street level (Shortcut: F)"
                   : "Eye-Level Walk Mode (1.65m · Shortcut: F)"
               }
             >
@@ -2689,23 +2729,22 @@ export const App: React.FC = () => {
                   className={`pill-btn ${autoWalk ? "primary" : ""}`}
                   style={{ padding: "4px 7px", fontSize: 10.5 }}
                   onClick={handleToggleAutoWalk}
-                  disabled={isPhotorealisticCanvasActive}
+                  disabled={isPhotorealisticCanvasActive || (siteTwin?.walk_route?.length ?? 0) < 2}
                   title={
                     isPhotorealisticCanvasActive
                       ? "Switch to OSM Fallback for guided ground-level spline tour"
-                      : "Continuous Guided Ground-Level Embarcadero Walkthrough"
+                      : "Guided Ground-Level District Walkthrough"
                   }
                 >
                   {autoWalk ? <Pause size={11} /> : <Play size={11} />} {autoWalk ? "Stop Tour" : "Tour"}
                 </button>
                 <button
-                  className={`pill-btn ${audioEnabled && !isPhotorealisticCanvasActive ? "primary" : ""}`}
+                  className={`pill-btn ${audioEnabled ? "primary" : ""}`}
                   style={{ padding: "4px 7px", fontSize: 10.5 }}
-                  disabled={isPhotorealisticCanvasActive}
                   onClick={() => {
                     const next = !audioEnabled;
                     setAudioEnabled(next);
-                    showStudioToast(next ? "3D Spatial HRTF Soundscape ON (Bay, F-Tram, Rain, BESS 120Hz, Footsteps)" : "Spatial Audio muted");
+                    showStudioToast(next ? "3D Spatial HRTF Soundscape ON (Bay/Wind, Traffic, Weather, BESS 120Hz)" : "Spatial Audio muted");
                   }}
                   title={perfMetrics?.audioSummary || "Toggle 3D Spatial HRTF WebAudio Soundscape"}
                 >
