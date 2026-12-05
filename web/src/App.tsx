@@ -1578,8 +1578,12 @@ export const App: React.FC = () => {
             ? `WALK MODE (1.65m EYE LEVEL) · DRAG TO LOOK · WASD TO WALK · PRESS F TO EXIT`
             : `DRAG TO ORBIT · WASD TO FLY · F TO WALK · ${currentLoc ? `${currentLoc.name.toUpperCase()} (${currentLoc.ambient_temp_mean_C}°C · ${activeWeatherLabel.toUpperCase()})` : "EARTH"}`}
           {perfMetrics && perfMetrics.avgFps > 0 && (
-            <span className="perf-pill" title={`${perfMetrics.rendererName} · ${perfMetrics.drawCalls} draw calls · ${perfMetrics.triangles.toLocaleString()} tris`}>
-              {perfMetrics.avgFps} FPS ({perfMetrics.frameTimeMs}ms · {perfMetrics.drawCalls} DC)
+            <span
+              className="perf-pill"
+              data-testid="perf-pill"
+              title={`${perfMetrics.rendererName} · ${perfMetrics.drawCalls} draw calls · ${perfMetrics.triangles.toLocaleString()} tris`}
+            >
+              {perfMetrics.avgFps} FPS (P1 {perfMetrics.p1LowFps} · {perfMetrics.frameTimeMs}ms · {perfMetrics.drawCalls} DC · {Math.round(perfMetrics.triangles / 1000)}k tris)
             </span>
           )}
         </div>

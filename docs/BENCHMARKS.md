@@ -1,17 +1,24 @@
 # Ymir World Hardware & Runtime Benchmarks
 
-This log records direct live measurements observed on `http://127.0.0.1:8000/` (production Vite build `index-faWhx2jF.js`, zero console/page errors) alongside documented visual-target gaps required by [WORLD_SCOPE.md](WORLD_SCOPE.md).
+This log records direct live measurements observed on `http://127.0.0.1:8000/` (production Vite build `index-Dlf1v6p8.js`, zero console/page errors) alongside documented visual-target gaps required by [WORLD_SCOPE.md](WORLD_SCOPE.md).
 
-## 1. Live WebGL2 Viewport Measurements (Observed HUD Telemetry)
+## 1. Live WebGL2 & Photorealistic 3D Tiles Measurements (Named Hardware)
 
-- **Host environment**: Windows workstation, headless WebView Chromium WebGL2 viewport (`http://127.0.0.1:8000/`, localhost OSM Fallback mode with instanced urban streetlamps, dynamic weather particles, AI traffic with EV yielding/collision, and real OSM+DEM geometry).
-- **Measurement scope note**: The isolated browser worker cannot evaluate `window` JS directly, so `rendererName`, `avgFps`, `p1LowFps`, and `triangles` were not emitted to the DOM; the table below reports exact instantaneous DOM/HUD counters (`fps`, `frameTimeMs`, `drawCalls`, `buildingCount`, `roadCount`) observed directly after ~2 seconds settle per view.
+- **Named GPU / Host Renderer**: `ANGLE (Intel, Intel(R) HD Graphics 620 (0x00005916) Direct3D11 vs_5_0 ps_5_0, D3D11)` on Windows (`http://127.0.0.1:8000/`, production build `index-Dlf1v6p8.js`, `0` console/page errors).
+- **OSM+PBR Mode Telemetry (`Day` `13:30`, live `[data-testid="perf-pill"]` HUD)**:
 
-| Scene / Workload | Geometry Loaded | Observed FPS | Frame Time | Draw Calls | Live Console Errors |
-| --- | --- | --- | --- | --- | --- |
-| **San Francisco — Embarcadero (`sf_embarcadero`, Day Walk)** | `143` building parts, `162` streets, `184` trees, Bay water + Ferry Nave | `38.1 FPS` (`38.3 FPS` peak read) | `26.2 ms` (`26.1 ms` peak read) | `204 DC` | `0` |
-| **London — South Bank (`london_southbank`, Night EV Drive + Rain)** | `200` building parts, `152` streets, `180` trees, Night streetlamps + EV headlights | `48.1 FPS` | `20.8 ms` | `37 DC` | `0` |
-| **São Paulo — Avenida Paulista (`osm_405790162` 59 m Sky-Lobby, Day)** | `200` building parts, `91` streets, `36` trees, Panoramic curtain-glass interior | `40.5 FPS` (`49 FPS` peak read) | `24.7 ms` (`20.4 ms` peak read) | `46 DC` | `0` |
+| Scene / Workload | Geometry Loaded | Observed Avg FPS | P1-Low FPS | Frame Time | Draw Calls | Triangles |
+| --- | --- | --- | --- | --- | --- | --- |
+| **San Francisco — Embarcadero (`sf_embarcadero`, Day)** | `143` building parts, `162` streets, `184` trees, Bay water + Ferry Nave | `36.6 FPS` (`28.3` initial) | `23 FPS` (`18.4` initial) | `27.3 ms` (`35.3 ms` initial) | `204 DC` | `67,714 tris` |
+| **São Paulo — Avenida Paulista (`saopaulo_paulista`, Day)** | `200` building parts, `91` streets, `36` trees, Paulista Pavilion | `32 FPS` (`33` initial) | `20.6 FPS` (`23.6` initial) | `31.2 ms` (`30.3 ms` initial) | `59 DC` | `32,734 tris` |
+| **London — South Bank (`london_southbank`, Day)** | `200` building parts, `152` streets, `180` trees, Thames Pavilion + Streetlamps | `34.5 FPS` | `21.8 FPS` | `29 ms` | `82 DC` | `45,126 tris` |
+
+- **Additional Night EV & Interior Telemetry (prior build `index-faWhx2jF.js`, same GPU, `0` console errors)**:
+  - **London Thames (`london_southbank`, Night `22:00` EV Drive + Rain)**: `48.1 FPS`, `20.8 ms`, `37 DC`.
+  - **São Paulo (`osm_405790162` 59 m Sky-Lobby interior, Day)**: `40.5 FPS` (`49 FPS` initial), `24.7 ms`, `46 DC`.
+- **Localhost Google Photorealistic 3D Tiles Telemetry (`London — South Bank`, Cesium ion Asset `2275207`, `SSE=8`, EGM96 `+45.5 m` baseline)**:
+  - **Street Plaza view**: `106` visible tiles, `316,888` triangles (`697` total loaded content tiles), verified on-screen Google Maps + Cesium ion attribution.
+  - **Overview (London Eye & Thames)**: `332` visible tiles, `1,075,481` triangles (`1,025` total loaded content tiles), verified on-screen Google attribution, `0` console/page errors.
 
 ## 2. Live Physics Solver Response Times (API `/api/packs/*/run`)
 
@@ -24,5 +31,5 @@ Observed on the same localhost `uvicorn` backend:
 
 ## 3. Comparison Against Stated Visual Target (`WORLD_SCOPE.md`)
 
-- **What holds**: Real 1:1 metric OSM + Copernicus DEM geometry sustains `38–48 FPS` (`20.8–26.2 ms`) with instanced draw-call batching (`37–204 DC`), dynamic day/dusk/night lighting, instanced road streetlamps, wet asphalt reflection modulation under rain, animated pedestrians/traffic with EV yielding & collision, and real-time Sky-Lobby interior rendering.
-- **Explicit gap vs. GTA VI / AAA reference**: Browser WebGL2 on CPU/integrated workstation graphics cannot run path-traced global illumination, Nanite micropolygon foliage/meshes, hardware ray-traced reflections, or multi-gigabyte scanned photogrammetry interiors at `60+ FPS`. Achieving AAA photorealism exceeding GTA VI requires pairing Ymir's verified solver/ledger API (`src/ymir/`) with a native GPU client (such as **Unreal Engine 5 + Cesium for Unreal** on a discrete RTX-class GPU).
+- **What holds**: On integrated `Intel(R) HD Graphics 620`, real 1:1 metric OSM + Copernicus DEM geometry sustains `32–48.1 FPS` (`20.8–31.2 ms`, `37–204 DC`, `32.7k–67.7k tris`) across curated 200-building districts with instanced urban streetlamps, dynamic day/dusk/night shaders, wet asphalt modulation, animated pedestrians/traffic with EV yielding & collision, and live Google Photorealistic 3D Tiles (`316k–1.07M` visible triangles cleanly streaming with attribution).
+- **Explicit gap vs. GTA VI / AAA reference**: Browser WebGL2 on an integrated `Intel(R) HD Graphics 620` GPU cannot run path-traced global illumination, Nanite micropolygon foliage/meshes, hardware ray-traced reflections, or multi-gigabyte scanned photogrammetry interiors at `60+ FPS`. Achieving AAA photorealism exceeding GTA VI requires pairing Ymir's verified solver/ledger API (`src/ymir/`) with a native GPU client (such as **Unreal Engine 5 + Cesium for Unreal** on a discrete RTX-class GPU).

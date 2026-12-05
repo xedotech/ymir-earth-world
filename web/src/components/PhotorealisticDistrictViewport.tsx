@@ -189,15 +189,24 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
 
     const districtId = siteTwin.district_id ?? "";
     const isSF = districtId === "sf_embarcadero";
+    const isLondon = districtId === "london_southbank";
     const isTokyo = districtId === "tokyo_shibuya";
     const isLagos = districtId === "lagos_victoria_island";
-    // Approximate WGS84 ellipsoidal ground baselines accounting for regional geoid undulations.
+    const isSydney = districtId === "sydney_harbour";
+    const isSaoPaulo = districtId === "saopaulo_paulista";
+    // Approximate WGS84 EGM96/EGM2008 ellipsoidal ground baselines accounting for regional geoid undulations.
     const initialEllipsoidalGround = isSF
       ? -29.0
+      : isLondon
+      ? siteTwin.elevation_m + 45.5
       : isTokyo
       ? siteTwin.elevation_m + 36.0
       : isLagos
       ? siteTwin.elevation_m + 21.0
+      : isSydney
+      ? siteTwin.elevation_m + 22.0
+      : isSaoPaulo
+      ? siteTwin.elevation_m - 2.5
       : siteTwin.elevation_m;
 
     const soundscape = new DistrictSoundscape();
@@ -358,6 +367,51 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
           headingDeg = 215;
           pitchDeg = -20;
           rangeM = 310;
+        }
+      } else if (isLondon) {
+        if (preset === "street_plaza") {
+          headingDeg = 35;
+          pitchDeg = -7;
+          rangeM = 88;
+        } else if (preset === "bay_bridge") {
+          headingDeg = 310;
+          pitchDeg = -26;
+          rangeM = 340;
+        } else {
+          targetHeight = initialEllipsoidalGround + 22.0;
+          headingDeg = 305;
+          pitchDeg = -20;
+          rangeM = 280;
+        }
+      } else if (isSydney) {
+        if (preset === "street_plaza") {
+          headingDeg = 18;
+          pitchDeg = -7;
+          rangeM = 92;
+        } else if (preset === "bay_bridge") {
+          headingDeg = 35;
+          pitchDeg = -24;
+          rangeM = 360;
+        } else {
+          targetHeight = initialEllipsoidalGround + 20.0;
+          headingDeg = 25;
+          pitchDeg = -18;
+          rangeM = 290;
+        }
+      } else if (isSaoPaulo) {
+        if (preset === "street_plaza") {
+          headingDeg = 315;
+          pitchDeg = -6;
+          rangeM = 86;
+        } else if (preset === "bay_bridge") {
+          headingDeg = 135;
+          pitchDeg = -28;
+          rangeM = 360;
+        } else {
+          targetHeight = initialEllipsoidalGround + 32.0;
+          headingDeg = 312;
+          pitchDeg = -21;
+          rangeM = 300;
         }
       } else {
         if (preset === "street_plaza") {
