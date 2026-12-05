@@ -2679,6 +2679,15 @@ export function createRealDistrictScene(
   root.add(carBodies, carCabins, carHeads, carTails);
   instancedMeshes.push(carBodies, carCabins, carHeads, carTails);
 
+  const carLiveState = carAgents.map((a) => ({
+    u: a.phase,
+    x: THREE.MathUtils.lerp(a.start.x, a.end.x, a.phase),
+    z: THREE.MathUtils.lerp(a.start.y, a.end.y, a.phase),
+    heading: Math.atan2(a.end.x - a.start.x, a.end.y - a.start.y),
+    speedMult: 1.0,
+  }));
+  let evHornCooldown = 0;
+
   // Historic San Francisco F-Market & Wharves Vintage PCC Streetcars!
   const tramGroups: Array<{ group: THREE.Group; phase: number; dir: 1 | -1 }> = [];
   if (isSF) {
@@ -3743,12 +3752,20 @@ export function createRealDistrictScene(
         evHeading += yawRate * dt;
       }
 
+      evHornCooldown = Math.max(0, evHornCooldown - dt);
       const ds = evSpeedMs * dt;
       const candX = evX + Math.sin(evHeading) * ds;
       const candZ = evZ + Math.cos(evHeading) * ds;
       const frontTipX = candX + Math.sin(evHeading) * 1.9;
       const frontTipZ = candZ + Math.cos(evHeading) * 1.9;
-      if (isWalkBlocked(candX, candZ) || isWalkBlocked(frontTipX, frontTipZ)) {
+      const hitVehicle = carLiveState.some((st) => Math.hypot(candX - st.x, candZ - st.z) < 3.4);
+      if (hitVehicle) {
+        evSpeedMs *= -0.25;
+        if (evHornCooldown <= 0) {
+          soundscape.triggerHorn();
+          evHornCooldown = 1.5;
+        }
+      } else if (isWalkBlocked(candX, candZ) || isWalkBlocked(frontTipX, frontTipZ)) {
         const [rx, rz] = resolveWalkFn(candX, candZ, evX, evZ);
         if (Math.hypot(rx - evX, rz - evZ) < 0.001) {
           evSpeedMs *= -0.22;
@@ -3920,15 +3937,28 @@ export function createRealDistrictScene(
         ferryBoatGroup.rotation.y = -Math.PI * 0.5 + Math.cos(fPhase * Math.PI * 2) * 0.15;
       }
 
-      // 2. Animate Live Embarcadero Boulevard Vehicles
+      // 2. Animate Live Boulevard Vehicles with Proximity Braking / Yielding Ahead of Player EV
       const trafficScale = 0.45 + 0.55 * daylight;
       carAgents.forEach((a, i) => {
         const segLen = a.start.distanceTo(a.end) || 1;
-        const u = (a.phase + (t * a.speed * trafficScale) / segLen) % 1;
-        const cx = THREE.MathUtils.lerp(a.start.x, a.end.x, u);
-        const cz = THREE.MathUtils.lerp(a.start.y, a.end.y, u);
+        const st = carLiveState[i];
+        const dxEv = evX - st.x;
+        const dzEv = evZ - st.z;
+        const fwdSin = Math.sin(st.heading);
+        const fwdCos = Math.cos(st.heading);
+        const evAhead = dxEv * fwdSin + dzEv * fwdCos;
+        const evLat = dxEv * fwdCos - dzEv * fwdSin;
+        const targetMult = evAhead > 0.5 && evAhead < 12.5 && Math.abs(evLat) < 2.8 ? 0.0 : 1.0;
+        st.speedMult = THREE.MathUtils.lerp(st.speedMult, targetMult, Math.min(1, dt * 6.0));
+        st.u = (st.u + (dt * a.speed * trafficScale * st.speedMult) / segLen) % 1;
+
+        const cx = THREE.MathUtils.lerp(a.start.x, a.end.x, st.u);
+        const cz = THREE.MathUtils.lerp(a.start.y, a.end.y, st.u);
         const cy = sampleTerrainY(cx, cz) + 0.07;
         const heading = Math.atan2(a.end.x - a.start.x, a.end.y - a.start.y);
+        st.x = cx;
+        st.z = cz;
+        st.heading = heading;
         const sx = a.kind === "bus" ? 1.32 : 1.0;
         const sy = a.kind === "bus" ? 2.15 : a.kind === "van" ? 1.45 : 1.0;
         const sz = a.kind === "bus" ? 2.45 : a.kind === "van" ? 1.18 : 1.0;

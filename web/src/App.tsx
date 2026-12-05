@@ -132,7 +132,9 @@ export const App: React.FC = () => {
   const [inspectedStation, setInspectedStation] = useState<InspectableStation | null>(null);
   const [selectedBuilding, setSelectedBuilding] = useState<BuildingFootprint | null>(null);
   const [enteredBuilding, setEnteredBuilding] = useState<BuildingFootprint | null>(null);
-  const [buildingMaterialId, setBuildingMaterialId] = useState<"steel_304" | "al6061_frame" | "ti_6al4v">("steel_304");
+  const [buildingMaterialId, setBuildingMaterialId] = useState<
+    "steel_304" | "al6061_frame" | "ti_6al4v" | "reinforced_concrete_c40" | "cfrp_t800" | "glulam_timber_gl28"
+  >("steel_304");
   const [showApprox, setShowApprox] = useState<boolean>(false);
   const [customModelUrl, setCustomModelUrl] = useState<string | null>(null);
   const [customModelName, setCustomModelName] = useState<string>("");
@@ -1057,7 +1059,16 @@ export const App: React.FC = () => {
   );
 
   const handleInspectBuildingFea = useCallback(
-    async (b: BuildingFootprint, matOverride?: "steel_304" | "al6061_frame" | "ti_6al4v") => {
+    async (
+      b: BuildingFootprint,
+      matOverride?:
+        | "steel_304"
+        | "al6061_frame"
+        | "ti_6al4v"
+        | "reinforced_concrete_c40"
+        | "cfrp_t800"
+        | "glulam_timber_gl28"
+    ) => {
       if (!siteTwin) return;
       const matId = matOverride || buildingMaterialId;
       const label = b.name || `OSM ${b.archetype || "Building"} (${b.id})`;
@@ -1221,6 +1232,10 @@ export const App: React.FC = () => {
           ? "Tokyo Shibuya"
           : siteTwin?.district_id === "lagos_victoria_island"
           ? "Lagos VI"
+          : siteTwin?.district_id === "sydney_harbour"
+          ? "Sydney Harbour"
+          : siteTwin?.district_id === "saopaulo_paulista"
+          ? "São Paulo"
           : "Real Earth";
       return `${distLabel} (${siteTwin?.lat.toFixed(4) ?? "37.7953"}°, ${siteTwin?.lon.toFixed(4) ?? "-122.3942"}°)`;
     }
@@ -2099,7 +2114,17 @@ export const App: React.FC = () => {
                               </span>
                               <select
                                 value={buildingMaterialId}
-                                onChange={(e) => setBuildingMaterialId(e.target.value as "steel_304" | "al6061_frame" | "ti_6al4v")}
+                                onChange={(e) =>
+                                  setBuildingMaterialId(
+                                    e.target.value as
+                                      | "steel_304"
+                                      | "al6061_frame"
+                                      | "ti_6al4v"
+                                      | "reinforced_concrete_c40"
+                                      | "cfrp_t800"
+                                      | "glulam_timber_gl28"
+                                  )
+                                }
                                 style={{ flex: 1, padding: "2px 5px", fontSize: 10 }}
                                 data-testid="select-building-material"
                                 aria-label="Structural material alloy"
@@ -2107,6 +2132,9 @@ export const App: React.FC = () => {
                                 <option value="steel_304">AISI 304 Steel (193 GPa)</option>
                                 <option value="al6061_frame">Al 6061-T6 Alloy (68.9 GPa)</option>
                                 <option value="ti_6al4v">Ti-6Al-4V Grade 5 (113.8 GPa)</option>
+                                <option value="reinforced_concrete_c40">C40 Reinforced Concrete (35 GPa)</option>
+                                <option value="cfrp_t800">T800S Carbon Fiber CFRP (70 GPa)</option>
+                                <option value="glulam_timber_gl28">GL28h Mass Timber (12.6 GPa)</option>
                               </select>
                             </div>
                             <div style={{ display: "flex", gap: 5, flexWrap: "wrap", marginBottom: 5 }}>

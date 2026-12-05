@@ -188,7 +188,14 @@ class StructuralFEA2DPack(PhysicsPack):
 
     def build_input(self, spec: dict[str, Any]) -> dict[str, Any]:
         mat_id = str(spec.get("material_id", "al6061_frame"))
-        if mat_id not in {"al6061_frame", "steel_304", "ti_6al4v"}:
+        if mat_id not in {
+            "al6061_frame",
+            "steel_304",
+            "ti_6al4v",
+            "reinforced_concrete_c40",
+            "cfrp_t800",
+            "glulam_timber_gl28",
+        }:
             mat_id = "al6061_frame"
         return {
             "material_id": mat_id,
