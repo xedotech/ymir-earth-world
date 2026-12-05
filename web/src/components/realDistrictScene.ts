@@ -2617,7 +2617,7 @@ export function createRealDistrictScene(
 
   // --- 13B. Physics-Coupled Drivable Fastback EV (Matched to EVVehiclePack 1840kg / 280kW / Cd=0.22 / 75kWh) ---
   const evInitPos = isSF
-    ? { x: 8.5, z: 22.0, heading: 0.635 }
+    ? { x: 16.0, z: 6.0, heading: 0.635 }
     : isTokyo
     ? { x: -14.0, z: 20.0, heading: 0.55 }
     : isLagos
@@ -2680,9 +2680,9 @@ export function createRealDistrictScene(
       trackGeo(new THREE.BoxGeometry(1.48, 0.1, 0.08)),
       trackMat(new THREE.MeshStandardMaterial({ color: 0xe6fbff, emissive: 0x4fd1e0, emissiveIntensity: 1.4 }))
     );
-    headStrip.position.set(0, 0.56, 2.31);
+    headStrip.position.set(0, 0.62, 2.37);
     const tailStrip = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.56, 0.1, 0.08)), evBrakeMat);
-    tailStrip.position.set(0, 0.72, -2.28);
+    tailStrip.position.set(0, 0.78, -2.37);
     playerEvGroup.add(headStrip, tailStrip);
 
     const tireMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x1b1e23, roughness: 0.75 }));

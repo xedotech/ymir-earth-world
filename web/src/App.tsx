@@ -1585,7 +1585,7 @@ export const App: React.FC = () => {
         <div
           className="station-prompt"
           data-testid="ev-drive-hud"
-          style={{ padding: "8px 12px", borderColor: "rgba(79, 209, 224, 0.72)", bottom: "118px" }}
+          style={{ padding: "8px 12px", borderColor: "rgba(79, 209, 224, 0.72)", bottom: "144px" }}
         >
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
             <div className="font-mono" style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 11 }}>
