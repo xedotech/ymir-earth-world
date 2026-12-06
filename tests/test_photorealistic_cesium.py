@@ -109,12 +109,22 @@ def test_photorealistic_status_and_local_token_missing_and_valid(tmp_path: Path,
 
 def test_local_cesium_config_path_is_gitignored() -> None:
     repo_root = Path(__file__).resolve().parents[1]
-    res = subprocess.run(
-        ["git", "check-ignore", "config/cesium.local.json"],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert res.returncode == 0
-    assert "config/cesium.local.json" in res.stdout
+    gitignore = repo_root / ".gitignore"
+    assert gitignore.is_file()
+    entries = {
+        line.strip()
+        for line in gitignore.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    }
+    assert "config/cesium.local.json" in entries
+
+    if (repo_root / ".git").exists():
+        res = subprocess.run(
+            ["git", "check-ignore", "config/cesium.local.json"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 0
+        assert "config/cesium.local.json" in res.stdout
