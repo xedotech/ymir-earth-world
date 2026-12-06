@@ -274,3 +274,11 @@ def test_osm_v06_map_json_fallback_when_overpass_times_out(
     assert twin["building_count"] == 1
     assert twin["road_count"] == 1
     assert len(twin["inspectable_stations"]) == 5
+
+
+def test_unknown_geocode_returns_empty_instead_of_fabricating_san_francisco(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(earth_twin, "_GEOCODE_CACHE", {})
+    monkeypatch.setattr(earth_twin.httpx, "get", lambda *args, **kwargs: httpx.Response(503))
+    assert earth_twin.geocode_place("Atlantis Nonexistent Sector 999") == []

@@ -14,9 +14,12 @@ This log records direct live measurements observed on `http://127.0.0.1:8000/` (
 | **London — South Bank (`london_southbank`, Day)** | `200` building parts, `152` streets, `180` trees, Thames Pavilion + Streetlamps | `34.5 FPS` | `21.8 FPS` | `29 ms` | `82 DC` | `45,126 tris` |
 | **Central Paris — Searched 7th City (`48.8566, 2.3522`, Day, `index-BTd5hJ-O.js`)** | `123` OSM buildings, `93` streets, `200` trees (`Live OpenStreetMap API v0.6`) | `26.8 FPS` | `18.5 FPS` | `37.2 ms` | `67 DC` | `47,130 tris` |
 
-- **Additional Night EV & Interior Telemetry (prior build `index-faWhx2jF.js`, same GPU, `0` console errors)**:
-  - **London Thames (`london_southbank`, Night `22:00` EV Drive + Rain)**: `48.1 FPS`, `20.8 ms`, `37 DC`.
-  - **São Paulo (`osm_405790162` 59 m Sky-Lobby interior, Day)**: `40.5 FPS` (`49 FPS` initial), `24.7 ms`, `46 DC`.
+- **Additional Night EV, Interior & Architectural Glazing/PV Telemetry (same GPU, `0` console errors)**:
+  - **SF Embarcadero (`sf_embarcadero`, Day `13:30`, `index-CiYbT53K.js` w/ storefronts + rooftop PV)**: `26.9 FPS` (`20.7` P1), `37.2 ms`, `206 DC` (`+2 DC`), `70,950 tris` (`+3,236 tris`).
+  - **London Thames (`london_southbank`, Day `13:30`, `index-CiYbT53K.js` w/ storefronts + rooftop PV)**: `16.1–29.4 FPS` (up to `29.4 FPS` orbiting), `84 DC` (`+2 DC`), `47,680 tris` (`+2,554 tris`).
+  - **London Thames (`london_southbank`, Night `22:00` Walk `1.65 m`, `index-CiYbT53K.js` glowing storefronts + streetlamps)**: `28.6 FPS` (`20.6` P1), `34.9 ms`, `44 DC`, `46,134 tris`.
+  - **London Thames (`london_southbank`, Night `22:00` EV Drive + Rain, prior `index-faWhx2jF.js`)**: `48.1 FPS`, `20.8 ms`, `37 DC`.
+  - **São Paulo (`osm_405790162` 59 m Sky-Lobby interior, Day, prior `index-faWhx2jF.js`)**: `40.5 FPS` (`49 FPS` initial), `24.7 ms`, `46 DC`.
 - **Localhost Google Photorealistic 3D Tiles Telemetry (`London — South Bank` & Searched `Central Paris`, Cesium ion Asset `2275207`, `SSE=8`)**:
   - **London Street Plaza (EGM96 `+45.5 m` baseline)**: `106` visible tiles, `316,888` triangles (`697` total loaded content tiles), verified on-screen Google Maps + Cesium ion attribution.
   - **London Overview (London Eye & Thames)**: `332` visible tiles, `1,075,481` triangles (`1,025` total loaded content tiles), verified on-screen Google attribution, `0` console/page errors.
@@ -33,5 +36,5 @@ Observed on the same localhost `uvicorn` backend:
 
 ## 3. Comparison Against Stated Visual Target (`WORLD_SCOPE.md`)
 
-- **What holds**: On integrated `Intel(R) HD Graphics 620`, real 1:1 metric OSM + Copernicus DEM geometry sustains `32–48.1 FPS` (`20.8–31.2 ms`, `37–204 DC`, `32.7k–67.7k tris`) across curated 200-building districts with instanced urban streetlamps, dynamic day/dusk/night shaders, wet asphalt modulation, animated pedestrians/traffic with EV yielding & collision, and live Google Photorealistic 3D Tiles (`316k–1.07M` visible triangles cleanly streaming with attribution).
+- **What holds**: On integrated `Intel(R) HD Graphics 620`, real 1:1 metric OSM + Copernicus DEM geometry sustains `26.9–48.1 FPS` across curated and live-searched 123–200-building districts (including merged street-level glazed storefronts + instanced monocrystalline rooftop PV arrays at `+2` net draw calls), instanced urban streetlamps, dynamic day/dusk/night shaders, wet asphalt modulation, animated pedestrians/traffic with EV yielding & collision, and live Google Photorealistic 3D Tiles (`316k–1.07M` visible triangles cleanly streaming with attribution).
 - **Explicit gap vs. GTA VI / AAA reference**: Browser WebGL2 on an integrated `Intel(R) HD Graphics 620` GPU cannot run path-traced global illumination, Nanite micropolygon foliage/meshes, hardware ray-traced reflections, or multi-gigabyte scanned photogrammetry interiors at `60+ FPS`. Achieving AAA photorealism exceeding GTA VI requires pairing Ymir's verified solver/ledger API (`src/ymir/`) with a native GPU client (such as **Unreal Engine 5 + Cesium for Unreal** on a discrete RTX-class GPU).

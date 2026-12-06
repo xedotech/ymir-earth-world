@@ -236,7 +236,7 @@ def geocode_place(query: str) -> list[dict[str, Any]]:
     except (httpx.HTTPError, ValueError, KeyError) as exc:
         LOGGER.debug("Nominatim geocode fallback: %s", exc)
 
-    return [GLOBAL_PLACES[0]]
+    return []
 
 
 def _synthetic_fallback_city_block(lat: float, lon: float) -> tuple[list[dict[str, Any]], list[list[list[float]]], list[dict[str, Any]]]:

@@ -124,7 +124,7 @@ function applyWorldWallUVs(geo: THREE.BufferGeometry, tileW: number, tileH: numb
 
 /** Create procedural architectural facade diffuse + night-emissive canvas maps matched to SF Embarcadero styles. */
 function createFacadeAtlas(
-  kind: "ferry_arcade" | "modern_grid" | "glass_tower" | "hyatt_ribs" | "brick_windows" | "civic"
+  kind: "ferry_arcade" | "modern_grid" | "glass_tower" | "hyatt_ribs" | "brick_windows" | "civic" | "storefront"
 ): { map: THREE.CanvasTexture; emissiveMap: THREE.CanvasTexture } {
   const W = 512;
   const H = 512;
@@ -348,6 +348,35 @@ function createFacadeAtlas(
     }
   }
 
+  if (kind === "storefront") {
+    // Street-level retail shopfront & architectural bronze glazing mullions with warm lit interiors
+    ctx.fillStyle = "#22262b";
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = "#3a3f46";
+    ctx.fillRect(0, 0, W, 56);
+    ctx.fillStyle = "#4d535c";
+    ctx.fillRect(0, 56, W, 10);
+    const bays = 4;
+    const bw = W / bays;
+    for (let b = 0; b < bays; b++) {
+      const gx = b * bw + 12;
+      const gw = bw - 24;
+      const grad = ctx.createLinearGradient(gx, 78, gx, H - 22);
+      grad.addColorStop(0, "#192632");
+      grad.addColorStop(0.45, "#2b3e4c");
+      grad.addColorStop(1, "#3b2c1e");
+      ctx.fillStyle = grad;
+      ctx.fillRect(gx, 78, gw, H - 100);
+      ctx.fillStyle = "#181a1d";
+      ctx.fillRect(gx - 4, H - 26, gw + 8, 26);
+      ctx.fillStyle = "rgba(180, 212, 232, 0.22)";
+      ctx.fillRect(gx + 6, 86, 12, H - 120);
+      const hash = Math.abs(Math.sin(b * 13.7 + 2.3) * 4211.9) % 1;
+      ectx.fillStyle = hash > 0.35 ? "#ffd48d" : "#ffe6ba";
+      ectx.fillRect(gx + 6, 98, gw - 12, H - 132);
+    }
+  }
+
   const map = new THREE.CanvasTexture(c);
   map.wrapS = map.wrapT = THREE.RepeatWrapping;
   map.colorSpace = THREE.SRGBColorSpace;
@@ -355,6 +384,37 @@ function createFacadeAtlas(
   emissiveMap.wrapS = emissiveMap.wrapT = THREE.RepeatWrapping;
   emissiveMap.colorSpace = THREE.SRGBColorSpace;
   return { map, emissiveMap };
+}
+
+/** Monocrystalline rooftop solar PV module grid texture (dark silicon cells + silver busbars + aluminum frame). */
+function createRooftopPvTexture(): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext("2d")!;
+  ctx.fillStyle = "#b8c2cc";
+  ctx.fillRect(0, 0, 256, 256);
+  ctx.fillStyle = "#112442";
+  ctx.fillRect(6, 6, 244, 244);
+  ctx.strokeStyle = "#48688e";
+  ctx.lineWidth = 2;
+  for (let i = 1; i < 6; i++) {
+    const x = 6 + (244 * i) / 6;
+    ctx.beginPath();
+    ctx.moveTo(x, 6);
+    ctx.lineTo(x, 250);
+    ctx.stroke();
+  }
+  for (let j = 1; j < 4; j++) {
+    const y = 6 + (244 * j) / 4;
+    ctx.beginPath();
+    ctx.moveTo(6, y);
+    ctx.lineTo(250, y);
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
 /** Iconic San Francisco Ferry Building 22-foot Roman-numeral clock dial texture. */
@@ -1189,13 +1249,17 @@ export function createRealDistrictScene(
   const hyattAtlas = createFacadeAtlas("hyatt_ribs");
   const brickAtlas = createFacadeAtlas("brick_windows");
   const civicAtlas = createFacadeAtlas("civic");
+  const storefrontAtlas = createFacadeAtlas("storefront");
+  const roofPvTex = createRooftopPvTexture();
   textures.push(
     ferryAtlas.map, ferryAtlas.emissiveMap,
     modernAtlas.map, modernAtlas.emissiveMap,
     glassAtlas.map, glassAtlas.emissiveMap,
     hyattAtlas.map, hyattAtlas.emissiveMap,
     brickAtlas.map, brickAtlas.emissiveMap,
-    civicAtlas.map, civicAtlas.emissiveMap
+    civicAtlas.map, civicAtlas.emissiveMap,
+    storefrontAtlas.map, storefrontAtlas.emissiveMap,
+    roofPvTex
   );
 
   const archetypeMats: Record<string, THREE.MeshStandardMaterial> = {
@@ -1297,8 +1361,10 @@ export function createRealDistrictScene(
   });
 
   const bucketGeos: Record<string, THREE.BufferGeometry[]> = {};
+  const storefrontGeos: THREE.BufferGeometry[] = [];
   const roofCapGeos: THREE.BufferGeometry[] = [];
   const mansardGeos: THREE.BufferGeometry[] = [];
+  const pvPlacements: Array<{ x: number; y: number; z: number; yaw: number; scale: number }> = [];
   const buildingMeshes: THREE.Mesh[] = [];
   let ferryNaveFootprint: BuildingFootprint | null = null;
   const collisionFootprints: Array<{ minX: number; maxX: number; minZ: number; maxZ: number; poly: number[][] }> = [];
@@ -1358,6 +1424,35 @@ export function createRealDistrictScene(
     bucketGeos[arch].push(normalizeForMerge(g));
     g.dispose();
 
+    // Warm street-level glazed retail/lobby storefront band (0..3.45m) across urban ground-floor blocks
+    if (
+      minH === 0 &&
+      totalH >= 7.0 &&
+      b.footprint_m2 >= 75 &&
+      arch !== "ferry_tower" &&
+      arch !== "ferry_nave" &&
+      arch !== "waterfront_pier"
+    ) {
+      const sfShape = new THREE.Shape();
+      poly.forEach(([px, pz], idx) => {
+        const dx = px - b.center_m[0];
+        const dz = pz - b.center_m[1];
+        const dist = Math.hypot(dx, dz) || 1;
+        const pad = Math.min(0.16, Math.max(0.06, dist * 0.008));
+        const ox = px + (dx / dist) * pad;
+        const oz = pz + (dz / dist) * pad;
+        if (idx === 0) sfShape.moveTo(ox, -oz);
+        else sfShape.lineTo(ox, -oz);
+      });
+      sfShape.closePath();
+      const sfGeo = new THREE.ExtrudeGeometry(sfShape, { depth: 3.45, bevelEnabled: false });
+      sfGeo.rotateX(-Math.PI / 2);
+      sfGeo.translate(0, groundY, 0);
+      applyWorldWallUVs(sfGeo, 14, 3.6, groundY);
+      storefrontGeos.push(normalizeForMerge(sfGeo));
+      sfGeo.dispose();
+    }
+
     // Dark slate mansard roof for historic Victorian buildings (e.g. The Audiffred Building!)
     if (b.roof_shape === "mansard") {
       const mGeo = new THREE.ExtrudeGeometry(shape, {
@@ -1372,15 +1467,38 @@ export function createRealDistrictScene(
       mansardGeos.push(normalizeForMerge(mGeo));
       mGeo.dispose();
     } else if (arch !== "ferry_tower" && b.footprint_m2 > 140) {
-      // Subtle rooftop parapet / mechanical penthouse cap
+      // Rooftop mechanical penthouse / chiller housing + aligned monocrystalline solar PV array
+      const capSpan = Math.min(14, Math.sqrt(b.footprint_m2) * 0.28);
       const cap = new THREE.BoxGeometry(
-        Math.min(18, Math.sqrt(b.footprint_m2) * 0.34),
+        capSpan,
         Math.min(2.6, Math.max(1.0, totalH * 0.04)),
-        Math.min(18, Math.sqrt(b.footprint_m2) * 0.34)
+        capSpan * 0.72
       );
-      cap.translate(b.center_m[0], groundY + totalH + 0.9, b.center_m[1]);
+      cap.translate(b.center_m[0] - capSpan * 0.25, groundY + totalH + 0.9, b.center_m[1] - capSpan * 0.2);
       roofCapGeos.push(normalizeForMerge(cap));
       cap.dispose();
+
+      if (b.footprint_m2 >= 180 && arch !== "waterfront_pier" && poly.length >= 2) {
+        let bestLen = 0;
+        let bestYaw = 0;
+        for (let i = 0; i < poly.length; i++) {
+          const p0 = poly[i];
+          const p1 = poly[(i + 1) % poly.length];
+          const len = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+          if (len > bestLen) {
+            bestLen = len;
+            bestYaw = -Math.atan2(p1[1] - p0[1], p1[0] - p0[0]);
+          }
+        }
+        const pvScale = Math.min(1.55, Math.max(0.75, Math.sqrt(b.footprint_m2) * 0.042));
+        pvPlacements.push({
+          x: b.center_m[0] + capSpan * 0.35,
+          y: groundY + totalH + 0.42,
+          z: b.center_m[1] + capSpan * 0.32,
+          yaw: bestYaw,
+          scale: pvScale,
+        });
+      }
     }
   });
 
@@ -1415,6 +1533,52 @@ export function createRealDistrictScene(
     );
     capMesh.castShadow = true;
     root.add(capMesh);
+  }
+
+  if (storefrontGeos.length > 0) {
+    const mergedStorefronts = trackGeo(mergeGeometries(storefrontGeos, false));
+    storefrontGeos.forEach((g) => g.dispose());
+    const storefrontMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xd9d4ca,
+        map: storefrontAtlas.map,
+        emissive: new THREE.Color(0xffcf88),
+        emissiveMap: storefrontAtlas.emissiveMap,
+        emissiveIntensity: 0.09,
+        roughness: 0.24,
+        metalness: 0.58,
+      })
+    );
+    nightEmissiveMats.push({ mat: storefrontMat, base: 0.09, nightPeak: 1.45 });
+    const storefrontMesh = new THREE.Mesh(mergedStorefronts, storefrontMat);
+    storefrontMesh.receiveShadow = true;
+    root.add(storefrontMesh);
+    buildingMeshes.push(storefrontMesh);
+  }
+
+  if (pvPlacements.length > 0) {
+    const pvGeo = trackGeo(new THREE.BoxGeometry(3.8, 0.12, 2.2));
+    pvGeo.rotateX(0.31);
+    const pvMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: roofPvTex,
+        metalness: 0.65,
+        roughness: 0.24,
+      })
+    );
+    const pvInst = new THREE.InstancedMesh(pvGeo, pvMat, pvPlacements.length);
+    pvInst.castShadow = true;
+    const pvDummy = new THREE.Object3D();
+    pvPlacements.forEach((p, idx) => {
+      pvDummy.position.set(p.x, p.y, p.z);
+      pvDummy.rotation.set(0, p.yaw, 0);
+      pvDummy.scale.setScalar(p.scale);
+      pvDummy.updateMatrix();
+      pvInst.setMatrixAt(idx, pvDummy.matrix);
+    });
+    pvInst.instanceMatrix.needsUpdate = true;
+    root.add(pvInst);
   }
 
   // --- 7. San Francisco Ferry Building Hero Architectural Landmarks (Clock Dials, Live Hands, Arcade, Sign, Flagpole) ---
