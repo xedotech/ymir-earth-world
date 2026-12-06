@@ -10,6 +10,13 @@ import type {
   WeatherOverride,
 } from "../types";
 import { api } from "../api";
+import {
+  bakeUrbanRadiosityVertexColors,
+  buildOccluderGrid,
+  getCachedContactShadowTexture,
+  getCachedFacadePbrAtlas,
+  getCachedInteriorPbrSuite,
+} from "./cpuComputeGraphics";
 import { DistrictSoundscape } from "./spatialAudio";
 
 // Properly licensed CC0 1.0 Poly Haven PBR textures (diffuse + normal maps)
@@ -62,6 +69,7 @@ export interface DistrictSceneController {
   setAudioEnabled: (on: boolean) => void;
   triggerFootstep: (wet: boolean) => void;
   getAudioSummary: () => string;
+  getCpuComputeSummary: () => string;
   update: (params: {
     t: number;
     dt: number;
@@ -75,6 +83,7 @@ export interface DistrictSceneController {
     rimLight: THREE.DirectionalLight;
     activeResult: PackRunResult | null;
     selectedStationId: string | null;
+    renderer?: THREE.WebGLRenderer;
   }) => void;
   dispose: () => void;
 }
@@ -120,270 +129,6 @@ function applyWorldWallUVs(geo: THREE.BufferGeometry, tileW: number, tileH: numb
     }
   }
   uv.needsUpdate = true;
-}
-
-/** Create procedural architectural facade diffuse + night-emissive canvas maps matched to SF Embarcadero styles. */
-function createFacadeAtlas(
-  kind: "ferry_arcade" | "modern_grid" | "glass_tower" | "hyatt_ribs" | "brick_windows" | "civic" | "storefront"
-): { map: THREE.CanvasTexture; emissiveMap: THREE.CanvasTexture } {
-  const W = 512;
-  const H = 512;
-  const c = document.createElement("canvas");
-  c.width = W;
-  c.height = H;
-  const ctx = c.getContext("2d")!;
-
-  const em = document.createElement("canvas");
-  em.width = W;
-  em.height = H;
-  const ectx = em.getContext("2d")!;
-  ectx.fillStyle = "#000000";
-  ectx.fillRect(0, 0, W, H);
-
-  if (kind === "ferry_arcade") {
-    // 1898 San Francisco Ferry Building Colusa sandstone Beaux-Arts two-story arched arcade
-    ctx.fillStyle = "#ccc6b8";
-    ctx.fillRect(0, 0, W, H);
-    // Subtle ashlar stone joints
-    ctx.strokeStyle = "rgba(95, 88, 76, 0.22)";
-    ctx.lineWidth = 1.5;
-    for (let y = 0; y < H; y += 16) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(W, y);
-      ctx.stroke();
-    }
-    // Classical cornice & entablature bands
-    ctx.fillStyle = "#ded9cc";
-    ctx.fillRect(0, 0, W, 38);
-    ctx.fillStyle = "#9d9689";
-    ctx.fillRect(0, 38, W, 10);
-    ctx.fillStyle = "#dad4c6";
-    ctx.fillRect(0, 245, W, 24);
-    ctx.fillStyle = "#a39c8e";
-    ctx.fillRect(0, 269, W, 8);
-
-    // 4 rhythmic arched bays per tile across upper & ground levels
-    const bays = 4;
-    const bw = W / bays;
-    for (let b = 0; b < bays; b++) {
-      const cx = b * bw + bw * 0.5;
-      // Upper arched gallery window
-      ctx.fillStyle = "#2b363e";
-      ctx.beginPath();
-      ctx.arc(cx, 118, bw * 0.28, Math.PI, 0);
-      ctx.lineTo(cx + bw * 0.28, 226);
-      ctx.lineTo(cx - bw * 0.28, 226);
-      ctx.closePath();
-      ctx.fill();
-
-      // Mullion crossbars
-      ctx.strokeStyle = "#b8b2a5";
-      ctx.lineWidth = 3;
-      ctx.strokeRect(cx - bw * 0.24, 124, bw * 0.48, 96);
-      // Warm interior glow at night
-      ectx.fillStyle = b % 2 === 0 ? "#ffd99a" : "#e8c07e";
-      ectx.fillRect(cx - bw * 0.22, 130, bw * 0.44, 88);
-
-      // Paired Corinthian pilaster columns
-      ctx.fillStyle = "#d9d4c7";
-      ctx.fillRect(b * bw + 4, 52, 14, 192);
-      ctx.fillRect((b + 1) * bw - 18, 52, 14, 192);
-
-      // Ground-floor dark recessed semicircular arcade portal
-      ctx.fillStyle = "#191c20";
-      ctx.beginPath();
-      ctx.arc(cx, 355, bw * 0.34, Math.PI, 0);
-      ctx.lineTo(cx + bw * 0.34, H);
-      ctx.lineTo(cx - bw * 0.34, H);
-      ctx.closePath();
-      ctx.fill();
-
-      // Warm shop interior light inside ground arcade
-      ectx.fillStyle = "#ffcb7c";
-      ectx.fillRect(cx - bw * 0.26, 365, bw * 0.52, 130);
-    }
-  } else if (kind === "modern_grid") {
-    // One Market Plaza / Embarcadero Center crisp pale precast concrete structural grid
-    ctx.fillStyle = "#d8d5cc";
-    ctx.fillRect(0, 0, W, H);
-    const cols = 8;
-    const rows = 8;
-    const cw = W / cols;
-    const rh = H / rows;
-    for (let r = 0; r < rows; r++) {
-      for (let col = 0; col < cols; col++) {
-        const x = col * cw + 6;
-        const y = r * rh + 10;
-        const w = cw - 12;
-        const h = rh - 20;
-        // Deep recessed architectural window
-        const grad = ctx.createLinearGradient(x, y, x, y + h);
-        grad.addColorStop(0, "#1d2a36");
-        grad.addColorStop(1, "#354b5e");
-        ctx.fillStyle = grad;
-        ctx.fillRect(x, y, w, h);
-        // Deterministic patchy office interior illumination at dusk/night
-        const hash = Math.abs(Math.sin(r * 19.3 + col * 7.1) * 43758.5) % 1;
-        if (hash > 0.42) {
-          ectx.fillStyle = hash > 0.78 ? "#ffe3b0" : "#b8e4ff";
-          ectx.fillRect(x + 2, y + 2, w - 4, h - 4);
-        }
-      }
-      // Subtle horizontal precast concrete floor line
-      ctx.fillStyle = "#b9b5ab";
-      ctx.fillRect(0, r * rh, W, 3);
-    }
-  } else if (kind === "glass_tower") {
-    // Financial District reflective tinted steel & blue-green curtain-wall glazing
-    ctx.fillStyle = "#2b4254";
-    ctx.fillRect(0, 0, W, H);
-    const cols = 10;
-    const rows = 8;
-    const cw = W / cols;
-    const rh = H / rows;
-    for (let r = 0; r < rows; r++) {
-      // Spandrel metallic band
-      ctx.fillStyle = "#1c2c3a";
-      ctx.fillRect(0, r * rh, W, 12);
-      for (let col = 0; col < cols; col++) {
-        const x = col * cw + 3;
-        const y = r * rh + 13;
-        const w = cw - 6;
-        const h = rh - 16;
-        const tint = ((r * 3 + col) % 4) * 6;
-        ctx.fillStyle = `rgb(${54 + tint}, ${84 + tint}, ${108 + tint})`;
-        ctx.fillRect(x, y, w, h);
-        const hash = Math.abs(Math.sin(r * 31.7 + col * 11.9) * 19234.1) % 1;
-        if (hash > 0.5) {
-          ectx.fillStyle = hash > 0.8 ? "#ffd79c" : "#9bd8f4";
-          ectx.fillRect(x + 2, y + 3, w - 4, h - 6);
-        }
-      }
-    }
-    ctx.fillStyle = "#8a9aa8";
-    for (let col = 0; col <= cols; col++) {
-      ctx.fillRect(col * cw - 1, 0, 2, H);
-    }
-  } else if (kind === "hyatt_ribs") {
-    // Hyatt Regency San Francisco warm ribbed brutalist precast concrete + deep balcony shadow bands
-    ctx.fillStyle = "#c9c1b2";
-    ctx.fillRect(0, 0, W, H);
-    const rows = 8;
-    const rh = H / rows;
-    for (let r = 0; r < rows; r++) {
-      const y = r * rh;
-      // Bright concrete parapet balcony rail
-      ctx.fillStyle = "#d5cec0";
-      ctx.fillRect(0, y, W, rh * 0.46);
-      // Deep recessed balcony shadow & glazing
-      ctx.fillStyle = "#232a30";
-      ctx.fillRect(0, y + rh * 0.46, W, rh * 0.54);
-      // Vertical structural fins
-      ctx.fillStyle = "#b8b0a1";
-      for (let c0 = 0; c0 < 12; c0++) {
-        ctx.fillRect(c0 * (W / 12), y, 6, rh);
-        const hash = Math.abs(Math.sin(r * 13.7 + c0 * 5.3) * 9812.3) % 1;
-        if (hash > 0.58) {
-          ectx.fillStyle = "#ffcf8c";
-          ectx.fillRect(c0 * (W / 12) + 8, y + rh * 0.52, W / 12 - 12, rh * 0.36);
-        }
-      }
-    }
-  } else if (kind === "brick_windows") {
-    // Historic SF brick masonry (Audiffred, Southern Pacific, Ferry Post Office) with white stone trim
-    ctx.fillStyle = "#8a4233";
-    ctx.fillRect(0, 0, W, H);
-    // Brick course texture
-    for (let y = 0; y < H; y += 8) {
-      ctx.fillStyle = y % 16 === 0 ? "rgba(60, 22, 16, 0.25)" : "rgba(180, 100, 75, 0.16)";
-      ctx.fillRect(0, y, W, 3);
-    }
-    const cols = 6;
-    const rows = 4;
-    const cw = W / cols;
-    const rh = H / rows;
-    for (let r = 0; r < rows; r++) {
-      // White stone cornice molding between stories
-      ctx.fillStyle = "#dfd9cc";
-      ctx.fillRect(0, r * rh, W, 9);
-      for (let col = 0; col < cols; col++) {
-        const cx = col * cw + cw * 0.5;
-        const wy = r * rh + 24;
-        // White arched stone surround
-        ctx.fillStyle = "#e6e0d2";
-        ctx.fillRect(cx - 21, wy - 5, 42, rh - 40);
-        // Dark Victorian sash window
-        ctx.fillStyle = "#1b242c";
-        ctx.fillRect(cx - 16, wy, 32, rh - 50);
-        ctx.fillStyle = "#e6e0d2";
-        ctx.fillRect(cx - 16, wy + (rh - 50) * 0.48, 32, 3);
-        const hash = Math.abs(Math.sin(r * 23.1 + col * 9.7) * 5412.1) % 1;
-        if (hash > 0.45) {
-          ectx.fillStyle = "#ffd08a";
-          ectx.fillRect(cx - 14, wy + 2, 28, rh - 54);
-        }
-      }
-    }
-  } else {
-    // Warm urban concrete/stucco commercial mid-rise
-    ctx.fillStyle = "#bfb8aa";
-    ctx.fillRect(0, 0, W, H);
-    const cols = 6;
-    const rows = 6;
-    const cw = W / cols;
-    const rh = H / rows;
-    for (let r = 0; r < rows; r++) {
-      for (let col = 0; col < cols; col++) {
-        const x = col * cw + 10;
-        const y = r * rh + 14;
-        ctx.fillStyle = "#293842";
-        ctx.fillRect(x, y, cw - 20, rh - 26);
-        const hash = Math.abs(Math.sin(r * 17.1 + col * 8.3) * 3211.7) % 1;
-        if (hash > 0.52) {
-          ectx.fillStyle = "#ffda9e";
-          ectx.fillRect(x + 2, y + 2, cw - 24, rh - 30);
-        }
-      }
-    }
-  }
-
-  if (kind === "storefront") {
-    // Street-level retail shopfront & architectural bronze glazing mullions with warm lit interiors
-    ctx.fillStyle = "#22262b";
-    ctx.fillRect(0, 0, W, H);
-    ctx.fillStyle = "#3a3f46";
-    ctx.fillRect(0, 0, W, 56);
-    ctx.fillStyle = "#4d535c";
-    ctx.fillRect(0, 56, W, 10);
-    const bays = 4;
-    const bw = W / bays;
-    for (let b = 0; b < bays; b++) {
-      const gx = b * bw + 12;
-      const gw = bw - 24;
-      const grad = ctx.createLinearGradient(gx, 78, gx, H - 22);
-      grad.addColorStop(0, "#192632");
-      grad.addColorStop(0.45, "#2b3e4c");
-      grad.addColorStop(1, "#3b2c1e");
-      ctx.fillStyle = grad;
-      ctx.fillRect(gx, 78, gw, H - 100);
-      ctx.fillStyle = "#181a1d";
-      ctx.fillRect(gx - 4, H - 26, gw + 8, 26);
-      ctx.fillStyle = "rgba(180, 212, 232, 0.22)";
-      ctx.fillRect(gx + 6, 86, 12, H - 120);
-      const hash = Math.abs(Math.sin(b * 13.7 + 2.3) * 4211.9) % 1;
-      ectx.fillStyle = hash > 0.35 ? "#ffd48d" : "#ffe6ba";
-      ectx.fillRect(gx + 6, 98, gw - 12, H - 132);
-    }
-  }
-
-  const map = new THREE.CanvasTexture(c);
-  map.wrapS = map.wrapT = THREE.RepeatWrapping;
-  map.colorSpace = THREE.SRGBColorSpace;
-  const emissiveMap = new THREE.CanvasTexture(em);
-  emissiveMap.wrapS = emissiveMap.wrapT = THREE.RepeatWrapping;
-  emissiveMap.colorSpace = THREE.SRGBColorSpace;
-  return { map, emissiveMap };
 }
 
 /** Monocrystalline rooftop solar PV module grid texture (dark silicon cells + silver busbars + aluminum frame). */
@@ -1132,21 +877,25 @@ export function createRealDistrictScene(
     promMesh.receiveShadow = true;
     root.add(promMesh);
 
-    // Lush green lawn beds for Embarcadero Plaza & Sue Bierman Park (visible across the boulevard from Ferry Building)
+    // Lush green lawn beds for Embarcadero Plaza & Sue Bierman Park (merged into 1 draw call)
     const lawnMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x507241, roughness: 0.92, metalness: 0.02 }));
+    const lawnGeos: THREE.BufferGeometry[] = [];
     [
       [-58, 32, 26, 18],
       [-74, -22, 34, 24],
       [-18, 92, 24, 14],
     ].forEach(([lx, lz, lw, ld]) => {
-      const lawn = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(lw, ld)), lawnMat);
-      lawn.rotation.order = "YXZ";
-      lawn.rotation.y = -0.939;
-      lawn.rotation.x = -Math.PI / 2;
-      lawn.position.set(lx, sampleTerrainY(lx, lz) + 0.13, lz);
-      lawn.receiveShadow = true;
-      root.add(lawn);
+      const lg = new THREE.PlaneGeometry(lw, ld);
+      lg.rotateX(-Math.PI / 2);
+      lg.rotateY(-0.939);
+      lg.translate(lx, sampleTerrainY(lx, lz) + 0.13, lz);
+      lawnGeos.push(normalizeForMerge(lg));
+      lg.dispose();
     });
+    const lawnMesh = new THREE.Mesh(trackGeo(mergeGeometries(lawnGeos, false)), lawnMat);
+    lawnGeos.forEach((g) => g.dispose());
+    lawnMesh.receiveShadow = true;
+    root.add(lawnMesh);
 
     // Distant San Francisco-Oakland Bay Bridge Western Suspension Span Silhouette across eastern Bay!
     const bridgeGroup = new THREE.Group();
@@ -1157,33 +906,44 @@ export function createRealDistrictScene(
     const deck = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(16, 4.5, 760)), deckMat);
     deck.position.y = 32;
     bridgeGroup.add(deck);
+    const bridgeSteelGeos: THREE.BufferGeometry[] = [];
     [-190, 0, 190].forEach((tz) => {
-      // Twin Art-Deco suspension tower legs + cross braces
-      const legL = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(3.5, 118, 5.5)), steelMat);
-      legL.position.set(-8.5, 59, tz);
-      const legR = legL.clone();
-      legR.position.x = 8.5;
-      const brace1 = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(20, 4.5, 4.5)), steelMat);
-      brace1.position.set(0, 108, tz);
-      const brace2 = brace1.clone();
-      brace2.position.y = 78;
-      bridgeGroup.add(legL, legR, brace1, brace2);
+      // Twin Art-Deco suspension tower legs + cross braces merged into 1 draw call
+      [-8.5, 8.5].forEach((lx) => {
+        const leg = new THREE.BoxGeometry(3.5, 118, 5.5);
+        leg.translate(lx, 59, tz);
+        bridgeSteelGeos.push(normalizeForMerge(leg));
+        leg.dispose();
+      });
+      [108, 78].forEach((by) => {
+        const brace = new THREE.BoxGeometry(20, 4.5, 4.5);
+        brace.translate(0, by, tz);
+        bridgeSteelGeos.push(normalizeForMerge(brace));
+        brace.dispose();
+      });
     });
-    // Sweeping catenary main suspension cables
+    const bridgeSteelMesh = new THREE.Mesh(trackGeo(mergeGeometries(bridgeSteelGeos, false)), steelMat);
+    bridgeSteelGeos.forEach((g) => g.dispose());
+    bridgeGroup.add(bridgeSteelMesh);
+    // Sweeping catenary main suspension cables (merged into 1 LineSegments draw call)
+    const cablePts: THREE.Vector3[] = [];
     [-8.5, 8.5].forEach((cx) => {
-      const pts: THREE.Vector3[] = [];
-      for (let i = 0; i <= 40; i++) {
-        const z = -380 + (i / 40) * 760;
-        const spanLocal = ((z + 380) % 190) / 190 - 0.5;
-        const sag = 114 - 72 * (1 - 4 * spanLocal * spanLocal);
-        pts.push(new THREE.Vector3(cx, sag, z));
+      for (let i = 0; i < 40; i++) {
+        const z0 = -380 + (i / 40) * 760;
+        const z1 = -380 + ((i + 1) / 40) * 760;
+        const s0 = ((z0 + 380) % 190) / 190 - 0.5;
+        const s1 = ((z1 + 380) % 190) / 190 - 0.5;
+        cablePts.push(
+          new THREE.Vector3(cx, 114 - 72 * (1 - 4 * s0 * s0), z0),
+          new THREE.Vector3(cx, 114 - 72 * (1 - 4 * s1 * s1), z1)
+        );
       }
-      const cable = new THREE.Line(
-        trackGeo(new THREE.BufferGeometry().setFromPoints(pts)),
-        trackMat(new THREE.LineBasicMaterial({ color: 0xd0d7de }))
-      );
-      bridgeGroup.add(cable);
     });
+    const cables = new THREE.LineSegments(
+      trackGeo(new THREE.BufferGeometry().setFromPoints(cablePts)),
+      trackMat(new THREE.LineBasicMaterial({ color: 0xd0d7de }))
+    );
+    bridgeGroup.add(cables);
     // Bridge deck night lights strip
     const bridgeLightsMat = trackMat(
       new THREE.MeshStandardMaterial({ color: 0xffd27d, emissive: 0xffb347, emissiveIntensity: 0.1 })
@@ -1291,19 +1051,22 @@ export function createRealDistrictScene(
     root.add(markMesh);
   }
 
-  // Bold white zebra crosswalk across The Embarcadero right at Harry Bridges Plaza -> Ferry Building
+  // Bold white zebra crosswalk across The Embarcadero right at Harry Bridges Plaza -> Ferry Building (merged 1 DC)
   if (isSF) {
-    const cwGroup = new THREE.Group();
     const cwMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xf1f0ea, roughness: 0.72 }));
-    const stripeGeo = trackGeo(new THREE.BoxGeometry(0.65, 0.025, 4.4));
+    const cwGeos: THREE.BufferGeometry[] = [];
     for (let i = -14; i <= 14; i++) {
-      const s = new THREE.Mesh(stripeGeo, cwMat);
-      s.position.set(i * 1.55, 0.135, 0);
-      cwGroup.add(s);
+      const s = new THREE.BoxGeometry(0.65, 0.025, 4.4);
+      s.translate(i * 1.55, 0.135, 0);
+      cwGeos.push(normalizeForMerge(s));
+      s.dispose();
     }
-    cwGroup.position.set(17.5, 0, 8.2);
-    cwGroup.rotation.y = -0.939 + Math.PI / 2;
-    root.add(cwGroup);
+    const mergedCw = trackGeo(mergeGeometries(cwGeos, false));
+    cwGeos.forEach((g) => g.dispose());
+    const cwMesh = new THREE.Mesh(mergedCw, cwMat);
+    cwMesh.position.set(17.5, 0, 8.2);
+    cwMesh.rotation.y = -0.939 + Math.PI / 2;
+    root.add(cwMesh);
 
     // Curved glass F-Market & Wharves Ferry Plaza streetcar transit shelter (matched to ref_ferry_from_hyatt.jpg!)
     const shelter = new THREE.Group();
@@ -1327,11 +1090,16 @@ export function createRealDistrictScene(
     canopyMesh.position.y = 2.6;
     shelter.add(canopyMesh);
     const postMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x455056, metalness: 0.7, roughness: 0.35 }));
+    const postGeos: THREE.BufferGeometry[] = [];
     for (let p = -7; p <= 7; p += 3.5) {
-      const post = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.09, 0.1, 3.6, 8)), postMat);
-      post.position.set(p, 1.8, 0);
-      shelter.add(post);
+      const post = new THREE.CylinderGeometry(0.09, 0.1, 3.6, 8);
+      post.translate(p, 1.8, 0);
+      postGeos.push(normalizeForMerge(post));
+      post.dispose();
     }
+    const postsMesh = new THREE.Mesh(trackGeo(mergeGeometries(postGeos, false)), postMat);
+    postGeos.forEach((g) => g.dispose());
+    shelter.add(postsMesh);
     root.add(shelter);
   }
 
@@ -1351,114 +1119,131 @@ export function createRealDistrictScene(
     root.add(railMesh);
   }
 
-  // --- 6. Real OSM 3D Buildings & Stepped Architectural Parts (Merged by Archetype for Ultra-High FPS!) ---
-  const ferryAtlas = createFacadeAtlas("ferry_arcade");
-  const modernAtlas = createFacadeAtlas("modern_grid");
-  const glassAtlas = createFacadeAtlas("glass_tower");
-  const hyattAtlas = createFacadeAtlas("hyatt_ribs");
-  const brickAtlas = createFacadeAtlas("brick_windows");
-  const civicAtlas = createFacadeAtlas("civic");
-  const storefrontAtlas = createFacadeAtlas("storefront");
+  // --- 6. Real OSM 3D Buildings & CPU-Prebaked Urban Radiosity + Coupled PBR Atlases ---
+  const occluderGrid = buildOccluderGrid(twin.buildings || [], sampleTerrainY);
+  let cpuGiTotalVerts = 0;
+  let cpuGiTotalMs = 0;
+
+  const ferryAtlas = getCachedFacadePbrAtlas("ferry_arcade", anisotropy);
+  const modernAtlas = getCachedFacadePbrAtlas("modern_grid", anisotropy);
+  const glassAtlas = getCachedFacadePbrAtlas("glass_tower", anisotropy);
+  const hyattAtlas = getCachedFacadePbrAtlas("hyatt_ribs", anisotropy);
+  const brickAtlas = getCachedFacadePbrAtlas("brick_windows", anisotropy);
+  const civicAtlas = getCachedFacadePbrAtlas("civic", anisotropy);
+  const storefrontAtlas = getCachedFacadePbrAtlas("storefront", anisotropy);
   const roofPvTex = createRooftopPvTexture();
-  textures.push(
-    ferryAtlas.map, ferryAtlas.emissiveMap,
-    modernAtlas.map, modernAtlas.emissiveMap,
-    glassAtlas.map, glassAtlas.emissiveMap,
-    hyattAtlas.map, hyattAtlas.emissiveMap,
-    brickAtlas.map, brickAtlas.emissiveMap,
-    civicAtlas.map, civicAtlas.emissiveMap,
-    storefrontAtlas.map, storefrontAtlas.emissiveMap,
-    roofPvTex
-  );
+  textures.push(roofPvTex);
 
   const archetypeMats: Record<string, THREE.MeshStandardMaterial> = {
     ferry_nave: trackMat(
       new THREE.MeshStandardMaterial({
         color: 0xe6e1d5,
         map: ferryAtlas.map,
-        normalMap: sandstoneNormal,
-        normalScale: new THREE.Vector2(0.42, 0.42),
+        roughnessMap: ferryAtlas.roughnessMap,
+        normalMap: ferryAtlas.normalMap,
+        normalScale: new THREE.Vector2(0.54, 0.54),
         emissive: new THREE.Color(0xffd28c),
         emissiveMap: ferryAtlas.emissiveMap,
         emissiveIntensity: 0.04,
-        roughness: 0.72,
+        roughness: 1.0,
         metalness: 0.05,
+        vertexColors: true,
       })
     ),
     ferry_tower: trackMat(
       new THREE.MeshStandardMaterial({
         color: 0xe8e4da,
         normalMap: sandstoneNormal,
-        normalScale: new THREE.Vector2(0.24, 0.24),
-        roughness: 0.62,
+        normalScale: new THREE.Vector2(0.28, 0.28),
+        roughness: 0.68,
         metalness: 0.04,
+        vertexColors: true,
       })
     ),
     hyatt_stepped: trackMat(
       new THREE.MeshStandardMaterial({
         color: 0xdad3c6,
         map: hyattAtlas.map,
-        normalMap: concreteNormal,
-        normalScale: new THREE.Vector2(0.35, 0.35),
+        roughnessMap: hyattAtlas.roughnessMap,
+        normalMap: hyattAtlas.normalMap,
+        normalScale: new THREE.Vector2(0.55, 0.55),
         emissive: new THREE.Color(0xffcb80),
         emissiveMap: hyattAtlas.emissiveMap,
         emissiveIntensity: 0.04,
-        roughness: 0.74,
+        roughness: 1.0,
         metalness: 0.08,
+        vertexColors: true,
       })
     ),
     modern_grid_tower: trackMat(
       new THREE.MeshStandardMaterial({
         color: 0xe6e4dc,
         map: modernAtlas.map,
+        roughnessMap: modernAtlas.roughnessMap,
+        normalMap: modernAtlas.normalMap,
+        normalScale: new THREE.Vector2(0.48, 0.48),
         emissive: new THREE.Color(0xffe1aa),
         emissiveMap: modernAtlas.emissiveMap,
         emissiveIntensity: 0.04,
-        roughness: 0.56,
+        roughness: 1.0,
         metalness: 0.22,
+        vertexColors: true,
       })
     ),
     glass_tower: trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0xaec5d6,
+        color: 0xb2cadb,
         map: glassAtlas.map,
+        roughnessMap: glassAtlas.roughnessMap,
+        normalMap: glassAtlas.normalMap,
+        normalScale: new THREE.Vector2(0.48, 0.48),
         emissive: new THREE.Color(0xcceeff),
         emissiveMap: glassAtlas.emissiveMap,
         emissiveIntensity: 0.04,
-        roughness: 0.22,
-        metalness: 0.62,
+        roughness: 1.0,
+        metalness: 0.58,
+        vertexColors: true,
       })
     ),
     historic_brick: trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0xd4a495,
+        color: 0xd8a898,
         map: brickAtlas.map,
-        normalMap: brickNormal,
-        normalScale: new THREE.Vector2(0.55, 0.55),
+        roughnessMap: brickAtlas.roughnessMap,
+        normalMap: brickAtlas.normalMap,
+        normalScale: new THREE.Vector2(0.58, 0.58),
         emissive: new THREE.Color(0xffc97a),
         emissiveMap: brickAtlas.emissiveMap,
         emissiveIntensity: 0.04,
-        roughness: 0.80,
+        roughness: 1.0,
         metalness: 0.04,
+        vertexColors: true,
       })
     ),
     waterfront_pier: trackMat(
       new THREE.MeshStandardMaterial({
         color: 0xb8bec2,
         map: concreteColor,
-        roughness: 0.68,
-        metalness: 0.28,
+        normalMap: concreteNormal,
+        normalScale: new THREE.Vector2(0.32, 0.32),
+        roughness: 0.74,
+        metalness: 0.22,
+        vertexColors: true,
       })
     ),
     civic_midrise: trackMat(
       new THREE.MeshStandardMaterial({
         color: 0xd5cec2,
         map: civicAtlas.map,
+        roughnessMap: civicAtlas.roughnessMap,
+        normalMap: civicAtlas.normalMap,
+        normalScale: new THREE.Vector2(0.50, 0.50),
         emissive: new THREE.Color(0xffd28c),
         emissiveMap: civicAtlas.emissiveMap,
         emissiveIntensity: 0.04,
-        roughness: 0.74,
+        roughness: 1.0,
         metalness: 0.08,
+        vertexColors: true,
       })
     ),
   };
@@ -1632,6 +1417,9 @@ export function createRealDistrictScene(
     if (list.length === 0) return;
     const merged = trackGeo(mergeGeometries(list, false));
     list.forEach((g) => g.dispose());
+    const bakeStat = bakeUrbanRadiosityVertexColors(merged, occluderGrid, sampleTerrainY);
+    cpuGiTotalVerts += bakeStat.vertexCount;
+    cpuGiTotalMs += bakeStat.bakeMs;
     const mesh = new THREE.Mesh(merged, archetypeMats[arch]);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
@@ -1642,9 +1430,12 @@ export function createRealDistrictScene(
   if (mansardGeos.length > 0) {
     const mergedMansard = trackGeo(mergeGeometries(mansardGeos, false));
     mansardGeos.forEach((g) => g.dispose());
+    const bakeStat = bakeUrbanRadiosityVertexColors(mergedMansard, occluderGrid, sampleTerrainY);
+    cpuGiTotalVerts += bakeStat.vertexCount;
+    cpuGiTotalMs += bakeStat.bakeMs;
     const mansardMesh = new THREE.Mesh(
       mergedMansard,
-      trackMat(new THREE.MeshStandardMaterial({ color: 0x3b4a59, roughness: 0.62, metalness: 0.25 }))
+      trackMat(new THREE.MeshStandardMaterial({ color: 0x3b4a59, roughness: 0.62, metalness: 0.25, vertexColors: true }))
     );
     mansardMesh.castShadow = true;
     root.add(mansardMesh);
@@ -1653,9 +1444,12 @@ export function createRealDistrictScene(
   if (pitchedRoofGeos.length > 0) {
     const mergedPitched = trackGeo(mergeGeometries(pitchedRoofGeos, false));
     pitchedRoofGeos.forEach((g) => g.dispose());
+    const bakeStat = bakeUrbanRadiosityVertexColors(mergedPitched, occluderGrid, sampleTerrainY);
+    cpuGiTotalVerts += bakeStat.vertexCount;
+    cpuGiTotalMs += bakeStat.bakeMs;
     const pitchedMesh = new THREE.Mesh(
       mergedPitched,
-      trackMat(new THREE.MeshStandardMaterial({ color: 0x8e4b3a, roughness: 0.72, metalness: 0.08 }))
+      trackMat(new THREE.MeshStandardMaterial({ color: 0x8e4b3a, roughness: 0.72, metalness: 0.08, vertexColors: true }))
     );
     pitchedMesh.castShadow = true;
     root.add(pitchedMesh);
@@ -1664,9 +1458,12 @@ export function createRealDistrictScene(
   if (roofCapGeos.length > 0) {
     const mergedCaps = trackGeo(mergeGeometries(roofCapGeos, false));
     roofCapGeos.forEach((g) => g.dispose());
+    const bakeStat = bakeUrbanRadiosityVertexColors(mergedCaps, occluderGrid, sampleTerrainY);
+    cpuGiTotalVerts += bakeStat.vertexCount;
+    cpuGiTotalMs += bakeStat.bakeMs;
     const capMesh = new THREE.Mesh(
       mergedCaps,
-      trackMat(new THREE.MeshStandardMaterial({ color: 0x7e8487, roughness: 0.78, metalness: 0.15 }))
+      trackMat(new THREE.MeshStandardMaterial({ color: 0x7e8487, roughness: 0.78, metalness: 0.15, vertexColors: true }))
     );
     capMesh.castShadow = true;
     root.add(capMesh);
@@ -1675,15 +1472,22 @@ export function createRealDistrictScene(
   if (storefrontGeos.length > 0) {
     const mergedStorefronts = trackGeo(mergeGeometries(storefrontGeos, false));
     storefrontGeos.forEach((g) => g.dispose());
+    const bakeStat = bakeUrbanRadiosityVertexColors(mergedStorefronts, occluderGrid, sampleTerrainY);
+    cpuGiTotalVerts += bakeStat.vertexCount;
+    cpuGiTotalMs += bakeStat.bakeMs;
     const storefrontMat = trackMat(
       new THREE.MeshStandardMaterial({
         color: 0xd9d4ca,
         map: storefrontAtlas.map,
+        roughnessMap: storefrontAtlas.roughnessMap,
+        normalMap: storefrontAtlas.normalMap,
+        normalScale: new THREE.Vector2(0.55, 0.55),
         emissive: new THREE.Color(0xffcf88),
         emissiveMap: storefrontAtlas.emissiveMap,
         emissiveIntensity: 0.09,
-        roughness: 0.24,
+        roughness: 1.0,
         metalness: 0.58,
+        vertexColors: true,
       })
     );
     nightEmissiveMats.push({ mat: storefrontMat, base: 0.09, nightPeak: 1.45 });
@@ -1747,8 +1551,8 @@ export function createRealDistrictScene(
     );
     nightEmissiveMats.push({ mat: dialMat, base: 0.12, nightPeak: 1.35 });
 
-    // Four iconic 6.7m Roman-numeral clock faces at y=35.5m
-    const dialGeo = trackGeo(new THREE.CircleGeometry(3.45, 36));
+    // Four iconic 6.7m Roman-numeral clock faces at y=35.5m (merged into 1 draw call)
+    const dialGeos: THREE.BufferGeometry[] = [];
     const dialMounts: Array<[number, number, number, number]> = [
       [0, 35.5, 5.82, 0],            // Plaza / Market St face
       [0, 35.5, -5.82, Math.PI],     // San Francisco Bay face
@@ -1756,11 +1560,15 @@ export function createRealDistrictScene(
       [-6.22, 35.5, 0, -Math.PI / 2],// North Embarcadero face
     ];
     dialMounts.forEach(([x, y, z, ry]) => {
-      const m = new THREE.Mesh(dialGeo, dialMat);
-      m.position.set(x, y, z);
-      m.rotation.y = ry;
-      fbGroup.add(m);
+      const dg = new THREE.CircleGeometry(3.45, 32);
+      dg.rotateY(ry);
+      dg.translate(x, y, z);
+      dialGeos.push(normalizeForMerge(dg));
+      dg.dispose();
     });
+    const dialMesh = new THREE.Mesh(trackGeo(mergeGeometries(dialGeos, false)), dialMat);
+    dialGeos.forEach((g) => g.dispose());
+    fbGroup.add(dialMesh);
 
     // Live animated hour & minute hands on the iconic plaza-facing clock dial
     const handMat = trackMat(new THREE.MeshBasicMaterial({ color: 0x1b1916 }));
@@ -1776,30 +1584,35 @@ export function createRealDistrictScene(
     minuteHandPivot.add(mHand);
     fbGroup.add(hourHandPivot, minuteHandPivot);
 
-    // Classical horizontal cornice moldings & open colonnaded belfry accent on the clock tower
+    // Classical horizontal cornice moldings & open colonnaded belfry columns (merged into 1 draw call)
     const stoneTrimMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xeee9dc, roughness: 0.65 }));
     const darkShadowMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x20252b, roughness: 0.85 }));
+    const towerTrimGeos: THREE.BufferGeometry[] = [];
     [42.5, 44.2, 50.6, 54.4, 60.6].forEach((cy, idx) => {
       const sz = [12.8, 12.6, 11.4, 9.6, 7.6][idx];
-      const ledge = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(sz, 0.7, sz)), stoneTrimMat);
-      ledge.position.y = cy;
-      ledge.castShadow = true;
-      fbGroup.add(ledge);
+      const ledge = new THREE.BoxGeometry(sz, 0.7, sz);
+      ledge.translate(0, cy, 0);
+      towerTrimGeos.push(normalizeForMerge(ledge));
+      ledge.dispose();
     });
     // Dark recessed belfry gallery core + pale classical perimeter columns
     const belfryCore = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(9.2, 5.4, 9.2)), darkShadowMat);
     belfryCore.position.y = 47.4;
     fbGroup.add(belfryCore);
-    const colGeo = trackGeo(new THREE.CylinderGeometry(0.26, 0.28, 5.5, 8));
     for (let s = -3.8; s <= 3.8; s += 1.9) {
       [
         [s, 47.4, 5.1], [s, 47.4, -5.1], [5.1, 47.4, s], [-5.1, 47.4, s],
       ].forEach(([cx, cy, cz]) => {
-        const col = new THREE.Mesh(colGeo, stoneTrimMat);
-        col.position.set(cx, cy, cz);
-        fbGroup.add(col);
+        const col = new THREE.CylinderGeometry(0.26, 0.28, 5.5, 8);
+        col.translate(cx, cy, cz);
+        towerTrimGeos.push(normalizeForMerge(col));
+        col.dispose();
       });
     }
+    const towerTrimMesh = new THREE.Mesh(trackGeo(mergeGeometries(towerTrimGeos, false)), stoneTrimMat);
+    towerTrimGeos.forEach((g) => g.dispose());
+    towerTrimMesh.castShadow = true;
+    fbGroup.add(towerTrimMesh);
 
     // Domed lantern cupola + tall iconic flagpole + gently waving pennant at 70m–83m
     const dome = new THREE.Mesh(
@@ -1912,8 +1725,17 @@ export function createRealDistrictScene(
     pushNormBox(fbSteelGeos, 38.5, 1.05, 0.14, -34.75, 6.95, -5.0, 4, 4);
     pushNormBox(fbSteelGeos, 38.5, 1.05, 0.14, 34.75, 6.95, -5.0, 4, 4);
 
-    const fbSandMesh = new THREE.Mesh(trackGeo(mergeGeometries(fbSandstoneGeos, false)), archetypeMats.ferry_nave);
+    const fbSandGeo = trackGeo(mergeGeometries(fbSandstoneGeos, false));
     fbSandstoneGeos.forEach((g) => g.dispose());
+    const fbBakeStat = bakeUrbanRadiosityVertexColors(fbSandGeo, occluderGrid, sampleTerrainY, {
+      offsetX: FB_CX,
+      offsetY: sampleTerrainY(FB_CX, FB_CZ),
+      offsetZ: FB_CZ,
+      rotY: FB_ROT_Y,
+    });
+    cpuGiTotalVerts += fbBakeStat.vertexCount;
+    cpuGiTotalMs += fbBakeStat.bakeMs;
+    const fbSandMesh = new THREE.Mesh(fbSandGeo, archetypeMats.ferry_nave);
     fbSandMesh.castShadow = true;
     fbSandMesh.receiveShadow = true;
     fbSandMesh.userData.ferryBuilding = true;
@@ -1935,7 +1757,7 @@ export function createRealDistrictScene(
     fbSteelGeos.forEach((g) => g.dispose());
     fbGroup.add(fbSteelMesh);
 
-    // Pitched daylight clerestory skylight glazing spanning the Grand Nave
+    // Pitched daylight clerestory skylight glazing spanning the Grand Nave (merged 1 DC)
     const skylightMat = trackMat(
       new THREE.MeshPhysicalMaterial({
         color: 0x9ecae0,
@@ -1946,14 +1768,16 @@ export function createRealDistrictScene(
         side: THREE.DoubleSide,
       })
     );
-    const skyPaneGeo = trackGeo(new THREE.PlaneGeometry(112.0, 12.65));
-    const skyPaneN = new THREE.Mesh(skyPaneGeo, skylightMat);
-    skyPaneN.position.set(0, 17.75, -23.0);
-    skyPaneN.rotation.x = -Math.PI / 2 - 0.306;
-    const skyPaneS = new THREE.Mesh(skyPaneGeo, skylightMat);
-    skyPaneS.position.set(0, 17.75, -11.0);
-    skyPaneS.rotation.x = -Math.PI / 2 + 0.306;
-    fbGroup.add(skyPaneN, skyPaneS);
+    const skyN = new THREE.PlaneGeometry(112.0, 12.65);
+    skyN.rotateX(-Math.PI / 2 - 0.306);
+    skyN.translate(0, 17.75, -23.0);
+    const skyS = new THREE.PlaneGeometry(112.0, 12.65);
+    skyS.rotateX(-Math.PI / 2 + 0.306);
+    skyS.translate(0, 17.75, -11.0);
+    const mergedSkyPanes = trackGeo(mergeGeometries([normalizeForMerge(skyN), normalizeForMerge(skyS)], false));
+    skyN.dispose();
+    skyS.dispose();
+    fbGroup.add(new THREE.Mesh(mergedSkyPanes, skylightMat));
 
     // Polished diamond marble terrazzo concourse floor & central brass compass medallion
     const terrazzoTex = createTerrazzoFloorTexture();
@@ -2044,29 +1868,33 @@ export function createRealDistrictScene(
     ferryInteriorLight.position.set(0, 10.6, -16.0);
     fbGroup.add(ferryInteriorLight);
 
-    // Gabled opaque wing ridge roofs ONLY over the solid North & South wings (leaving central Grand Nave skylight bright!)
-    const wingRidgeGeo = trackGeo(new THREE.CylinderGeometry(3.8, 3.8, 42, 3));
-    wingRidgeGeo.rotateZ(Math.PI / 2);
+    // Gabled opaque wing ridge roofs ONLY over the solid North & South wings (merged 1 DC)
     const wingRidgeMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x5c686e, metalness: 0.48, roughness: 0.45 }));
+    const wingRidgeGeos: THREE.BufferGeometry[] = [];
     [-77.5, 79.0].forEach((wx) => {
-      const wr = new THREE.Mesh(wingRidgeGeo, wingRidgeMat);
-      wr.scale.set(1, 0.55, 1.6);
-      wr.position.set(wx, 17.5, -17.0);
-      fbGroup.add(wr);
+      const wr = new THREE.CylinderGeometry(3.8, 3.8, 42, 3);
+      wr.rotateZ(Math.PI / 2);
+      wr.scale(1, 0.55, 1.6);
+      wr.translate(wx, 17.5, -17.0);
+      wingRidgeGeos.push(normalizeForMerge(wr));
+      wr.dispose();
     });
+    fbGroup.add(new THREE.Mesh(trackGeo(mergeGeometries(wingRidgeGeos, false)), wingRidgeMat));
+    wingRidgeGeos.forEach((g) => g.dispose());
 
-    // Split rooftop sign "PORT OF" (left of clock tower) & "SAN FRANCISCO" (right) matching real reference!
-    const makeRoofSign = (txt: string, xOffset: number, widthM: number) => {
+    // Split rooftop sign "PORT OF" (left of clock tower) & "SAN FRANCISCO" (right) in 1 draw call
+    {
       const sc = document.createElement("canvas");
       sc.width = 1024;
       sc.height = 128;
       const sctx = sc.getContext("2d")!;
       sctx.clearRect(0, 0, 1024, 128);
       sctx.fillStyle = "#f4f1e6";
-      sctx.font = "700 66px Georgia, serif";
+      sctx.font = "700 44px Georgia, serif";
       sctx.textAlign = "center";
       sctx.textBaseline = "middle";
-      sctx.fillText(txt, 512, 68);
+      sctx.fillText("PORT OF", 180, 68);
+      sctx.fillText("SAN FRANCISCO", 760, 68);
       const stex = new THREE.CanvasTexture(sc);
       stex.colorSpace = THREE.SRGBColorSpace;
       textures.push(stex);
@@ -2081,45 +1909,68 @@ export function createRealDistrictScene(
         })
       );
       nightEmissiveMats.push({ mat: smat, base: 0.12, nightPeak: 1.45 });
-      const smesh = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(widthM, 5.2)), smat);
-      smesh.position.set(xOffset, 19.8, 5.2);
+      const smesh = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(88.0, 5.2)), smat);
+      smesh.position.set(5.0, 19.8, 5.2);
       fbGroup.add(smesh);
-    };
-    makeRoofSign("PORT OF", -24.0, 22.0);
-    makeRoofSign("SAN FRANCISCO", 32.0, 36.0);
+    }
 
-    // Rooftop solar PV strips along the Ferry Building bayside roof
+    // Rooftop solar PV strips along the Ferry Building bayside roof (merged into 1 draw call)
     const pvTex = createDistrictSolarTexture();
     textures.push(pvTex);
     const roofPvMat = trackMat(new THREE.MeshStandardMaterial({ map: pvTex, roughness: 0.24, metalness: 0.35 }));
+    const fbPvGeos: THREE.BufferGeometry[] = [];
     for (let s = -76; s <= 76; s += 16) {
       if (Math.abs(s) < 18) continue;
-      const pv = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(11.5, 0.16, 4.8)), roofPvMat);
-      pv.position.set(s, 16.6, -4.5);
-      pv.rotation.x = 0.22;
-      fbGroup.add(pv);
+      const pv = new THREE.BoxGeometry(11.5, 0.16, 4.8);
+      pv.rotateX(0.22);
+      pv.translate(s, 16.6, -4.5);
+      fbPvGeos.push(normalizeForMerge(pv));
+      pv.dispose();
+    }
+    if (fbPvGeos.length > 0) {
+      fbGroup.add(new THREE.Mesh(trackGeo(mergeGeometries(fbPvGeos, false)), roofPvMat));
+      fbPvGeos.forEach((g) => g.dispose());
     }
 
-    // Two iconic flared fluted Embarcadero light towers flanking NORTH & SOUTH sides of Harry Bridges Plaza (unobstructed central Clock Tower axis!)
+    // Two iconic flared fluted Embarcadero light towers flanking Harry Bridges Plaza (merged into 3 draw calls total)
+    const towerBaseMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x999891, roughness: 0.82 }));
     const towerMetal = trackMat(new THREE.MeshStandardMaterial({ color: 0x777e84, metalness: 0.65, roughness: 0.38 }));
     const towerLampMat = trackMat(
       new THREE.MeshStandardMaterial({ color: 0xfff0cc, emissive: 0xffd27d, emissiveIntensity: 0.15 })
     );
     nightEmissiveMats.push({ mat: towerLampMat, base: 0.08, nightPeak: 2.8 });
+    const ltBaseGeos: THREE.BufferGeometry[] = [];
+    const ltMetalGeos: THREE.BufferGeometry[] = [];
+    const ltLampGeos: THREE.BufferGeometry[] = [];
     [
       [-22.0, -8.0],
       [26.0, 46.0],
     ].forEach(([tx, tz]) => {
-      const base = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(2.1, 2.7, 1.3, 8)), trackMat(new THREE.MeshStandardMaterial({ color: 0x999891, roughness: 0.82 })));
-      base.position.set(tx, 0.65, tz);
-      const shaft = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.45, 0.68, 13.5, 10)), towerMetal);
-      shaft.position.set(tx, 7.6, tz);
-      const flare = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(2.4, 0.55, 2.8, 10)), towerMetal);
-      flare.position.set(tx, 14.8, tz);
-      const lamp = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(2.1, 1.6, 0.7, 10)), towerLampMat);
-      lamp.position.set(tx, 16.2, tz);
-      root.add(base, shaft, flare, lamp);
+      const base = new THREE.CylinderGeometry(2.1, 2.7, 1.3, 8);
+      base.translate(tx, 0.65, tz);
+      ltBaseGeos.push(normalizeForMerge(base));
+      base.dispose();
+      const shaft = new THREE.CylinderGeometry(0.45, 0.68, 13.5, 10);
+      shaft.translate(tx, 7.6, tz);
+      ltMetalGeos.push(normalizeForMerge(shaft));
+      shaft.dispose();
+      const flare = new THREE.CylinderGeometry(2.4, 0.55, 2.8, 10);
+      flare.translate(tx, 14.8, tz);
+      ltMetalGeos.push(normalizeForMerge(flare));
+      flare.dispose();
+      const lamp = new THREE.CylinderGeometry(2.1, 1.6, 0.7, 10);
+      lamp.translate(tx, 16.2, tz);
+      ltLampGeos.push(normalizeForMerge(lamp));
+      lamp.dispose();
     });
+    root.add(
+      new THREE.Mesh(trackGeo(mergeGeometries(ltBaseGeos, false)), towerBaseMat),
+      new THREE.Mesh(trackGeo(mergeGeometries(ltMetalGeos, false)), towerMetal),
+      new THREE.Mesh(trackGeo(mergeGeometries(ltLampGeos, false)), towerLampMat)
+    );
+    ltBaseGeos.forEach((g) => g.dispose());
+    ltMetalGeos.forEach((g) => g.dispose());
+    ltLampGeos.forEach((g) => g.dispose());
   }
 
   // --- 7B. Enterable Landmark Pavilions for Tokyo Shibuya & Lagos Victoria Island ---
@@ -2560,7 +2411,7 @@ export function createRealDistrictScene(
   plazaNightLight.position.set(54, 8.5, 22);
   root.add(plazaNightLight);
 
-  // --- 10. Three Inspectable Solver-Connected Infrastructure Stations Along the Route ---
+  // --- 10. Inspectable Solver-Connected Infrastructure Stations Along the Route (Batched Geometry) ---
   const stationClickables: Array<{ mesh: THREE.Object3D; station: InspectableStation }> = [];
   const stationBeacons: Array<{ ring: THREE.Mesh; station: InspectableStation; pos: THREE.Vector3 }> = [];
   const bessLedMats: THREE.MeshStandardMaterial[] = [];
@@ -2568,12 +2419,78 @@ export function createRealDistrictScene(
   const solarStationTex = createDistrictSolarTexture();
   textures.push(solarStationTex);
 
+  const stConcreteGeos: THREE.BufferGeometry[] = [];
+  const stSteelGeos: THREE.BufferGeometry[] = [];
+  const stDarkGeos: THREE.BufferGeometry[] = [];
+  const stAmberGeos: THREE.BufferGeometry[] = [];
+  const stScreenGeos: THREE.BufferGeometry[] = [];
+  const stLedGeos: THREE.BufferGeometry[] = [];
+
+  const stConcreteMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x9b9991, roughness: 0.85 }));
+  const stSteelMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x9aa4ae, metalness: 0.8, roughness: 0.26 }));
+  const stDarkMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x222c38, metalness: 0.65, roughness: 0.34 }));
+  const stAmberMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xd48a28, metalness: 0.65, roughness: 0.28 }));
+  const stScreenMat = trackMat(new THREE.MeshBasicMaterial({ color: 0x4fd1e0 }));
+  const stLedMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: 0x10b981, emissiveIntensity: 1.25, roughness: 0.2 })
+  );
+  bessLedMats.push(stLedMat);
+
+  const stWorldMat4 = new THREE.Matrix4();
+  const stLocalMat4 = new THREE.Matrix4();
+  const stEuler = new THREE.Euler();
+  const stQuat = new THREE.Quaternion();
+  const stPosV = new THREE.Vector3();
+  const stScaleV = new THREE.Vector3(1, 1, 1);
+
+  const pushStationGeo = (
+    bucket: THREE.BufferGeometry[],
+    rawGeo: THREE.BufferGeometry,
+    sx: number,
+    sy: number,
+    sz: number,
+    stRotY: number,
+    lx: number,
+    ly: number,
+    lz: number,
+    rx = 0,
+    ry = 0,
+    rz = 0
+  ) => {
+    stEuler.set(rx, ry, rz);
+    stQuat.setFromEuler(stEuler);
+    stPosV.set(lx, ly, lz);
+    stLocalMat4.compose(stPosV, stQuat, stScaleV);
+    stEuler.set(0, stRotY, 0);
+    stQuat.setFromEuler(stEuler);
+    stPosV.set(sx, sy, sz);
+    stWorldMat4.compose(stPosV, stQuat, stScaleV).multiply(stLocalMat4);
+    rawGeo.applyMatrix4(stWorldMat4);
+    bucket.push(normalizeForMerge(rawGeo));
+    rawGeo.dispose();
+  };
+
   (twin.inspectable_stations || []).forEach((st) => {
     const [sx, sz] = st.pos_m;
     const sy = sampleTerrainY(sx, sz) + 0.12;
+    const isIndoorPavilionStation =
+      st.id === "station_london_microgrid" ||
+      st.id === "station_shibuya_microgrid" ||
+      st.id === "station_lagos_microgrid" ||
+      st.id === "station_sydney_microgrid" ||
+      st.id === "station_sp_microgrid";
+    const stRotY = isSF
+      ? -0.939
+      : st.pack_id === "energy_microgrid" &&
+        (st.id === "station_london_microgrid" ||
+          st.id === "station_sydney_microgrid" ||
+          st.id === "station_sp_microgrid")
+      ? -Math.PI / 2
+      : 0;
+
     const stGroup = new THREE.Group();
     stGroup.position.set(sx, sy, sz);
-    if (isSF) stGroup.rotation.y = -0.939;
+    stGroup.rotation.y = stRotY;
     root.add(stGroup);
 
     // Hitbox proxy for effortless clicking from walking distance
@@ -2587,7 +2504,7 @@ export function createRealDistrictScene(
 
     // Diegetic subtle cyan-amber telemetry plinth ring on the plaza ground
     const ring = new THREE.Mesh(
-      trackGeo(new THREE.RingGeometry(3.4, 3.85, 32)),
+      trackGeo(new THREE.RingGeometry(3.4, 3.85, 24)),
       trackMat(new THREE.MeshBasicMaterial({ color: 0x4fd1e0, side: THREE.DoubleSide, transparent: true, opacity: 0.65 }))
     );
     ring.rotation.x = -Math.PI / 2;
@@ -2596,221 +2513,85 @@ export function createRealDistrictScene(
     stationBeacons.push({ ring, station: st, pos: new THREE.Vector3(sx, sy + 1.4, sz) });
 
     if (st.pack_id === "energy_microgrid") {
-      // Detailed Solar PV Canopy + Containerized LiFePO4 BESS + PCS Inverter Cabinet (or clean interior plinth inside curated pavilions)
-      const isIndoorPavilionStation =
-        st.id === "station_london_microgrid" ||
-        st.id === "station_shibuya_microgrid" ||
-        st.id === "station_lagos_microgrid" ||
-        st.id === "station_sydney_microgrid" ||
-        st.id === "station_sp_microgrid";
-      if (
-        st.id === "station_london_microgrid" ||
-        st.id === "station_sydney_microgrid" ||
-        st.id === "station_sp_microgrid"
-      ) {
-        stGroup.rotation.y = -Math.PI / 2;
-      }
-
-      const steel = trackMat(new THREE.MeshStandardMaterial({ color: 0x8d9aa4, metalness: 0.78, roughness: 0.28 }));
-      const darkCabinet = trackMat(new THREE.MeshStandardMaterial({ color: 0x222c38, metalness: 0.65, roughness: 0.32 }));
       const pvMat = trackMat(new THREE.MeshStandardMaterial({ map: solarStationTex, roughness: 0.24, metalness: 0.35 }));
-      const ledMat = trackMat(
-        new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: 0x10b981, emissiveIntensity: 1.25, roughness: 0.2 })
-      );
-      bessLedMats.push(ledMat);
-
       if (!isIndoorPavilionStation) {
-        // 4 structural canopy pillars + tilted 6-panel mono-Si solar canopy roof
         [
           [-2.8, -1.6], [2.8, -1.6], [-2.8, 1.6], [2.8, 1.6],
         ].forEach(([px, pz]) => {
-          const post = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.11, 0.13, 3.4, 8)), steel);
-          post.position.set(px, 1.7, pz);
-          post.castShadow = true;
-          stGroup.add(post);
+          pushStationGeo(stSteelGeos, new THREE.CylinderGeometry(0.11, 0.13, 3.4, 8), sx, sy, sz, stRotY, px, 1.7, pz);
         });
-        const pvRoof = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(6.4, 0.14, 3.9)), [steel, steel, pvMat, steel, steel, steel]);
+        const pvRoof = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(6.4, 0.14, 3.9)), [stSteelMat, stSteelMat, pvMat, stSteelMat, stSteelMat, stSteelMat]);
         pvRoof.position.set(0, 3.45, 0);
         pvRoof.rotation.x = 0.18;
         pvRoof.castShadow = true;
         stGroup.add(pvRoof);
       } else {
-        const plinth = new THREE.Mesh(
-          trackGeo(new THREE.BoxGeometry(5.8, 0.16, 2.8)),
-          trackMat(new THREE.MeshStandardMaterial({ color: 0xb9b3a7, roughness: 0.55 }))
-        );
-        plinth.position.set(0.3, 0.08, 0);
-        plinth.receiveShadow = true;
-        stGroup.add(plinth);
+        pushStationGeo(stConcreteGeos, new THREE.BoxGeometry(5.8, 0.16, 2.8), sx, sy, sz, stRotY, 0.3, 0.08, 0);
       }
-
-      // Containerized LFP BESS enclosure beneath canopy with glowing thermal rack status bars
-      const bessBox = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(3.4, 2.05, 1.65)), darkCabinet);
-      bessBox.position.set(-0.9, 1.03, 0);
-      bessBox.castShadow = true;
-      bessBox.receiveShadow = true;
-      stGroup.add(bessBox);
+      pushStationGeo(stDarkGeos, new THREE.BoxGeometry(3.4, 2.05, 1.65), sx, sy, sz, stRotY, -0.9, 1.03, 0);
       for (let i = 0; i < 4; i++) {
-        const bar = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.12, 0.65, 0.06)), ledMat);
-        bar.position.set(-2.05 + i * 0.76, 1.15, 0.85);
-        stGroup.add(bar);
+        pushStationGeo(stLedGeos, new THREE.BoxGeometry(0.12, 0.65, 0.06), sx, sy, sz, stRotY, -2.05 + i * 0.76, 1.15, 0.85);
       }
-
-      // Bidirectional PCS Inverter + telemetry display kiosk
-      const inverter = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(1.15, 1.65, 0.95)),
-        trackMat(new THREE.MeshStandardMaterial({ color: 0xd48a28, metalness: 0.65, roughness: 0.28 }))
-      );
-      inverter.position.set(1.85, 0.83, 0.1);
-      inverter.castShadow = true;
-      const screen = new THREE.Mesh(
-        trackGeo(new THREE.PlaneGeometry(0.68, 0.42)),
-        trackMat(new THREE.MeshBasicMaterial({ color: 0x4fd1e0 }))
-      );
-      screen.position.set(1.85, 1.18, 0.59);
-      stGroup.add(inverter, screen);
+      pushStationGeo(stAmberGeos, new THREE.BoxGeometry(1.15, 1.65, 0.95), sx, sy, sz, stRotY, 1.85, 0.83, 0.1);
+      pushStationGeo(stScreenGeos, new THREE.PlaneGeometry(0.68, 0.42), sx, sy, sz, stRotY, 1.85, 1.18, 0.59);
     } else if (st.pack_id === "urban_grid_supply_chain") {
-      // Embarcadero 12 kV Pad-Mounted Distribution Switchgear & Transformer
-      const pad = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(4.4, 0.25, 3.2)),
-        trackMat(new THREE.MeshStandardMaterial({ color: 0x9b9991, roughness: 0.88 }))
-      );
-      pad.position.y = 0.12;
+      pushStationGeo(stConcreteGeos, new THREE.BoxGeometry(4.4, 0.25, 3.2), sx, sy, sz, stRotY, 0, 0.12, 0);
       const txBody = new THREE.Mesh(
         trackGeo(new THREE.BoxGeometry(3.2, 2.15, 2.0)),
         trackMat(new THREE.MeshStandardMaterial({ color: 0x42564a, metalness: 0.55, roughness: 0.42 }))
       );
       txBody.position.y = 1.25;
       txBody.castShadow = true;
-      const indicator = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(0.45, 0.18, 0.08)),
-        trackMat(new THREE.MeshStandardMaterial({ color: 0xd48a28, emissive: 0xd48a28, emissiveIntensity: 1.4 }))
-      );
-      indicator.position.set(0, 1.85, 1.03);
-      stGroup.add(pad, txBody, indicator);
+      stGroup.add(txBody);
+      pushStationGeo(stAmberGeos, new THREE.BoxGeometry(0.45, 0.18, 0.08), sx, sy, sz, stRotY, 0, 1.85, 1.03);
     } else if (st.pack_id === "structural_fea_2d") {
-      // Riveted Bowstring Steel Truss & Elastomeric Seismic Isolator Station (Q4 Plane-Stress FEM)
-      const plinth = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(4.4, 0.34, 2.2)),
-        trackMat(new THREE.MeshStandardMaterial({ color: 0x222c38, metalness: 0.72, roughness: 0.3 }))
-      );
-      plinth.position.y = 0.17;
-      plinth.castShadow = true;
-      const isoMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x1b1e23, roughness: 0.65, metalness: 0.25 }));
-      const trussMetal = trackMat(new THREE.MeshStandardMaterial({ color: 0x9aa4ae, metalness: 0.84, roughness: 0.26 }));
-      const stressGlow = trackMat(
-        new THREE.MeshStandardMaterial({ color: 0x4fd1e0, emissive: 0x4fd1e0, emissiveIntensity: 1.15, roughness: 0.2 })
-      );
-      bessLedMats.push(stressGlow);
-
+      pushStationGeo(stDarkGeos, new THREE.BoxGeometry(4.4, 0.34, 2.2), sx, sy, sz, stRotY, 0, 0.17, 0);
       [-1.55, 1.55].forEach((ix) => {
-        const iso = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.28, 0.3, 0.45, 12)), isoMat);
-        iso.position.set(ix, 0.56, 0);
-        stGroup.add(iso);
+        pushStationGeo(stDarkGeos, new THREE.CylinderGeometry(0.28, 0.3, 0.45, 12), sx, sy, sz, stRotY, ix, 0.56, 0);
       });
-
-      const bottomChord = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(3.9, 0.14, 0.24)), trussMetal);
-      bottomChord.position.set(0, 0.92, 0);
-      bottomChord.castShadow = true;
-      const topArch = new THREE.Mesh(
-        trackGeo(new THREE.TorusGeometry(1.95, 0.085, 8, 18, Math.PI)),
-        trussMetal
-      );
-      topArch.position.set(0, 0.92, 0);
-      topArch.scale.set(1.0, 0.62, 1.0);
-      stGroup.add(bottomChord, topArch);
-
-      [-1.1, -0.55, 0, 0.55, 1.1].forEach((sx) => {
-        const normX = sx / 1.95;
+      pushStationGeo(stSteelGeos, new THREE.BoxGeometry(3.9, 0.14, 0.24), sx, sy, sz, stRotY, 0, 0.92, 0);
+      const archGeo = new THREE.TorusGeometry(1.95, 0.085, 8, 18, Math.PI);
+      archGeo.scale(1.0, 0.62, 1.0);
+      pushStationGeo(stSteelGeos, archGeo, sx, sy, sz, stRotY, 0, 0.92, 0);
+      [-1.1, -0.55, 0, 0.55, 1.1].forEach((px) => {
+        const normX = px / 1.95;
         const archH = Math.sqrt(Math.max(0, 1 - normX * normX)) * 1.21;
-        const strut = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.08, Math.max(0.25, archH), 0.14)), stressGlow);
-        strut.position.set(sx, 0.92 + archH * 0.5, 0);
-        stGroup.add(strut);
+        pushStationGeo(stLedGeos, new THREE.BoxGeometry(0.08, Math.max(0.25, archH), 0.14), sx, sy, sz, stRotY, px, 0.92 + archH * 0.5, 0);
       });
-
-      const kiosk = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(0.95, 1.45, 0.55)),
-        trackMat(new THREE.MeshStandardMaterial({ color: 0xd48a28, metalness: 0.62, roughness: 0.28 }))
-      );
-      kiosk.position.set(0, 0.72, 1.32);
-      const feaScreen = new THREE.Mesh(
-        trackGeo(new THREE.PlaneGeometry(0.72, 0.44)),
-        trackMat(new THREE.MeshBasicMaterial({ color: 0x4fd1e0 }))
-      );
-      feaScreen.position.set(0, 1.05, 1.61);
-      stGroup.add(kiosk, feaScreen);
+      pushStationGeo(stAmberGeos, new THREE.BoxGeometry(0.95, 1.45, 0.55), sx, sy, sz, stRotY, 0, 0.72, 1.32);
+      pushStationGeo(stScreenGeos, new THREE.PlaneGeometry(0.72, 0.44), sx, sy, sz, stRotY, 0, 1.05, 1.61);
     } else if (st.pack_id === "electromagnetics") {
-      // 3.5 GHz 5G / mmWave Phased-Array RF Link Mast (1D Yee FDTD Solver)
-      const base = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(2.8, 0.28, 2.2)),
-        trackMat(new THREE.MeshStandardMaterial({ color: 0x8f9499, roughness: 0.78 }))
-      );
-      base.position.y = 0.14;
-      const poleMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xd0d7de, metalness: 0.82, roughness: 0.24 }));
-      const mast = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.11, 0.18, 5.8, 10)), poleMat);
-      mast.position.y = 3.0;
-      mast.castShadow = true;
+      pushStationGeo(stConcreteGeos, new THREE.BoxGeometry(2.8, 0.28, 2.2), sx, sy, sz, stRotY, 0, 0.14, 0);
+      pushStationGeo(stSteelGeos, new THREE.CylinderGeometry(0.11, 0.18, 5.8, 10), sx, sy, sz, stRotY, 0, 3.0, 0);
       const antMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xf4f6f8, roughness: 0.38 }));
-      const rfGlow = trackMat(new THREE.MeshStandardMaterial({ color: 0x4fd1e0, emissive: 0x4fd1e0, emissiveIntensity: 1.5 }));
-      bessLedMats.push(rfGlow);
+      const panelGeos: THREE.BufferGeometry[] = [];
       [0, (Math.PI * 2) / 3, (Math.PI * 4) / 3].forEach((a) => {
-        const panel = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.32, 1.15, 0.16)), antMat);
-        panel.position.set(Math.sin(a) * 0.42, 5.3, Math.cos(a) * 0.42);
-        panel.rotation.y = a;
-        stGroup.add(panel);
+        const panel = new THREE.BoxGeometry(0.32, 1.15, 0.16);
+        panel.rotateY(a);
+        panel.translate(Math.sin(a) * 0.42, 5.3, Math.cos(a) * 0.42);
+        panelGeos.push(normalizeForMerge(panel));
+        panel.dispose();
       });
-      const rfRing = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.65, 0.04, 8, 20)), rfGlow);
-      rfRing.rotation.x = Math.PI / 2;
-      rfRing.position.y = 5.3;
-      const transBox = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(1.1, 1.4, 0.7)),
-        trackMat(new THREE.MeshStandardMaterial({ color: 0x26323e, metalness: 0.65, roughness: 0.34 }))
-      );
-      transBox.position.set(0.85, 0.85, 0);
-      stGroup.add(base, mast, rfRing, transBox);
+      stGroup.add(new THREE.Mesh(trackGeo(mergeGeometries(panelGeos, false)), antMat));
+      panelGeos.forEach((g) => g.dispose());
+      pushStationGeo(stLedGeos, new THREE.TorusGeometry(0.65, 0.04, 8, 20), sx, sy, sz, stRotY, 0, 5.3, 0, Math.PI / 2, 0, 0);
+      pushStationGeo(stDarkGeos, new THREE.BoxGeometry(1.1, 1.4, 0.7), sx, sy, sz, stRotY, 0.85, 0.85, 0);
     } else if (st.pack_id === "human_physiology_cardio") {
-      // Thames Biometeorology & Human Cardiopulmonary Pod (Windkessel + West Alveolar ODE)
-      const podBase = new THREE.Mesh(
-        trackGeo(new THREE.CylinderGeometry(1.5, 1.65, 0.24, 18)),
-        trackMat(new THREE.MeshStandardMaterial({ color: 0x3b444c, metalness: 0.65, roughness: 0.38 }))
-      );
-      podBase.position.y = 0.12;
+      pushStationGeo(stDarkGeos, new THREE.CylinderGeometry(1.5, 1.65, 0.24, 18), sx, sy, sz, stRotY, 0, 0.12, 0);
       const kiosk = new THREE.Mesh(
         trackGeo(new THREE.CylinderGeometry(0.55, 0.65, 2.1, 14)),
         trackMat(new THREE.MeshStandardMaterial({ color: 0xdbe2e8, metalness: 0.45, roughness: 0.3 }))
       );
       kiosk.position.y = 1.2;
       kiosk.castShadow = true;
-      const ecgBar = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(0.9, 0.45, 0.1)),
-        trackMat(new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: 0x10b981, emissiveIntensity: 1.3 }))
-      );
-      ecgBar.position.set(0, 1.55, 0.56);
-      const wbgtStem = new THREE.Mesh(
-        trackGeo(new THREE.CylinderGeometry(0.05, 0.05, 0.9, 8)),
-        trackMat(new THREE.MeshStandardMaterial({ color: 0xc0cad2, metalness: 0.8 }))
-      );
-      wbgtStem.position.y = 2.65;
-      const wbgtGlobe = new THREE.Mesh(
-        trackGeo(new THREE.SphereGeometry(0.22, 12, 10)),
-        trackMat(new THREE.MeshStandardMaterial({ color: 0x1a1c1e, roughness: 0.42, metalness: 0.2 }))
-      );
-      wbgtGlobe.position.y = 3.15;
-      stGroup.add(podBase, kiosk, ecgBar, wbgtStem, wbgtGlobe);
+      stGroup.add(kiosk);
+      pushStationGeo(stLedGeos, new THREE.BoxGeometry(0.9, 0.45, 0.1), sx, sy, sz, stRotY, 0, 1.55, 0.56);
+      pushStationGeo(stSteelGeos, new THREE.CylinderGeometry(0.05, 0.05, 0.9, 8), sx, sy, sz, stRotY, 0, 2.65, 0);
+      pushStationGeo(stDarkGeos, new THREE.SphereGeometry(0.22, 12, 10), sx, sy, sz, stRotY, 0, 3.15, 0);
     } else if (st.pack_id === "aerodynamics_thermo") {
-      // Prandtl-Glauert Lifting-Line Wing Rig & Brayton Intake Shroud
-      const rigMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x9aa4ae, metalness: 0.82, roughness: 0.24 }));
-      const basePad = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(3.8, 0.24, 2.4)),
-        trackMat(new THREE.MeshStandardMaterial({ color: 0x3b444c, roughness: 0.65 }))
-      );
-      basePad.position.y = 0.12;
-      stGroup.add(basePad);
+      pushStationGeo(stDarkGeos, new THREE.BoxGeometry(3.8, 0.24, 2.4), sx, sy, sz, stRotY, 0, 0.12, 0);
       [-1.1, 1.1].forEach((px) => {
-        const pylon = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.1, 0.13, 2.35, 10)), rigMat);
-        pylon.position.set(px, 1.3, 0);
-        pylon.castShadow = true;
-        stGroup.add(pylon);
+        pushStationGeo(stSteelGeos, new THREE.CylinderGeometry(0.1, 0.13, 2.35, 10), sx, sy, sz, stRotY, px, 1.3, 0);
       });
       const wingShape = new THREE.Shape();
       wingShape.moveTo(-0.85, 0.0);
@@ -2832,42 +2613,54 @@ export function createRealDistrictScene(
       );
       nacelle.rotation.x = Math.PI / 2;
       nacelle.position.set(0, 1.45, 0.2);
-      const tapStrip = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(2.6, 0.07, 0.12)),
-        trackMat(new THREE.MeshStandardMaterial({ color: 0x4fd1e0, emissive: 0x4fd1e0, emissiveIntensity: 1.25 }))
-      );
-      tapStrip.position.set(0, 2.66, 0);
-      stGroup.add(wing, nacelle, tapStrip);
+      stGroup.add(wing, nacelle);
+      pushStationGeo(stScreenGeos, new THREE.BoxGeometry(2.6, 0.07, 0.12), sx, sy, sz, stRotY, 0, 2.66, 0);
     } else {
-      // Bayfront Coastal Airflow & Structural Wind Mast with spinning 3-cup anemometer!
-      const mastMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xd8dee4, metalness: 0.78, roughness: 0.24 }));
-      const mastBase = new THREE.Mesh(
-        trackGeo(new THREE.CylinderGeometry(0.65, 0.85, 0.55, 8)),
-        trackMat(new THREE.MeshStandardMaterial({ color: 0x6f767c, roughness: 0.75 }))
-      );
-      mastBase.position.y = 0.28;
-      const mastPole = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.1, 0.18, 6.2, 10)), mastMat);
-      mastPole.position.y = 3.3;
-      mastPole.castShadow = true;
-      const crossArm = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.1, 0.1, 0.1)), mastMat);
-      crossArm.position.y = 5.4;
-      stGroup.add(mastBase, mastPole, crossArm);
+      pushStationGeo(stConcreteGeos, new THREE.CylinderGeometry(0.65, 0.85, 0.55, 8), sx, sy, sz, stRotY, 0, 0.28, 0);
+      pushStationGeo(stSteelGeos, new THREE.CylinderGeometry(0.1, 0.18, 6.2, 10), sx, sy, sz, stRotY, 0, 3.3, 0);
+      pushStationGeo(stSteelGeos, new THREE.BoxGeometry(2.1, 0.1, 0.1), sx, sy, sz, stRotY, 0, 5.4, 0);
 
       anemometerRotor = new THREE.Group();
       anemometerRotor.position.set(0, 6.45, 0);
-      const cupMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xd48a28, metalness: 0.55, roughness: 0.3 }));
+      const armGeos: THREE.BufferGeometry[] = [];
+      const cupGeos: THREE.BufferGeometry[] = [];
       for (let i = 0; i < 3; i++) {
         const ang = (i * Math.PI * 2) / 3;
-        const arm = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.85, 0.05, 0.05)), mastMat);
-        arm.position.set(Math.cos(ang) * 0.42, 0, Math.sin(ang) * 0.42);
-        arm.rotation.y = -ang;
-        const cup = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.15, 10, 8)), cupMat);
-        cup.position.set(Math.cos(ang) * 0.85, 0, Math.sin(ang) * 0.85);
-        anemometerRotor.add(arm, cup);
+        const arm = new THREE.BoxGeometry(0.85, 0.05, 0.05);
+        arm.rotateY(-ang);
+        arm.translate(Math.cos(ang) * 0.42, 0, Math.sin(ang) * 0.42);
+        armGeos.push(normalizeForMerge(arm));
+        arm.dispose();
+        const cup = new THREE.SphereGeometry(0.15, 10, 8);
+        cup.translate(Math.cos(ang) * 0.85, 0, Math.sin(ang) * 0.85);
+        cupGeos.push(normalizeForMerge(cup));
+        cup.dispose();
       }
+      anemometerRotor.add(
+        new THREE.Mesh(trackGeo(mergeGeometries(armGeos, false)), stSteelMat),
+        new THREE.Mesh(trackGeo(mergeGeometries(cupGeos, false)), stAmberMat)
+      );
+      armGeos.forEach((g) => g.dispose());
+      cupGeos.forEach((g) => g.dispose());
       stGroup.add(anemometerRotor);
     }
   });
+
+  const emitStationBatch = (geos: THREE.BufferGeometry[], mat: THREE.Material, castShadow: boolean, receiveShadow = false) => {
+    if (geos.length === 0) return;
+    const merged = trackGeo(mergeGeometries(geos, false));
+    geos.forEach((g) => g.dispose());
+    const mesh = new THREE.Mesh(merged, mat);
+    mesh.castShadow = castShadow;
+    mesh.receiveShadow = receiveShadow;
+    root.add(mesh);
+  };
+  emitStationBatch(stConcreteGeos, stConcreteMat, false, true);
+  emitStationBatch(stSteelGeos, stSteelMat, true);
+  emitStationBatch(stDarkGeos, stDarkMat, true, true);
+  emitStationBatch(stAmberGeos, stAmberMat, true);
+  emitStationBatch(stScreenGeos, stScreenMat, false);
+  emitStationBatch(stLedGeos, stLedMat, false);
 
   // --- 11. Believable Live Street Activity (Embarcadero Traffic + Historic F-Market PCC Streetcars + Pedestrians!) ---
   interface LaneAgent {
@@ -2976,7 +2769,7 @@ export function createRealDistrictScene(
   const carHeads = new THREE.InstancedMesh(headGeo, headLightMat, carAgents.length);
   const carTails = new THREE.InstancedMesh(tailGeo, tailLightMat, carAgents.length);
   carAgents.forEach((a, i) => carBodies.setColorAt(i, new THREE.Color(a.color)));
-  carBodies.castShadow = true;
+  carBodies.castShadow = false;
   root.add(carBodies, carCabins, carHeads, carTails);
   instancedMeshes.push(carBodies, carCabins, carHeads, carTails);
 
@@ -2989,46 +2782,62 @@ export function createRealDistrictScene(
   }));
   let evHornCooldown = 0;
 
-  // Historic San Francisco F-Market & Wharves Vintage PCC Streetcars!
-  const tramGroups: Array<{ group: THREE.Group; phase: number; dir: 1 | -1 }> = [];
+  // Historic San Francisco F-Market & Wharves Vintage PCC Streetcars (4 InstancedMesh draw calls total!)
+  const tramSpecs: Array<{ phase: number; dir: 1 | -1 }> = [];
+  let tramLowersInst: THREE.InstancedMesh | null = null;
+  let tramUppersInst: THREE.InstancedMesh | null = null;
+  let tramWindowsInst: THREE.InstancedMesh | null = null;
+  let tramLightsInst: THREE.InstancedMesh | null = null;
   if (isSF) {
     const tramLiveries: Array<[number, number]> = [
       [0x2b6b4f, 0xf2ead5], // Classic Muni Green & Cream
       [0xc75b17, 0xf5ebd2], // Classic Milan/SF Orange & Cream
       [0xb5342a, 0xf4ede0], // Classic Pacific Electric Red & Cream
     ];
+    const tLowGeo = trackGeo(new THREE.BoxGeometry(2.6, 1.55, 13.6));
+    tLowGeo.translate(0, 1.15, 0);
+    const tUpGeo = trackGeo(new THREE.BoxGeometry(2.5, 1.1, 12.8));
+    tUpGeo.translate(0, 2.45, 0);
+    const tWinGeo = trackGeo(new THREE.BoxGeometry(2.56, 0.78, 11.4));
+    tWinGeo.translate(0, 2.22, 0);
+    const tCycGeo = trackGeo(new THREE.CircleGeometry(0.28, 12));
+    tCycGeo.translate(0, 1.35, 6.84);
+
+    tramLowersInst = new THREE.InstancedMesh(
+      tLowGeo,
+      trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.34, metalness: 0.32 })),
+      tramLiveries.length
+    );
+    tramUppersInst = new THREE.InstancedMesh(
+      tUpGeo,
+      trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.38 })),
+      tramLiveries.length
+    );
+    tramWindowsInst = new THREE.InstancedMesh(
+      tWinGeo,
+      trackMat(
+        new THREE.MeshStandardMaterial({
+          color: 0x263440,
+          emissive: 0xffd796,
+          emissiveIntensity: 0.25,
+          roughness: 0.16,
+          metalness: 0.55,
+        })
+      ),
+      tramLiveries.length
+    );
+    tramLightsInst = new THREE.InstancedMesh(tCycGeo, headLightMat, tramLiveries.length);
     tramLiveries.forEach(([bodyCol, roofCol], idx) => {
-      const tg = new THREE.Group();
-      const lower = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(2.6, 1.55, 13.6)),
-        trackMat(new THREE.MeshStandardMaterial({ color: bodyCol, roughness: 0.34, metalness: 0.32 }))
-      );
-      lower.position.y = 1.15;
-      lower.castShadow = true;
-      const upper = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(2.5, 1.1, 12.8)),
-        trackMat(new THREE.MeshStandardMaterial({ color: roofCol, roughness: 0.38 }))
-      );
-      upper.position.y = 2.45;
-      const windows = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(2.56, 0.78, 11.4)),
-        trackMat(
-          new THREE.MeshStandardMaterial({
-            color: 0x263440,
-            emissive: 0xffd796,
-            emissiveIntensity: 0.25,
-            roughness: 0.16,
-            metalness: 0.55,
-          })
-        )
-      );
-      windows.position.y = 2.22;
-      const cyclops = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(0.28, 14)), headLightMat);
-      cyclops.position.set(0, 1.35, 6.84);
-      tg.add(lower, upper, windows, cyclops);
-      root.add(tg);
-      tramGroups.push({ group: tg, phase: idx / 3, dir: idx % 2 === 0 ? 1 : -1 });
+      tramLowersInst!.setColorAt(idx, new THREE.Color(bodyCol));
+      tramUppersInst!.setColorAt(idx, new THREE.Color(roofCol));
+      tramSpecs.push({ phase: idx / 3, dir: idx % 2 === 0 ? 1 : -1 });
     });
+    tramLowersInst.frustumCulled = false;
+    tramUppersInst.frustumCulled = false;
+    tramWindowsInst.frustumCulled = false;
+    tramLightsInst.frustumCulled = false;
+    root.add(tramLowersInst, tramUppersInst, tramWindowsInst, tramLightsInst);
+    instancedMeshes.push(tramLowersInst, tramUppersInst, tramWindowsInst, tramLightsInst);
   }
 
   // Animated Walking Pedestrians strolling along Herb Caen Way promenade & Harry Bridges Plaza!
@@ -3170,9 +2979,37 @@ export function createRealDistrictScene(
     pedArmsL.setColorAt(i, coat);
     pedArmsR.setColorAt(i, coat);
   });
-  pedTorsos.castShadow = true;
+  pedTorsos.castShadow = false;
   root.add(pedTorsos, pedHeads, pedLegsL, pedLegsR, pedArmsL, pedArmsR);
   instancedMeshes.push(pedTorsos, pedHeads, pedLegsL, pedLegsR, pedArmsL, pedArmsR);
+
+  // 1-Draw-Call Instanced Soft Contact Shadows for All Moving Vehicles, Pedestrians & Player EV
+  const evShadowSlotIdx = carAgents.length + pedAgents.length;
+  const contactShadowCount = evShadowSlotIdx + 1;
+  const contactShadowGeo = trackGeo(new THREE.PlaneGeometry(1, 1));
+  contactShadowGeo.rotateX(-Math.PI / 2);
+  const contactShadowMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: getCachedContactShadowTexture(),
+      transparent: true,
+      opacity: 0.56,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+    })
+  );
+  const contactShadowMesh = new THREE.InstancedMesh(contactShadowGeo, contactShadowMat, contactShadowCount);
+  contactShadowMesh.frustumCulled = false;
+  root.add(contactShadowMesh);
+  instancedMeshes.push(contactShadowMesh);
+  const setEvContactShadow = (x: number, y: number, z: number, heading: number) => {
+    dummy.position.set(x, y + 0.045, z);
+    dummy.rotation.set(0, heading, 0);
+    dummy.scale.set(2.35, 1, 5.1);
+    dummy.updateMatrix();
+    contactShadowMesh.setMatrixAt(evShadowSlotIdx, dummy.matrix);
+    contactShadowMesh.instanceMatrix.needsUpdate = true;
+  };
 
   // --- 12. Camera-Following Weather Volume (Crisp Angled 3D Rain Streaks + Soft Snow/Dust/Fog Particles) ---
   const WEATHER_COUNT = 520;
@@ -3242,9 +3079,8 @@ export function createRealDistrictScene(
     : { x: 0.0, z: 12.0, heading: 0.0 };
 
   const playerEvGroup = new THREE.Group();
-  const evSteerFL = new THREE.Group();
-  const evSteerFR = new THREE.Group();
-  const evWheelMeshes: THREE.Group[] = [];
+  let evWheelSpinAngle = 0;
+  let updateEvWheels: (steerRad: number, spinRad: number) => void = () => {};
   const evBrakeMat = trackMat(
     new THREE.MeshStandardMaterial({ color: 0xff2d20, emissive: 0xff2216, emissiveIntensity: 0.9, roughness: 0.2 })
   );
@@ -3285,7 +3121,7 @@ export function createRealDistrictScene(
       )
     );
     evBodyMesh.position.y = 0.76;
-    evBodyMesh.castShadow = true;
+    evBodyMesh.castShadow = false;
     playerEvGroup.add(evBodyMesh);
 
     const canopyGlass = new THREE.Mesh(
@@ -3308,32 +3144,47 @@ export function createRealDistrictScene(
     const rimMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xb6bec6, metalness: 0.85, roughness: 0.22 }));
     const tireGeo = trackGeo(new THREE.CylinderGeometry(0.34, 0.34, 0.24, 16));
     tireGeo.rotateZ(Math.PI / 2);
-    const rimGeo = trackGeo(new THREE.CylinderGeometry(0.21, 0.21, 0.25, 12));
+    const rimGeo = new THREE.CylinderGeometry(0.21, 0.21, 0.25, 12);
     rimGeo.rotateZ(Math.PI / 2);
-    const spokeGeo = trackGeo(new THREE.BoxGeometry(0.26, 0.06, 0.38));
+    const spokeGeo = new THREE.BoxGeometry(0.26, 0.06, 0.38);
+    const wheelTrimGeo = trackGeo(mergeGeometries([normalizeForMerge(rimGeo), normalizeForMerge(spokeGeo)], false));
+    rimGeo.dispose();
+    spokeGeo.dispose();
 
-    const makeWheel = () => {
-      const wg = new THREE.Group();
-      wg.add(new THREE.Mesh(tireGeo, tireMat), new THREE.Mesh(rimGeo, rimMat), new THREE.Mesh(spokeGeo, rimMat));
-      evWheelMeshes.push(wg);
-      return wg;
+    const evTiresInst = new THREE.InstancedMesh(tireGeo, tireMat, 4);
+    const evTrimsInst = new THREE.InstancedMesh(wheelTrimGeo, rimMat, 4);
+    const evWheelCoords: Array<[number, number, number, boolean]> = [
+      [0.92, 0.34, 1.38, true],
+      [-0.92, 0.34, 1.38, true],
+      [0.92, 0.34, -1.38, false],
+      [-0.92, 0.34, -1.38, false],
+    ];
+    updateEvWheels = (steerRad: number, spinRad: number) => {
+      dummy.rotation.order = "YXZ";
+      dummy.scale.setScalar(1);
+      for (let wi = 0; wi < 4; wi++) {
+        const [wx, wy, wz, isFront] = evWheelCoords[wi];
+        dummy.position.set(wx, wy, wz);
+        dummy.rotation.set(spinRad, isFront ? steerRad : 0, 0);
+        dummy.updateMatrix();
+        evTiresInst.setMatrixAt(wi, dummy.matrix);
+        evTrimsInst.setMatrixAt(wi, dummy.matrix);
+      }
+      evTiresInst.instanceMatrix.needsUpdate = true;
+      evTrimsInst.instanceMatrix.needsUpdate = true;
     };
-    evSteerFL.position.set(0.92, 0.34, 1.38);
-    evSteerFL.add(makeWheel());
-    evSteerFR.position.set(-0.92, 0.34, 1.38);
-    evSteerFR.add(makeWheel());
-    const wheelRL = makeWheel();
-    wheelRL.position.set(0.92, 0.34, -1.38);
-    const wheelRR = makeWheel();
-    wheelRR.position.set(-0.92, 0.34, -1.38);
-    playerEvGroup.add(evSteerFL, evSteerFR, wheelRL, wheelRR);
+    updateEvWheels(0, 0);
+    playerEvGroup.add(evTiresInst, evTrimsInst);
+    instancedMeshes.push(evTiresInst, evTrimsInst);
     evHeadlight.position.set(0, 0.68, 2.35);
     evHeadTarget.position.set(0, 0.22, 22.0);
     evHeadlight.target = evHeadTarget;
     playerEvGroup.add(evHeadlight, evHeadTarget);
 
-    playerEvGroup.position.set(evInitPos.x, sampleTerrainY(evInitPos.x, evInitPos.z) + 0.08, evInitPos.z);
+    const initEvY = sampleTerrainY(evInitPos.x, evInitPos.z);
+    playerEvGroup.position.set(evInitPos.x, initEvY + 0.08, evInitPos.z);
     playerEvGroup.rotation.y = evInitPos.heading;
+    setEvContactShadow(evInitPos.x, initEvY, evInitPos.z, evInitPos.heading);
     root.add(playerEvGroup);
   }
 
@@ -3503,8 +3354,10 @@ export function createRealDistrictScene(
             evX = sx;
             evZ = sz;
             evHeading = h;
-            playerEvGroup.position.set(evX, sampleTerrainY(evX, evZ) + 0.08, evZ);
+            const spawnY = sampleTerrainY(evX, evZ);
+            playerEvGroup.position.set(evX, spawnY + 0.08, evZ);
             playerEvGroup.rotation.y = evHeading;
+            setEvContactShadow(evX, spawnY, evZ, evHeading);
             placedOpenRoad = true;
             break;
           }
@@ -3527,6 +3380,7 @@ export function createRealDistrictScene(
     geos: THREE.BufferGeometry[];
     mats: THREE.Material[];
     equipClickables: Array<{ mesh: THREE.Object3D; kind: "pv" | "fea" | "hvac" }>;
+    fanRotor: THREE.Group | null;
   } | null = null;
 
   const disposeActiveBuildingInterior = () => {
@@ -3566,8 +3420,20 @@ export function createRealDistrictScene(
       return mesh;
     };
 
-    const floorMat = new THREE.MeshStandardMaterial({ color: 0xd9cfc0, roughness: 0.42, metalness: 0.08 });
-    const ceilingMat = new THREE.MeshStandardMaterial({ color: 0x3a2f26, roughness: 0.52, metalness: 0.45 });
+    const interiorPbr = getCachedInteriorPbrSuite(anisotropy);
+    const floorMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: interiorPbr.terrazzoMap,
+      roughnessMap: interiorPbr.terrazzoRoughnessMap,
+      roughness: 1.0,
+      metalness: 0.08,
+    });
+    const ceilingMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: interiorPbr.ceilingOakMap,
+      roughness: 0.56,
+      metalness: 0.12,
+    });
     const mullionMat = new THREE.MeshStandardMaterial({ color: 0x2d3742, roughness: 0.3, metalness: 0.78 });
     const curtainGlassMat = new THREE.MeshPhysicalMaterial({
       color: 0xa4d7e6,
@@ -3578,15 +3444,28 @@ export function createRealDistrictScene(
       side: THREE.DoubleSide,
       depthWrite: false,
     });
-    mats.push(floorMat, ceilingMat, mullionMat, curtainGlassMat);
+    const scadaDisplayMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: interiorPbr.scadaScreenMap,
+      emissive: 0xffffff,
+      emissiveMap: interiorPbr.scadaScreenEmissiveMap,
+      emissiveIntensity: 0.95,
+      roughness: 0.18,
+    });
+    const ceilingLedMat = new THREE.MeshStandardMaterial({
+      color: 0xfff3dc,
+      emissive: 0xffe4b8,
+      emissiveIntensity: 1.6,
+      roughness: 0.25,
+    });
+    mats.push(floorMat, ceilingMat, mullionMat, curtainGlassMat, scadaDisplayMat, ceilingLedMat);
 
-    // Panoramic terrazzo floor + architectural bronze ceiling
+    // Panoramic veined marble terrazzo floor + acoustic slatted oak ceiling
     addMesh(new THREE.BoxGeometry(span, 0.22, halfD * 2), floorMat, 0, -0.11, 0);
     addMesh(new THREE.BoxGeometry(span + 0.4, 0.24, halfD * 2 + 0.4), ceilingMat, 0, roomH + 0.12, 0);
 
-    // 4 Corner & mid structural steel mullions + 360-degree glass curtain walls overlooking the real OSM skyline
-    const colGeo = new THREE.BoxGeometry(0.32, roomH, 0.32);
-    geos.push(colGeo);
+    // Merged structural mullions + linear ceiling LED pendant fixtures (2 draw calls total)
+    const structGeos: THREE.BufferGeometry[] = [];
     [
       [-halfW + 0.18, -halfD + 0.18],
       [halfW - 0.18, -halfD + 0.18],
@@ -3595,10 +3474,45 @@ export function createRealDistrictScene(
       [0, -halfD + 0.18],
       [0, halfD - 0.18],
     ].forEach(([mx, mz]) => {
-      const col = new THREE.Mesh(colGeo, mullionMat);
-      col.position.set(mx, roomH * 0.5, mz);
-      grp.add(col);
+      const col = new THREE.BoxGeometry(0.32, roomH, 0.32);
+      col.translate(mx, roomH * 0.5, mz);
+      structGeos.push(normalizeForMerge(col));
+      col.dispose();
     });
+    // Conference & engineering workstation tables pedestals
+    [-1.4, 1.4].forEach((tx) => {
+      const ped = new THREE.BoxGeometry(0.22, 0.72, 0.95);
+      ped.translate(-1.2 + tx, 0.36, 0.2);
+      structGeos.push(normalizeForMerge(ped));
+      ped.dispose();
+    });
+    const mergedStructGeo = mergeGeometries(structGeos, false);
+    structGeos.forEach((g) => g.dispose());
+    geos.push(mergedStructGeo);
+    const structMesh = new THREE.Mesh(mergedStructGeo, mullionMat);
+    grp.add(structMesh);
+
+    const pendantGeos: THREE.BufferGeometry[] = [];
+    [-halfD * 0.36, halfD * 0.36].forEach((pz) => {
+      const bar = new THREE.BoxGeometry(span * 0.58, 0.08, 0.14);
+      bar.translate(-0.6, roomH - 0.18, pz);
+      pendantGeos.push(normalizeForMerge(bar));
+      bar.dispose();
+    });
+    const mergedPendantGeo = mergeGeometries(pendantGeos, false);
+    pendantGeos.forEach((g) => g.dispose());
+    geos.push(mergedPendantGeo);
+    grp.add(new THREE.Mesh(mergedPendantGeo, ceilingLedMat));
+
+    // Architectural walnut conference desk + workstation console
+    addMesh(
+      new THREE.BoxGeometry(3.6, 0.08, 1.35),
+      new THREE.MeshStandardMaterial({ color: 0x5c3e28, roughness: 0.44, metalness: 0.06 }),
+      -1.2,
+      0.76,
+      0.2
+    );
+
     const wallNSGeo = new THREE.BoxGeometry(span, roomH, 0.08);
     const wallEWGeo = new THREE.BoxGeometry(0.08, roomH, halfD * 2);
     geos.push(wallNSGeo, wallEWGeo);
@@ -3624,15 +3538,15 @@ export function createRealDistrictScene(
       -halfD * 0.55
     );
     const strainMonMesh = addMesh(
-      new THREE.BoxGeometry(0.14, 0.55, 0.85),
-      new THREE.MeshStandardMaterial({ color: 0x4fd1e0, emissive: 0x4fd1e0, emissiveIntensity: 1.2 }),
+      new THREE.BoxGeometry(0.10, 0.62, 1.15),
+      scadaDisplayMat,
       equipX - 0.28,
       1.7,
       -halfD * 0.55
     );
     equipClickables.push({ mesh: steelColMesh, kind: "fea" }, { mesh: strainMonMesh, kind: "fea" });
 
-    // Building LFP Microgrid Cabinet + 4 LED rack bars + Amber PCS inverter
+    // Building LFP Microgrid Cabinet + merged LED rack bars + Amber PCS inverter
     const bessCabMesh = addMesh(
       new THREE.BoxGeometry(1.15, 2.0, 2.15),
       new THREE.MeshStandardMaterial({ color: 0x1e2936, metalness: 0.65, roughness: 0.34 }),
@@ -3641,16 +3555,24 @@ export function createRealDistrictScene(
       0.0
     );
     equipClickables.push({ mesh: bessCabMesh, kind: "pv" });
+    const barGeos: THREE.BufferGeometry[] = [];
     for (let i = 0; i < 4; i++) {
-      const barMesh = addMesh(
-        new THREE.BoxGeometry(0.06, 0.62, 0.14),
-        new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: 0x10b981, emissiveIntensity: 1.3 }),
-        equipX - 0.6,
-        1.1,
-        -0.66 + i * 0.44
-      );
-      equipClickables.push({ mesh: barMesh, kind: "pv" });
+      const barG = new THREE.BoxGeometry(0.06, 0.62, 0.14);
+      barG.translate(equipX - 0.6, 1.1, -0.66 + i * 0.44);
+      barGeos.push(normalizeForMerge(barG));
+      barG.dispose();
     }
+    const mergedBars = mergeGeometries(barGeos, false);
+    barGeos.forEach((g) => g.dispose());
+    const barMesh = addMesh(
+      mergedBars,
+      new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: 0x10b981, emissiveIntensity: 1.3 }),
+      0,
+      0,
+      0
+    );
+    equipClickables.push({ mesh: barMesh, kind: "pv" });
+
     const pcsInvMesh = addMesh(
       new THREE.BoxGeometry(0.95, 1.55, 0.95),
       new THREE.MeshStandardMaterial({ color: 0xd48a28, metalness: 0.65, roughness: 0.28 }),
@@ -3658,9 +3580,10 @@ export function createRealDistrictScene(
       0.78,
       halfD * 0.48
     );
-    equipClickables.push({ mesh: pcsInvMesh, kind: "pv" });
+    const invScreenMesh = addMesh(new THREE.BoxGeometry(0.08, 0.48, 0.76), scadaDisplayMat, equipX - 0.5, 1.18, halfD * 0.48);
+    equipClickables.push({ mesh: pcsInvMesh, kind: "pv" }, { mesh: invScreenMesh, kind: "pv" });
 
-    // Brushed-aluminum HVAC Chiller / AHU unit
+    // Brushed-aluminum HVAC Chiller / AHU unit + live spinning intake turbine fan rotor
     const chillerMesh = addMesh(
       new THREE.BoxGeometry(1.05, 1.75, 1.15),
       new THREE.MeshStandardMaterial({ color: 0xc2cbd2, metalness: 0.72, roughness: 0.28 }),
@@ -3669,19 +3592,40 @@ export function createRealDistrictScene(
       -halfD * 0.45
     );
     const grilleMesh = addMesh(
-      new THREE.BoxGeometry(0.1, 0.42, 0.68),
-      new THREE.MeshStandardMaterial({ color: 0x22272c, roughness: 0.75 }),
+      new THREE.BoxGeometry(0.1, 0.56, 0.68),
+      new THREE.MeshStandardMaterial({ color: 0x1c2126, roughness: 0.75 }),
       equipX - 2.1,
       1.15,
       -halfD * 0.45
     );
-    equipClickables.push({ mesh: chillerMesh, kind: "hvac" }, { mesh: grilleMesh, kind: "hvac" });
+    const fanRotor = new THREE.Group();
+    fanRotor.position.set(equipX - 2.16, 1.15, -halfD * 0.45);
+    const bladeGeos: THREE.BufferGeometry[] = [];
+    const bladeMat = new THREE.MeshStandardMaterial({ color: 0x4fd1e0, metalness: 0.68, roughness: 0.26 });
+    mats.push(bladeMat);
+    for (let bi = 0; bi < 4; bi++) {
+      const bl = new THREE.BoxGeometry(0.03, 0.46, 0.08);
+      bl.rotateX((bi * Math.PI) / 4);
+      bladeGeos.push(normalizeForMerge(bl));
+      bl.dispose();
+    }
+    const mergedFanGeo = mergeGeometries(bladeGeos, false);
+    bladeGeos.forEach((g) => g.dispose());
+    geos.push(mergedFanGeo);
+    const fanMesh = new THREE.Mesh(mergedFanGeo, bladeMat);
+    fanRotor.add(fanMesh);
+    grp.add(fanRotor);
+    equipClickables.push(
+      { mesh: chillerMesh, kind: "hvac" },
+      { mesh: grilleMesh, kind: "hvac" },
+      { mesh: fanMesh, kind: "hvac" }
+    );
 
-    const interiorLight = new THREE.PointLight(0xffe9c8, 15.0, 26, 1.4);
+    const interiorLight = new THREE.PointLight(0xffe9c8, 16.0, 26, 1.4);
     interiorLight.position.set(0, roomH - 0.5, 0);
     grp.add(interiorLight);
 
-    const label = `${b.name || "OSM Building"} \u00b7 Sky-Lobby & MEP Floor (${b.height_m.toFixed(0)} m)`;
+    const label = `${b.name || "OSM Building"} · Sky-Lobby & MEP Floor (${b.height_m.toFixed(0)} m)`;
     activeBuildingInterior = {
       building: b,
       cx,
@@ -3694,6 +3638,7 @@ export function createRealDistrictScene(
       geos,
       mats,
       equipClickables,
+      fanRotor,
     };
 
     return {
@@ -4090,13 +4035,10 @@ export function createRealDistrictScene(
       playerEvGroup.position.set(evX, evY, evZ);
       playerEvGroup.rotation.order = "YXZ";
       playerEvGroup.rotation.set(-gradeRad, evHeading, -evSteerRad * Math.min(1, vAbs / 18) * 0.12);
+      setEvContactShadow(evX, evY - 0.08, evZ, evHeading);
 
-      evSteerFL.rotation.y = evSteerRad;
-      evSteerFR.rotation.y = evSteerRad;
-      const wheelSpin = ds / 0.34;
-      for (const wg of evWheelMeshes) {
-        wg.rotation.x += wheelSpin;
-      }
+      evWheelSpinAngle += ds / 0.34;
+      updateEvWheels(evSteerRad, evWheelSpinAngle);
       evBrakeMat.emissiveIntensity = brake > 0 || handbrake || evRegenActive ? 3.4 : 0.75;
 
       // Smooth GTA-style 3rd-person chase camera OR sculpted Hood Cockpit view [C]
@@ -4125,6 +4067,8 @@ export function createRealDistrictScene(
     setAudioEnabled: (on: boolean) => soundscape.setEnabled(on),
     triggerFootstep: (wet: boolean) => soundscape.triggerFootstep(wet),
     getAudioSummary: () => soundscape.getActiveSummary(),
+    getCpuComputeSummary: () =>
+      `CPU-GI ${Math.max(1, Math.round(cpuGiTotalVerts / 1000))}k verts (${cpuGiTotalMs.toFixed(1)}ms) · Cached 1K Shadows`,
 
     update: ({
       t,
@@ -4139,6 +4083,7 @@ export function createRealDistrictScene(
       rimLight,
       activeResult,
       selectedStationId,
+      renderer,
     }) => {
       // 1. Dynamic Sun Elevation, Sky Shader, Fog & Night Window/Streetlight Glow
       const sunAngle = ((sunHour - 6.0) / 12.0) * Math.PI;
@@ -4172,20 +4117,30 @@ export function createRealDistrictScene(
         0.48 + daylight * 0.36 - twilight * 0.32
       );
 
+      const indoors = isInsideBuilding(camera.position) !== null;
       sunLight.intensity = (0.18 + daylight * 2.55) * (1.0 - overcast * 0.52);
       sunLight.color.copy(skyUniforms.uSunColor.value);
       hemiLight.intensity = 0.24 + daylight * 0.76;
       hemiLight.color.copy(tmpH);
       rimLight.intensity = 0.22 + nightFactor * 0.42;
+      rimLight.visible = nightFactor > 0.25;
+      scene.environmentIntensity = (0.12 + daylight * 0.54) * (1.0 - overcast * 0.32);
+      if (renderer) {
+        renderer.toneMappingExposure = 0.90 + daylight * 0.16 + twilight * 0.08;
+      }
       plazaNightLight.intensity = nightFactor * 38.0;
+      plazaNightLight.visible = plazaNightLight.intensity > 0.05;
       if (ferryInteriorLight) {
         ferryInteriorLight.intensity = 14.0 + nightFactor * 22.0;
+        ferryInteriorLight.visible = indoors || nightFactor > 0.25;
       }
       if (pavInteriorLight) {
         pavInteriorLight.intensity = 10.0 + nightFactor * 18.0;
+        pavInteriorLight.visible = indoors || nightFactor > 0.25;
       }
       const nightHeadlightAuto = sunHour < 6.5 || sunHour > 18.2;
       evHeadlight.intensity = evHeadlightRequested || (evDriveAudioActive && nightHeadlightAuto) ? 46.0 : 0.0;
+      evHeadlight.visible = evHeadlight.intensity > 0.05;
 
       if (scene.fog instanceof THREE.Fog) {
         scene.fog.color.copy(tmpH);
@@ -4273,6 +4228,12 @@ export function createRealDistrictScene(
         carHeads.setMatrixAt(i, dummy.matrix);
         carTails.setMatrixAt(i, dummy.matrix);
 
+        dummy.position.set(cx, cy - 0.025, cz);
+        dummy.rotation.set(0, heading, 0);
+        dummy.scale.set(2.3 * sx, 1, 5.1 * sz);
+        dummy.updateMatrix();
+        contactShadowMesh.setMatrixAt(i, dummy.matrix);
+
         if (i === 0) carPosWork.set(cx, cy + 1, cz);
       });
       carBodies.instanceMatrix.needsUpdate = true;
@@ -4280,23 +4241,36 @@ export function createRealDistrictScene(
       carHeads.instanceMatrix.needsUpdate = true;
       carTails.instanceMatrix.needsUpdate = true;
 
-      // 3. Animate Historic F-Market & Wharves PCC Streetcars
-      let bestTramDist = Infinity;
-      tramGroups.forEach((tr) => {
-        const uRaw = (tr.phase + t * 0.017) % 1;
-        const u = tr.dir === 1 ? uRaw : 1 - uRaw;
-        // Real Embarcadero median tram corridor
-        const tx = THREE.MathUtils.lerp(-78, 152, u);
-        const tz = THREE.MathUtils.lerp(-144, 174, u);
-        const ty = sampleTerrainY(tx, tz) + 0.11;
-        tr.group.position.set(tx, ty, tz);
-        tr.group.rotation.y = tr.dir === 1 ? Math.atan2(230, 318) : Math.atan2(-230, -318);
-        const d = camera.position.distanceTo(tr.group.position);
-        if (d < bestTramDist) {
-          bestTramDist = d;
-          closestTramPos.copy(tr.group.position);
-        }
-      });
+      // 3. Animate Historic F-Market & Wharves PCC Streetcars (Instanced)
+      if (tramLowersInst && tramUppersInst && tramWindowsInst && tramLightsInst) {
+        let bestTramDist = Infinity;
+        tramSpecs.forEach((tr, idx) => {
+          const uRaw = (tr.phase + t * 0.017) % 1;
+          const u = tr.dir === 1 ? uRaw : 1 - uRaw;
+          // Real Embarcadero median tram corridor
+          const tx = THREE.MathUtils.lerp(-78, 152, u);
+          const tz = THREE.MathUtils.lerp(-144, 174, u);
+          const ty = sampleTerrainY(tx, tz) + 0.11;
+          const tYaw = tr.dir === 1 ? Math.atan2(230, 318) : Math.atan2(-230, -318);
+          dummy.position.set(tx, ty, tz);
+          dummy.rotation.set(0, tYaw, 0);
+          dummy.scale.setScalar(1);
+          dummy.updateMatrix();
+          tramLowersInst!.setMatrixAt(idx, dummy.matrix);
+          tramUppersInst!.setMatrixAt(idx, dummy.matrix);
+          tramWindowsInst!.setMatrixAt(idx, dummy.matrix);
+          tramLightsInst!.setMatrixAt(idx, dummy.matrix);
+          const d = Math.hypot(camera.position.x - tx, camera.position.y - ty, camera.position.z - tz);
+          if (d < bestTramDist) {
+            bestTramDist = d;
+            closestTramPos.set(tx, ty, tz);
+          }
+        });
+        tramLowersInst.instanceMatrix.needsUpdate = true;
+        tramUppersInst.instanceMatrix.needsUpdate = true;
+        tramWindowsInst.instanceMatrix.needsUpdate = true;
+        tramLightsInst.instanceMatrix.needsUpdate = true;
+      }
 
       // 4. Animate Articulated Walking Pedestrians (Stride Cycle + Swinging Arms + Day/Night Activity)
       pedAgents.forEach((p, i) => {
@@ -4312,6 +4286,7 @@ export function createRealDistrictScene(
           pedLegsR.setMatrixAt(i, dummy.matrix);
           pedArmsL.setMatrixAt(i, dummy.matrix);
           pedArmsR.setMatrixAt(i, dummy.matrix);
+          contactShadowMesh.setMatrixAt(carAgents.length + i, dummy.matrix);
           return;
         }
         const segLen = p.p0.distanceTo(p.p1) || 1;
@@ -4358,6 +4333,12 @@ export function createRealDistrictScene(
         dummy.rotation.set(stride * 0.75, heading, 0);
         dummy.updateMatrix();
         pedArmsR.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(px, py - 0.075, pz);
+        dummy.rotation.set(0, heading, 0);
+        dummy.scale.set(0.78, 1, 0.78);
+        dummy.updateMatrix();
+        contactShadowMesh.setMatrixAt(carAgents.length + i, dummy.matrix);
       });
       pedTorsos.instanceMatrix.needsUpdate = true;
       pedHeads.instanceMatrix.needsUpdate = true;
@@ -4365,6 +4346,11 @@ export function createRealDistrictScene(
       pedLegsR.instanceMatrix.needsUpdate = true;
       pedArmsL.instanceMatrix.needsUpdate = true;
       pedArmsR.instanceMatrix.needsUpdate = true;
+      contactShadowMesh.instanceMatrix.needsUpdate = true;
+
+      if (activeBuildingInterior?.fanRotor) {
+        activeBuildingInterior.fanRotor.rotation.x += dt * 4.5;
+      }
 
       // 5. Animate Inspectable Solver Stations (Microgrid BESS Thermal LEDs + Spinning Wind Mast)
       if (anemometerRotor) {
@@ -4384,7 +4370,6 @@ export function createRealDistrictScene(
       });
 
       // 6. Camera-Following Weather Volume (Crisp Angled 3D Rain Streaks vs Snow / Dust / Fog Drift — sheltered indoors)
-      const indoors = isInsideBuilding(camera.position) !== null;
       const isRainNow = !indoors && weatherEnabled && activeWeather === "rain";
       const showPointWeather = !indoors && weatherEnabled && (activeWeather === "snow" || activeWeather === "dust");
       rainLines.visible = isRainNow;

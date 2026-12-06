@@ -1592,9 +1592,9 @@ export const App: React.FC = () => {
             <span
               className="perf-pill"
               data-testid="perf-pill"
-              title={`${perfMetrics.rendererName} · ${perfMetrics.drawCalls} draw calls · ${perfMetrics.triangles.toLocaleString()} tris`}
+              title={`${perfMetrics.rendererName} · ${perfMetrics.drawCalls} draw calls · ${perfMetrics.triangles.toLocaleString()} tris${perfMetrics.cpuComputeSummary ? ` · ${perfMetrics.cpuComputeSummary}` : ""}`}
             >
-              {perfMetrics.avgFps} FPS (P1 {perfMetrics.p1LowFps} · {perfMetrics.frameTimeMs}ms · {perfMetrics.drawCalls} DC · {Math.round(perfMetrics.triangles / 1000)}k tris)
+              {perfMetrics.avgFps} FPS (P1 {perfMetrics.p1LowFps} · {perfMetrics.frameTimeMs}ms · {perfMetrics.drawCalls} DC · {Math.round(perfMetrics.triangles / 1000)}k tris{perfMetrics.cpuComputeSummary ? " · CPU-GI" : ""})
             </span>
           )}
         </div>

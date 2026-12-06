@@ -517,10 +517,15 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       antialias: true,
       powerPreference: "high-performance",
     });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, isDistrict ? 1.0 : 2));
+    const maxDistrictDpr = Math.min(window.devicePixelRatio || 1, 0.92);
+    let currentDpr = isDistrict ? maxDistrictDpr : Math.min(window.devicePixelRatio || 1, 2);
+    renderer.setPixelRatio(currentDpr);
     renderer.setSize(el.clientWidth, el.clientHeight);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = isDistrict ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+    if (isDistrict) {
+      renderer.shadowMap.autoUpdate = false;
+    }
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = isDistrict ? 1.05 : outdoorCampus ? 1.02 : 1.15;
     el.innerHTML = "";
@@ -584,20 +589,25 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       controls.maxPolarAngle = Math.PI * 0.86;
     }
 
-    // Post-processing UnrealBloomPass for lab scenes; direct hardware-MSAA ACES rendering for real_earth (higher FPS & crisper architecture)
-    const composer = new EffectComposer(renderer);
-    if (outdoorCampus && renderer.getPixelRatio() <= 1.5) {
-      composer.renderTarget1.samples = Math.min(2, renderer.capabilities.maxSamples);
-      composer.renderTarget2.samples = composer.renderTarget1.samples;
+    // Post-processing UnrealBloomPass for lab scenes; direct hardware ACES rendering without FBO overhead for real_earth
+    let composer: EffectComposer | null = null;
+    let bloom: UnrealBloomPass | null = null;
+    let outputPass: OutputPass | undefined;
+    if (!isDistrict) {
+      composer = new EffectComposer(renderer);
+      if (outdoorCampus && renderer.getPixelRatio() <= 1.5) {
+        composer.renderTarget1.samples = Math.min(2, renderer.capabilities.maxSamples);
+        composer.renderTarget2.samples = composer.renderTarget1.samples;
+      }
+      composer.addPass(new RenderPass(scene, camera));
+      const viewport = new THREE.Vector2(el.clientWidth, el.clientHeight);
+      bloom = new UnrealBloomPass(viewport, outdoorCampus ? 0.13 : 0.42, 0.45, outdoorCampus ? 1.12 : 0.72);
+      composer.addPass(bloom);
+      outputPass = outdoorCampus ? new OutputPass() : undefined;
+      if (outputPass) composer.addPass(outputPass);
     }
-    composer.addPass(new RenderPass(scene, camera));
-    const viewport = new THREE.Vector2(el.clientWidth, el.clientHeight);
-    const bloom = new UnrealBloomPass(viewport, outdoorCampus ? 0.13 : 0.42, 0.45, outdoorCampus ? 1.12 : 0.72);
-    composer.addPass(bloom);
-    const outputPass = outdoorCampus ? new OutputPass() : undefined;
-    if (outputPass) composer.addPass(outputPass);
 
-    // Three-point physical studio + sun shadows
+    // Three-point physical studio + sun shadows (1024x1024 tight-frustum cached static shadow map for real_earth)
     const hemi = new THREE.HemisphereLight(outdoorCampus ? 0xc7d8ef : 0xffe7c2, outdoorCampus ? 0x75644a : 0x1a120b, outdoorCampus ? 0.88 : 0.65);
     scene.add(hemi);
     const sun = new THREE.DirectionalLight(outdoorCampus ? 0xffe4bd : 0xfff1d6, outdoorCampus ? 2.55 : 2.4);
@@ -608,12 +618,13 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     sun.shadow.mapSize.set(1024, 1024);
     sun.shadow.camera.near = 2;
     sun.shadow.camera.far = isDistrict ? 420 : 90;
-    const shadowHalf = isDistrict ? 135 : 12;
+    const shadowHalf = isDistrict ? 105 : 12;
     sun.shadow.camera.left = -shadowHalf;
     sun.shadow.camera.right = shadowHalf;
     sun.shadow.camera.top = shadowHalf;
     sun.shadow.camera.bottom = -shadowHalf;
-    sun.shadow.bias = -0.0005;
+    sun.shadow.bias = isDistrict ? -0.0004 : -0.0005;
+    sun.shadow.normalBias = isDistrict ? 0.04 : 0.01;
     scene.add(sun);
 
     const cyanRim = new THREE.DirectionalLight(outdoorCampus ? 0xbacfe4 : 0x4fd1e0, outdoorCampus ? 0.24 : 1.1);
@@ -712,7 +723,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       districtCtrl = createRealDistrictScene(
         scene,
         activeTwin,
-        Math.min(8, renderer.capabilities.getMaxAnisotropy())
+        Math.min(4, renderer.capabilities.getMaxAnisotropy())
       );
       districtRef.current = districtCtrl;
       districtCtrl.setAudioEnabled(Boolean(stateRef.current.audioEnabled));
@@ -756,6 +767,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
           rimLight: cyanRim,
           activeResult: st.activeResult,
           selectedStationId: st.selectedStationId ?? null,
+          renderer,
         });
       };
     } else if (sceneId === "earth") {
@@ -1587,7 +1599,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       camera.aspect = el.clientWidth / el.clientHeight;
       camera.updateProjectionMatrix();
       renderer.setSize(el.clientWidth, el.clientHeight);
-      composer.setSize(el.clientWidth, el.clientHeight);
+      composer?.setSize(el.clientWidth, el.clientHeight);
     };
     window.addEventListener("resize", onResize);
 
@@ -1612,6 +1624,10 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     // Real hardware FPS & frame-time ring buffer (for honest live HUD + benchmark logging)
     const frameTimesMs: number[] = [];
     let lastPerfEmit = 0;
+    let lastDrsAdjustMs = performance.now();
+    let shadowDirtyFrames = isDistrict ? 2 : 0;
+    let lastBakedSunHour = -999;
+    let lastBakedInteriorLabel: string | null | undefined = undefined;
     let latestMetrics: PerfMetrics = {
       fps: 0,
       avgFps: 0,
@@ -1621,6 +1637,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       triangles: 0,
       rendererName: gpuRendererName,
       audioSummary: "",
+      cpuComputeSummary: "",
       walkProgressPct: 0,
       nearbyStationId: null,
       interiorLabel: null,
@@ -1699,6 +1716,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     const animate = () => {
       rafId = requestAnimationFrame(animate);
       const rawDt = clock.getDelta();
+      if (typeof document !== "undefined" && document.hidden) return;
       const dt = Math.min(rawDt, 0.05);
       const t = clock.elapsedTime;
       const st = stateRef.current;
@@ -1902,13 +1920,38 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       controls.update();
 
       if (isDistrict) {
+        const curSun = st.sunHour ?? 13.5;
+        if (
+          shadowDirtyFrames > 0 ||
+          Math.abs(curSun - lastBakedSunHour) >= 0.025 ||
+          interiorLabelNow !== lastBakedInteriorLabel
+        ) {
+          renderer.shadowMap.needsUpdate = true;
+          shadowDirtyFrames = Math.max(0, shadowDirtyFrames - 1);
+          lastBakedSunHour = curSun;
+          lastBakedInteriorLabel = interiorLabelNow;
+        }
         renderer.render(scene, camera);
-      } else {
+      } else if (composer) {
         composer.render();
+      } else {
+        renderer.render(scene, camera);
       }
 
-      // Emit real measured FPS & telemetry every 500ms without causing React frame jitter
+      // Emit real measured FPS & Adaptive Resolution Scaling (DRS) every 500ms without React frame jitter
       const nowPerf = performance.now();
+      if (isDistrict && nowPerf - lastDrsAdjustMs > 3000 && frameTimesMs.length >= 24) {
+        const avgWindowMs = frameTimesMs.reduce((a, b) => a + b, 0) / frameTimesMs.length;
+        const ceilingDpr = Math.min(window.devicePixelRatio || 1, 1.0);
+        if (avgWindowMs > 38 && currentDpr > 0.75) {
+          currentDpr = Math.max(0.75, Number((currentDpr - 0.08).toFixed(2)));
+          renderer.setPixelRatio(currentDpr);
+        } else if (avgWindowMs < 18 && currentDpr < ceilingDpr) {
+          currentDpr = Math.min(ceilingDpr, Number((currentDpr + 0.08).toFixed(2)));
+          renderer.setPixelRatio(currentDpr);
+        }
+        lastDrsAdjustMs = nowPerf;
+      }
       const emitIntervalMs = st.driveMode ? 200 : 500;
       if (nowPerf - lastPerfEmit > emitIntervalMs && frameTimesMs.length > 0) {
         lastPerfEmit = nowPerf;
@@ -1926,6 +1969,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
           triangles: renderer.info.render.triangles,
           rendererName: gpuRendererName,
           audioSummary: districtCtrl ? districtCtrl.getAudioSummary() : "",
+          cpuComputeSummary: districtCtrl ? districtCtrl.getCpuComputeSummary() : "",
           walkProgressPct: Math.round(autoWalkProgress * 100),
           nearbyStationId: nearSt?.id ?? null,
           interiorLabel: interiorLabelNow,
@@ -1956,9 +2000,9 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       weatherMat.dispose();
       controls.dispose();
       disposeCampus?.();
-      bloom.dispose();
+      bloom?.dispose();
       outputPass?.dispose();
-      composer.dispose();
+      composer?.dispose();
       sky?.dispose();
       environment.dispose();
       pmrem.dispose();

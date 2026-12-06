@@ -373,6 +373,7 @@ export interface PerfMetrics {
   triangles: number;
   rendererName: string;
   audioSummary: string;
+  cpuComputeSummary?: string;
   walkProgressPct: number;
   nearbyStationId: string | null;
   interiorLabel?: string | null;
