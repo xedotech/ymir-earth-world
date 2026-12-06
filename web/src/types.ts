@@ -264,6 +264,14 @@ export interface BuildingFootprint {
   kind: string;
   name?: string | null;
   archetype?: string;
+  material_tag?: string | null;
+  structural_material?:
+    | "steel_304"
+    | "al6061_frame"
+    | "ti_6al4v"
+    | "reinforced_concrete_c40"
+    | "cfrp_t800"
+    | "glulam_timber_gl28";
   roof_shape?: string;
   height_m: number;
   min_height_m?: number;

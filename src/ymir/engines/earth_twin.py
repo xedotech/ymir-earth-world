@@ -686,8 +686,8 @@ def _parse_osm_elements(
                     min_h = max(0.0, float(m_mh.group(1)))
             cx = sum(p[0] for p in pts_m) / len(pts_m)
             cz = sum(p[1] for p in pts_m) / len(pts_m)
-            mat_tag = str(tags.get("building:material", "")).lower()
-            if "brick" in mat_tag:
+            mat_tag = str(tags.get("building:material", "")).lower().strip()
+            if "brick" in mat_tag or "stone" in mat_tag or "limestone" in mat_tag or "sandstone" in mat_tag or "masonry" in mat_tag:
                 archetype = "historic_brick"
             elif "glass" in mat_tag or h_val >= 38.0:
                 archetype = "glass_tower"
@@ -695,6 +695,15 @@ def _parse_osm_elements(
                 archetype = "modern_grid_tower"
             else:
                 archetype = "civic_midrise"
+
+            if "wood" in mat_tag or "timber" in mat_tag:
+                structural_material = "glulam_timber_gl28"
+            elif "steel" in mat_tag or "metal" in mat_tag or "glass" in mat_tag or h_val >= 38.0:
+                structural_material = "steel_304"
+            elif "alumin" in mat_tag:
+                structural_material = "al6061_frame"
+            else:
+                structural_material = "reinforced_concrete_c40"
             buildings.append(
                 {
                     "id": f"osm_{el['id']}",
@@ -702,6 +711,8 @@ def _parse_osm_elements(
                     "kind": str(tags.get("building") or tags.get("building:part") or "yes"),
                     "name": tags.get("name"),
                     "archetype": archetype,
+                    "material_tag": mat_tag or None,
+                    "structural_material": structural_material,
                     "roof_shape": str(tags.get("roof:shape") or "flat"),
                     "height_m": round(h_val, 1),
                     "min_height_m": round(min_h, 1),

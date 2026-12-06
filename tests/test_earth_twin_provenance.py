@@ -338,3 +338,58 @@ def test_live_osm_extracts_parks_and_pedestrian_footways(
     assert len(twin["roads_typed"]) == 2
     assert {r["highway"] for r in twin["roads_typed"]} == {"footway", "steps"}
     assert twin["inspectable_stations"] == []
+
+
+def test_osm_building_material_tags_map_to_verified_structural_materials(
+    isolated_district_sources: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    elements = [
+        {
+            "type": "way",
+            "id": 1001,
+            "tags": {"building": "yes", "name": "Timber Hall", "building:material": "wood", "height": "14"},
+            "geometry": [
+                {"lat": 47.3769, "lon": 8.5417},
+                {"lat": 47.3771, "lon": 8.5417},
+                {"lat": 47.3771, "lon": 8.5420},
+                {"lat": 47.3769, "lon": 8.5420},
+                {"lat": 47.3769, "lon": 8.5417},
+            ],
+        },
+        {
+            "type": "way",
+            "id": 1002,
+            "tags": {"building": "yes", "name": "Stone Exchange", "building:material": "limestone", "height": "26"},
+            "geometry": [
+                {"lat": 47.3764, "lon": 8.5412},
+                {"lat": 47.3766, "lon": 8.5412},
+                {"lat": 47.3766, "lon": 8.5415},
+                {"lat": 47.3764, "lon": 8.5415},
+                {"lat": 47.3764, "lon": 8.5412},
+            ],
+        },
+        {
+            "type": "way",
+            "id": 1003,
+            "tags": {"building": "commercial", "name": "Glass Tower", "building:material": "glass", "height": "55"},
+            "geometry": [
+                {"lat": 47.3773, "lon": 8.5422},
+                {"lat": 47.3775, "lon": 8.5422},
+                {"lat": 47.3775, "lon": 8.5425},
+                {"lat": 47.3773, "lon": 8.5425},
+                {"lat": 47.3773, "lon": 8.5422},
+            ],
+        },
+    ]
+    monkeypatch.setattr(
+        earth_twin.httpx,
+        "post",
+        lambda *args, **kwargs: httpx.Response(200, json={"elements": elements}),
+    )
+
+    twin = earth_twin.fetch_real_earth_site_twin(47.3769, 8.5417)
+    by_name = {b["name"]: b for b in twin["buildings"]}
+    assert by_name["Timber Hall"]["structural_material"] == "glulam_timber_gl28"
+    assert by_name["Stone Exchange"]["archetype"] == "historic_brick"
+    assert by_name["Stone Exchange"]["structural_material"] == "reinforced_concrete_c40"
+    assert by_name["Glass Tower"]["structural_material"] == "steel_304"

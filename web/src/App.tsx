@@ -135,6 +135,17 @@ export const App: React.FC = () => {
   const [buildingMaterialId, setBuildingMaterialId] = useState<
     "steel_304" | "al6061_frame" | "ti_6al4v" | "reinforced_concrete_c40" | "cfrp_t800" | "glulam_timber_gl28"
   >("steel_304");
+
+  const handleInspectBuilding = useCallback((b: BuildingFootprint) => {
+    setSelectedBuilding(b);
+    if (b.structural_material) {
+      setBuildingMaterialId(b.structural_material);
+    } else if (b.archetype === "glass_tower" || b.archetype === "modern_grid_tower" || b.archetype === "hyatt_stepped") {
+      setBuildingMaterialId("steel_304");
+    } else {
+      setBuildingMaterialId("reinforced_concrete_c40");
+    }
+  }, []);
   const [showApprox, setShowApprox] = useState<boolean>(false);
   const [customModelUrl, setCustomModelUrl] = useState<string | null>(null);
   const [customModelName, setCustomModelName] = useState<string>("");
@@ -1392,7 +1403,7 @@ export const App: React.FC = () => {
           onStudioToast={showStudioToast}
           siteTwin={siteTwin}
           onPickGlobeCoords={handlePickGlobeCoords}
-          onInspectBuilding={setSelectedBuilding}
+          onInspectBuilding={handleInspectBuilding}
           enterBuildingRef={enterBuildingRef}
           onExitBuildingInterior={() => setEnteredBuilding(null)}
           onTriggerBuildingEquipment={(kind) => {
