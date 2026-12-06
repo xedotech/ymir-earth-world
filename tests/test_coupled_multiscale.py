@@ -48,9 +48,13 @@ def test_bootstrap_exposes_all_12_seeded_reality_gap_anchors_calibrated() -> Non
         "Cengel & Boles Non-Ideal Brayton Cycle Thermal Efficiency (rp=10 & 20)",
         "Erickson & Maksimovic Synchronous Buck Efficiency (48V->24V, 1200 W)",
         "Richardson 2nd-Order Convergence Proof (Damped Harmonic Oscillator)",
+        "Atkins van 't Hoff Thermodynamic Equilibrium (300 K & 600 K)",
+        "Newton-Euler EV Highway Consumption (90 & 110 km/h, 21 degC)",
+        "Clinical 2-Compartment Pharmacokinetics AUC (500 mg Dose, CL=8 L/h)",
+        "JESD22-B111 Drop-Shock Impact Velocity (1.0 m & 2.0 m)",
     }
     found = {g["anchor_name"]: g for g in gaps}
-    assert len(found) >= 16
+    assert len(found) >= 20
     for name in expected_names:
         assert name in found, f"Missing blind anchor '{name}'"
         assert found[name]["calibrated"] is True, f"Anchor '{name}' failed tolerance: {found[name]}"

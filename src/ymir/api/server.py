@@ -326,6 +326,61 @@ def _seed_reality_gap_anchors() -> None:
             "Grid-refinement N->2N->4N order verification vs SymPy symbolic truth",
         )
 
+    if "Atkins van 't Hoff Thermodynamic Equilibrium (300 K & 600 K)" not in existing:
+        chem_pack = get_pack("chemistry_kinetics_md")
+        ch300 = chem_pack.execute({"temperature_K": 300.0}, ledger=LEDGER)
+        ch600 = chem_pack.execute({"temperature_K": 600.0}, ledger=LEDGER)
+        _add_if_missing(
+            "chemistry_kinetics_md",
+            "Atkins van 't Hoff Thermodynamic Equilibrium (300 K & 600 K)",
+            "Atkins Physical Chemistry van 't Hoff K_eq = exp(-(dH - T*dS)/(R*T))",
+            [ch300.claims[1].quantity.value, ch600.claims[1].quantity.value],
+            [67.3251, 1.8246],
+            0.1,
+            "Gas-phase isomerization thermodynamic equilibrium at 300 K and 600 K",
+        )
+
+    if "Newton-Euler EV Highway Consumption (90 & 110 km/h, 21 degC)" not in existing:
+        ev_pack = get_pack("ev_vehicle")
+        ev90 = ev_pack.execute({"location_id": "london", "cruise_speed_kmh": 90.0, "ambient_temp_C": 21.0}, ledger=LEDGER)
+        ev110 = ev_pack.execute({"location_id": "london", "cruise_speed_kmh": 110.0, "ambient_temp_C": 21.0}, ledger=LEDGER)
+        _add_if_missing(
+            "ev_vehicle",
+            "Newton-Euler EV Highway Consumption (90 & 110 km/h, 21 degC)",
+            "Longitudinal drag + rolling resistance balance P_batt / v (1840 kg, Cd=0.22, A=2.22 m^2)",
+            [ev90.claims[2].quantity.value, ev110.claims[2].quantity.value],
+            [110.5, 138.0],
+            1.0,
+            "Sea-level ISA steady highway Wh/km across 90 km/h & 110 km/h cruise",
+        )
+
+    if "Clinical 2-Compartment Pharmacokinetics AUC (500 mg Dose, CL=8 L/h)" not in existing:
+        gen_pack = get_pack("genetics_healthcare")
+        pk_res = gen_pack.execute({"dose_mg": 500.0, "bioavailability_F": 0.85, "clearance_L_h": 8.0}, ledger=LEDGER)
+        _add_if_missing(
+            "genetics_healthcare",
+            "Clinical 2-Compartment Pharmacokinetics AUC (500 mg Dose, CL=8 L/h)",
+            "Rowland & Tozer Clinical Pharmacokinetics exact AUC_inf = F * Dose / CL = 53.125 mg*h/L",
+            [pk_res.series["auc_inf_mg_h_L"]],
+            [53.125],
+            0.25,
+            "First-order oral absorption & linear renal clearance exposure identity",
+        )
+
+    if "JESD22-B111 Drop-Shock Impact Velocity (1.0 m & 2.0 m)" not in existing:
+        rel_pack = get_pack("reliability_mechanics")
+        r1 = rel_pack.execute({"drop_height_m": 1.0}, ledger=LEDGER)
+        r2 = rel_pack.execute({"drop_height_m": 2.0}, ledger=LEDGER)
+        _add_if_missing(
+            "reliability_mechanics",
+            "JESD22-B111 Drop-Shock Impact Velocity (1.0 m & 2.0 m)",
+            "Exact free-fall kinematics v = sqrt(2 * g0 * h) under CODATA standard gravity",
+            [r1.claims[3].quantity.value, r2.claims[3].quantity.value],
+            [4.429, 6.263],
+            0.1,
+            "Board-level handheld drop impact velocity calibration at 1.0 m and 2.0 m",
+        )
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
