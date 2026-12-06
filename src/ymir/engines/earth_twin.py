@@ -36,9 +36,13 @@ ROAD_WIDTHS_M: dict[str, float] = {
     "tertiary": 8.5,
     "residential": 7.0,
     "unclassified": 7.5,
+    "living_street": 5.5,
     "busway": 6.5,
     "service": 5.0,
     "pedestrian": 7.0,
+    "footway": 3.2,
+    "steps": 3.0,
+    "path": 2.8,
 }
 
 FEATURED_DISTRICTS: list[dict[str, Any]] = [
@@ -625,6 +629,7 @@ def _parse_osm_elements(
     list[dict[str, Any]],
     list[list[list[float]]],
     list[dict[str, Any]],
+    list[list[list[float]]],
 ]:
     buildings: list[dict[str, Any]] = []
     roads: list[list[list[float]]] = []
@@ -632,6 +637,7 @@ def _parse_osm_elements(
     trees: list[dict[str, Any]] = []
     water_polygons: list[list[list[float]]] = []
     waterways: list[dict[str, Any]] = []
+    green_polygons: list[list[list[float]]] = []
     nodes: dict[int, tuple[float, float]] = {}
 
     for el in elements:
@@ -746,7 +752,19 @@ def _parse_osm_elements(
                     "points_m": pts_m[:48],
                 }
             )
-    return buildings, roads, roads_typed, trees, water_polygons, waterways
+        elif (
+            (
+                tags.get("leisure") in ("park", "garden", "pitch", "playground")
+                or tags.get("landuse") in ("grass", "forest", "meadow", "recreation_ground", "village_green")
+                or tags.get("natural") in ("wood", "grassland")
+            )
+            and len(pts_m) >= 3
+            and len(green_polygons) < 36
+        ):
+            poly_g = pts_m[:-1] if pts_m[0] == pts_m[-1] else pts_m
+            if len(poly_g) >= 3 and _polygon_area_m2(poly_g) >= 30.0:
+                green_polygons.append(poly_g[:48])
+    return buildings, roads, roads_typed, trees, water_polygons, waterways, green_polygons
 
 
 def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) -> dict[str, Any]:
@@ -808,6 +826,7 @@ def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) 
     trees: list[dict[str, Any]] = []
     water_polygons: list[list[list[float]]] = []
     waterways: list[dict[str, Any]] = []
+    green_polygons: list[list[list[float]]] = []
 
     m_per_deg_lat = 111_320.0
     m_per_deg_lon = 111_320.0 * max(0.15, math.cos(math.radians(lat)))
@@ -822,6 +841,8 @@ def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) 
         f'way["highway"];'
         f'way["natural"="water"];'
         f'way["waterway"~"river|canal|riverbank"];'
+        f'way["leisure"~"park|garden"];'
+        f'way["landuse"~"grass|forest|recreation_ground"];'
         f'node["natural"="tree"];'
         f");"
         f"out geom qt;"
@@ -861,9 +882,13 @@ def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) 
                 break
 
     if osm_elements is not None:
-        buildings, roads, roads_typed, trees, water_polygons, waterways = _parse_osm_elements(osm_elements, lat, lon)
+        buildings, roads, roads_typed, trees, water_polygons, waterways, green_polygons = _parse_osm_elements(
+            osm_elements, lat, lon
+        )
         geometry_source = (
-            "live_osm" if buildings or roads_typed or trees or water_polygons or waterways else "no_mapped_features"
+            "live_osm"
+            if buildings or roads_typed or trees or water_polygons or waterways or green_polygons
+            else "no_mapped_features"
         )
 
     mapped_buildings = buildings if geometry_source == "live_osm" else []
@@ -925,6 +950,7 @@ def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) 
         "coastline": [],
         "water_polygons": water_polygons,
         "waterways": waterways,
+        "green_polygons": green_polygons,
         "trees": trees,
         "walk_route": walk_route,
         "inspectable_stations": inspectable_stations,

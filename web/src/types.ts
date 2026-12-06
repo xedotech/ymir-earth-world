@@ -409,6 +409,7 @@ export interface RealEarthSiteTwin {
   coastline?: number[][][];
   water_polygons?: number[][][];
   waterways?: WaterWay[];
+  green_polygons?: number[][][];
   trees?: MappedTree[];
   walk_route?: WalkWaypoint[];
   inspectable_stations?: InspectableStation[];

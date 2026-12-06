@@ -961,11 +961,11 @@ export function createRealDistrictScene(
   if (isSF || hasMappedWater) {
     bayWaterMat = trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0x2f5f70,
+        color: 0x1a5a76,
         normalMap: waterNormal,
-        normalScale: new THREE.Vector2(0.55, 0.55),
-        roughness: 0.22,
-        metalness: 0.42,
+        normalScale: new THREE.Vector2(0.65, 0.65),
+        roughness: 0.14,
+        metalness: 0.58,
       })
     );
   }
@@ -988,7 +988,7 @@ export function createRealDistrictScene(
       cz /= poly.length;
       const wg = new THREE.ShapeGeometry(sh);
       wg.rotateX(-Math.PI / 2);
-      const wy = sampleTerrainY(cx, cz) + 0.032;
+      const wy = sampleTerrainY(cx, cz) + 0.052;
       wg.translate(0, wy, 0);
       const posAttr = wg.attributes.position;
       const uvArr = new Float32Array(posAttr.count * 2);
@@ -1002,7 +1002,7 @@ export function createRealDistrictScene(
     });
     (twin.waterways || []).forEach((ww) => {
       if (!ww?.points_m || ww.points_m.length < 2) return;
-      const rg = buildRoadRibbonGeometry(ww.points_m, Math.max(2.0, ww.width_m * 0.5), 0.036, sampleTerrainY, 14.0);
+      const rg = buildRoadRibbonGeometry(ww.points_m, Math.max(2.0, ww.width_m * 0.5), 0.056, sampleTerrainY, 14.0);
       if (rg) waterGeos.push(normalizeForMerge(rg));
     });
     if (waterGeos.length > 0) {
@@ -1011,6 +1011,40 @@ export function createRealDistrictScene(
       const waterMesh = new THREE.Mesh(mergedWater, bayWaterMat);
       waterMesh.receiveShadow = true;
       root.add(waterMesh);
+    }
+  }
+
+  if ((twin.green_polygons?.length || 0) > 0) {
+    const greenGeos: THREE.BufferGeometry[] = [];
+    (twin.green_polygons || []).forEach((poly) => {
+      if (!poly || poly.length < 3) return;
+      const sh = new THREE.Shape();
+      let cx = 0;
+      let cz = 0;
+      poly.forEach(([px, pz], idx) => {
+        cx += px;
+        cz += pz;
+        if (idx === 0) sh.moveTo(px, -pz);
+        else sh.lineTo(px, -pz);
+      });
+      sh.closePath();
+      cx /= poly.length;
+      cz /= poly.length;
+      const gg = new THREE.ShapeGeometry(sh);
+      gg.rotateX(-Math.PI / 2);
+      gg.translate(0, sampleTerrainY(cx, cz) + 0.030, 0);
+      greenGeos.push(normalizeForMerge(gg));
+      gg.dispose();
+    });
+    if (greenGeos.length > 0) {
+      const mergedGreen = trackGeo(mergeGeometries(greenGeos, false));
+      greenGeos.forEach((g) => g.dispose());
+      const greenMesh = new THREE.Mesh(
+        mergedGreen,
+        trackMat(new THREE.MeshStandardMaterial({ color: 0x466d3c, roughness: 0.94, metalness: 0.02 }))
+      );
+      greenMesh.receiveShadow = true;
+      root.add(greenMesh);
     }
   }
 
@@ -1188,16 +1222,23 @@ export function createRealDistrictScene(
     root.add(ferryBoatGroup);
   }
 
-  // --- 5. Real OSM Textured Asphalt Roadways, Crosswalks & Steel F-Market Streetcar Rails ---
+  // --- 5. Real OSM Textured Asphalt Roadways, Cobblestone Pedestrian Ways & Steel F-Market Streetcar Rails ---
   const roadGeos: THREE.BufferGeometry[] = [];
+  const pedestrianGeos: THREE.BufferGeometry[] = [];
   const laneMarkGeos: THREE.BufferGeometry[] = [];
+  const PEDESTRIAN_WAYS = new Set(["pedestrian", "footway", "steps", "path"]);
   (twin.roads_typed || []).forEach((rd) => {
     const hw = rd.width_m * 0.5;
-    const g = buildRoadRibbonGeometry(rd.points_m, hw, 0.08, sampleTerrainY, 7.0);
-    if (g) roadGeos.push(normalizeForMerge(g));
-    if (rd.highway === "primary" || rd.highway === "secondary" || rd.highway === "tertiary") {
-      const m = buildRoadRibbonGeometry(rd.points_m, 0.15, 0.102, sampleTerrainY, 6.0);
-      if (m) laneMarkGeos.push(normalizeForMerge(m));
+    if (PEDESTRIAN_WAYS.has(rd.highway)) {
+      const pg = buildRoadRibbonGeometry(rd.points_m, hw, 0.085, sampleTerrainY, 5.0);
+      if (pg) pedestrianGeos.push(normalizeForMerge(pg));
+    } else {
+      const g = buildRoadRibbonGeometry(rd.points_m, hw, 0.08, sampleTerrainY, 7.0);
+      if (g) roadGeos.push(normalizeForMerge(g));
+      if (rd.highway === "primary" || rd.highway === "secondary" || rd.highway === "tertiary") {
+        const m = buildRoadRibbonGeometry(rd.points_m, 0.15, 0.102, sampleTerrainY, 6.0);
+        if (m) laneMarkGeos.push(normalizeForMerge(m));
+      }
     }
   });
 
@@ -1217,6 +1258,26 @@ export function createRealDistrictScene(
     const roadMesh = new THREE.Mesh(mergedRoads, asphaltMat);
     roadMesh.receiveShadow = true;
     root.add(roadMesh);
+  }
+
+  if (pedestrianGeos.length > 0) {
+    const mergedPed = trackGeo(mergeGeometries(pedestrianGeos, false));
+    pedestrianGeos.forEach((g) => g.dispose());
+    const pedMesh = new THREE.Mesh(
+      mergedPed,
+      trackMat(
+        new THREE.MeshStandardMaterial({
+          color: 0xc8c1b4,
+          map: paversColor,
+          normalMap: paversNormal,
+          normalScale: new THREE.Vector2(0.55, 0.55),
+          roughness: 0.84,
+          metalness: 0.04,
+        })
+      )
+    );
+    pedMesh.receiveShadow = true;
+    root.add(pedMesh);
   }
 
   if (laneMarkGeos.length > 0) {
@@ -1412,6 +1473,7 @@ export function createRealDistrictScene(
   const storefrontGeos: THREE.BufferGeometry[] = [];
   const roofCapGeos: THREE.BufferGeometry[] = [];
   const mansardGeos: THREE.BufferGeometry[] = [];
+  const pitchedRoofGeos: THREE.BufferGeometry[] = [];
   const pvPlacements: Array<{ x: number; y: number; z: number; yaw: number; scale: number }> = [];
   const buildingMeshes: THREE.Mesh[] = [];
   let ferryNaveFootprint: BuildingFootprint | null = null;
@@ -1514,6 +1576,22 @@ export function createRealDistrictScene(
       mGeo.translate(0, groundY + totalH, 0);
       mansardGeos.push(normalizeForMerge(mGeo));
       mGeo.dispose();
+    } else if (
+      b.roof_shape === "gabled" ||
+      b.roof_shape === "hipped" ||
+      b.roof_shape === "pyramidal"
+    ) {
+      const pGeo = new THREE.ExtrudeGeometry(shape, {
+        depth: 1.6,
+        bevelEnabled: true,
+        bevelThickness: 1.8,
+        bevelSize: -2.2,
+        bevelSegments: 2,
+      });
+      pGeo.rotateX(-Math.PI / 2);
+      pGeo.translate(0, groundY + totalH, 0);
+      pitchedRoofGeos.push(normalizeForMerge(pGeo));
+      pGeo.dispose();
     } else if (arch !== "ferry_tower" && b.footprint_m2 > 140) {
       // Rooftop mechanical penthouse / chiller housing + aligned monocrystalline solar PV array
       const capSpan = Math.min(14, Math.sqrt(b.footprint_m2) * 0.28);
@@ -1570,6 +1648,17 @@ export function createRealDistrictScene(
     );
     mansardMesh.castShadow = true;
     root.add(mansardMesh);
+  }
+
+  if (pitchedRoofGeos.length > 0) {
+    const mergedPitched = trackGeo(mergeGeometries(pitchedRoofGeos, false));
+    pitchedRoofGeos.forEach((g) => g.dispose());
+    const pitchedMesh = new THREE.Mesh(
+      mergedPitched,
+      trackMat(new THREE.MeshStandardMaterial({ color: 0x8e4b3a, roughness: 0.72, metalness: 0.08 }))
+    );
+    pitchedMesh.castShadow = true;
+    root.add(pitchedMesh);
   }
 
   if (roofCapGeos.length > 0) {
@@ -4138,10 +4227,10 @@ export function createRealDistrictScene(
         ferryFlagMesh.rotation.y = Math.sin(t * 2.8) * 0.16;
       }
 
-      // Animate San Francisco Bay water normal drift & ferry boat cruise
+      // Animate water normal drift & ferry boat cruise across SF Bay and mapped rivers/canals
       if (bayWaterMat) {
         waterNormal.offset.set(t * 0.015, -t * 0.011);
-        bayWaterMat.color.setHex(nightFactor > 0.65 ? 0x102330 : activeWeather === "rain" ? 0x2c4754 : 0x2f6478);
+        bayWaterMat.color.setHex(nightFactor > 0.65 ? 0x0d2130 : activeWeather === "rain" ? 0x1e3f52 : 0x1b5c78);
       }
       if (ferryBoatGroup) {
         const fPhase = (t * 0.014) % 1;

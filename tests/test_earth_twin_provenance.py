@@ -310,3 +310,31 @@ def test_live_osm_extracts_real_water_polygons_and_canal_ribbons(
     assert twin["waterways"][0]["name"] == "Rio de San Salvador"
     assert twin["waterways"][0]["width_m"] == 16.0
     assert twin["inspectable_stations"] == []
+
+
+def test_live_osm_extracts_parks_and_pedestrian_footways(
+    isolated_district_sources: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    elements = [
+        {"type": "node", "id": 1, "lat": 48.8560, "lon": 2.3510},
+        {"type": "node", "id": 2, "lat": 48.8562, "lon": 2.3510},
+        {"type": "node", "id": 3, "lat": 48.8562, "lon": 2.3514},
+        {"type": "node", "id": 4, "lat": 48.8560, "lon": 2.3514},
+        {"type": "way", "id": 901, "nodes": [1, 2, 3, 4, 1], "tags": {"leisure": "park", "name": "Square Saint-Jacques"}},
+        {"type": "node", "id": 5, "lat": 45.4378, "lon": 12.3352},
+        {"type": "node", "id": 6, "lat": 45.4381, "lon": 12.3356},
+        {"type": "way", "id": 902, "nodes": [5, 6], "tags": {"highway": "footway", "name": "Ponte di Rialto Steps"}},
+        {"type": "way", "id": 903, "nodes": [5, 6], "tags": {"highway": "steps"}},
+    ]
+    monkeypatch.setattr(
+        earth_twin.httpx,
+        "post",
+        lambda *args, **kwargs: httpx.Response(200, json={"elements": elements}),
+    )
+
+    twin = earth_twin.fetch_real_earth_site_twin(45.4380, 12.3355)
+    assert twin["geometry_source"] == "live_osm"
+    assert len(twin["green_polygons"]) == 1
+    assert len(twin["roads_typed"]) == 2
+    assert {r["highway"] for r in twin["roads_typed"]} == {"footway", "steps"}
+    assert twin["inspectable_stations"] == []
