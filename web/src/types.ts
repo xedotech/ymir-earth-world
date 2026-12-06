@@ -295,6 +295,14 @@ export interface WaterfrontPier {
   polygon_m: number[][];
 }
 
+export interface WaterWay {
+  id: string;
+  name?: string | null;
+  waterway: string;
+  width_m: number;
+  points_m: number[][];
+}
+
 export interface MappedTree {
   x: number;
   z: number;
@@ -399,6 +407,8 @@ export interface RealEarthSiteTwin {
   trams?: TramWay[];
   piers?: WaterfrontPier[];
   coastline?: number[][][];
+  water_polygons?: number[][][];
+  waterways?: WaterWay[];
   trees?: MappedTree[];
   walk_route?: WalkWaypoint[];
   inspectable_stations?: InspectableStation[];

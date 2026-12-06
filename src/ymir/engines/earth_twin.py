@@ -618,11 +618,20 @@ def _fetch_overpass_elements(mirror: str, query: str, timeout_s: float = 7.0) ->
 
 def _parse_osm_elements(
     elements: list[dict[str, Any]], lat: float, lon: float
-) -> tuple[list[dict[str, Any]], list[list[list[float]]], list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[
+    list[dict[str, Any]],
+    list[list[list[float]]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[list[list[float]]],
+    list[dict[str, Any]],
+]:
     buildings: list[dict[str, Any]] = []
     roads: list[list[list[float]]] = []
     roads_typed: list[dict[str, Any]] = []
     trees: list[dict[str, Any]] = []
+    water_polygons: list[list[list[float]]] = []
+    waterways: list[dict[str, Any]] = []
     nodes: dict[int, tuple[float, float]] = {}
 
     for el in elements:
@@ -712,7 +721,32 @@ def _parse_osm_elements(
                         "points_m": pts_c,
                     }
                 )
-    return buildings, roads, roads_typed, trees
+        elif (
+            (tags.get("natural") == "water" or tags.get("waterway") == "riverbank")
+            and len(pts_m) >= 3
+            and len(water_polygons) < 32
+        ):
+            poly_w = pts_m[:-1] if pts_m[0] == pts_m[-1] else pts_m
+            if len(poly_w) >= 3 and _polygon_area_m2(poly_w) >= 24.0:
+                water_polygons.append(poly_w[:48])
+        elif tags.get("waterway") in ("river", "canal", "stream") and len(waterways) < 32:
+            ww = str(tags["waterway"])
+            default_w = {"river": 42.0, "canal": 16.0, "stream": 7.0}[ww]
+            w_val = default_w
+            if "width" in tags:
+                m_w = re.search(r"(\d+(?:\.\d+)?)", str(tags["width"]))
+                if m_w:
+                    w_val = max(4.0, min(90.0, float(m_w.group(1))))
+            waterways.append(
+                {
+                    "id": f"ww_{el['id']}",
+                    "name": tags.get("name"),
+                    "waterway": ww,
+                    "width_m": round(w_val, 1),
+                    "points_m": pts_m[:48],
+                }
+            )
+    return buildings, roads, roads_typed, trees, water_polygons, waterways
 
 
 def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) -> dict[str, Any]:
@@ -772,6 +806,8 @@ def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) 
     roads: list[list[list[float]]] = []
     roads_typed: list[dict[str, Any]] = []
     trees: list[dict[str, Any]] = []
+    water_polygons: list[list[list[float]]] = []
+    waterways: list[dict[str, Any]] = []
 
     m_per_deg_lat = 111_320.0
     m_per_deg_lon = 111_320.0 * max(0.15, math.cos(math.radians(lat)))
@@ -784,6 +820,8 @@ def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) 
         f'way["building"];'
         f'way["building:part"];'
         f'way["highway"];'
+        f'way["natural"="water"];'
+        f'way["waterway"~"river|canal|riverbank"];'
         f'node["natural"="tree"];'
         f");"
         f"out geom qt;"
@@ -823,9 +861,9 @@ def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) 
                 break
 
     if osm_elements is not None:
-        buildings, roads, roads_typed, trees = _parse_osm_elements(osm_elements, lat, lon)
+        buildings, roads, roads_typed, trees, water_polygons, waterways = _parse_osm_elements(osm_elements, lat, lon)
         geometry_source = (
-            "live_osm" if buildings or roads_typed or trees else "no_mapped_features"
+            "live_osm" if buildings or roads_typed or trees or water_polygons or waterways else "no_mapped_features"
         )
 
     mapped_buildings = buildings if geometry_source == "live_osm" else []
@@ -885,6 +923,8 @@ def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) 
         "trams": [],
         "piers": [],
         "coastline": [],
+        "water_polygons": water_polygons,
+        "waterways": waterways,
         "trees": trees,
         "walk_route": walk_route,
         "inspectable_stations": inspectable_stations,

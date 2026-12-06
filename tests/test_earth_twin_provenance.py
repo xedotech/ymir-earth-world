@@ -282,3 +282,31 @@ def test_unknown_geocode_returns_empty_instead_of_fabricating_san_francisco(
     monkeypatch.setattr(earth_twin, "_GEOCODE_CACHE", {})
     monkeypatch.setattr(earth_twin.httpx, "get", lambda *args, **kwargs: httpx.Response(503))
     assert earth_twin.geocode_place("Atlantis Nonexistent Sector 999") == []
+
+
+def test_live_osm_extracts_real_water_polygons_and_canal_ribbons(
+    isolated_district_sources: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    elements = [
+        {"type": "node", "id": 1, "lat": 45.4378, "lon": 12.3350},
+        {"type": "node", "id": 2, "lat": 45.4382, "lon": 12.3350},
+        {"type": "node", "id": 3, "lat": 45.4382, "lon": 12.3360},
+        {"type": "node", "id": 4, "lat": 45.4378, "lon": 12.3360},
+        {"type": "way", "id": 801, "nodes": [1, 2, 3, 4, 1], "tags": {"natural": "water", "name": "Canal Grande"}},
+        {"type": "node", "id": 5, "lat": 45.4374, "lon": 12.3352},
+        {"type": "node", "id": 6, "lat": 45.4384, "lon": 12.3358},
+        {"type": "way", "id": 802, "nodes": [5, 6], "tags": {"waterway": "canal", "name": "Rio de San Salvador"}},
+    ]
+    monkeypatch.setattr(
+        earth_twin.httpx,
+        "post",
+        lambda *args, **kwargs: httpx.Response(200, json={"elements": elements}),
+    )
+
+    twin = earth_twin.fetch_real_earth_site_twin(45.4380, 12.3355)
+    assert twin["geometry_source"] == "live_osm"
+    assert len(twin["water_polygons"]) == 1
+    assert len(twin["waterways"]) == 1
+    assert twin["waterways"][0]["name"] == "Rio de San Salvador"
+    assert twin["waterways"][0]["width_m"] == 16.0
+    assert twin["inspectable_stations"] == []

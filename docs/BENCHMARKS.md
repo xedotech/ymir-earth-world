@@ -13,6 +13,7 @@ This log records direct live measurements observed on `http://127.0.0.1:8000/` (
 | **São Paulo — Avenida Paulista (`saopaulo_paulista`, Day)** | `200` building parts, `91` streets, `36` trees, Paulista Pavilion | `32 FPS` (`33` initial) | `20.6 FPS` (`23.6` initial) | `31.2 ms` (`30.3 ms` initial) | `59 DC` | `32,734 tris` |
 | **London — South Bank (`london_southbank`, Day)** | `200` building parts, `152` streets, `180` trees, Thames Pavilion + Streetlamps | `34.5 FPS` | `21.8 FPS` | `29 ms` | `82 DC` | `45,126 tris` |
 | **Central Paris — Searched 7th City (`48.8566, 2.3522`, Day, `index-BTd5hJ-O.js`)** | `123` OSM buildings, `93` streets, `200` trees (`Live OpenStreetMap API v0.6`) | `26.8 FPS` | `18.5 FPS` | `37.2 ms` | `67 DC` | `47,130 tris` |
+| **Venice — Rialto & Grand Canal (`45.4380, 12.3355`, Day, `index-C43mZisp.js`)** | `180` OSM buildings, `120` streets, `10` water polygons + `11` canals (`Live OpenStreetMap API v0.6`) | `28.8 FPS` | `20.2 FPS` | `34.7 ms` | `89 DC` | `33,909 tris` |
 
 - **Additional Night EV, Interior & Architectural Glazing/PV Telemetry (same GPU, `0` console errors)**:
   - **SF Embarcadero (`sf_embarcadero`, Day `13:30`, `index-CiYbT53K.js` w/ storefronts + rooftop PV)**: `26.9 FPS` (`20.7` P1), `37.2 ms`, `206 DC` (`+2 DC`), `70,950 tris` (`+3,236 tris`).
@@ -28,7 +29,7 @@ This log records direct live measurements observed on `http://127.0.0.1:8000/` (
 ## 2. Live Physics Solver Response Times (API `/api/packs/*/run`)
 
 Observed on the same localhost `uvicorn` backend:
-- **Aerodynamics & Brayton Cycle (`aerodynamics_thermo`, Sydney Aero Rig)**: `5.96 ms` (`5/5 VERIFIED`)
+- **Aerodynamics & Brayton Cycle (`aerodynamics_thermo`)**: `5.96 ms` on Sydney Aero Rig (`5/5 VERIFIED`); `4.08 ms` on Venice Grand Canal Aero Rig (`5/5 VERIFIED`, `L/D=16.63`, `37.97%` Brayton efficiency)
 - **Electromagnetics 1D Yee FDTD + Friis (`electromagnetics`, London 5G Mast)**: `9.22 ms` (`5/5 VERIFIED`)
 - **Microgrid PV + LFP BESS (`energy_microgrid`, São Paulo 59 m tower 3D raycast)**: `85.75 ms` (`6/6 VERIFIED`)
 - **Cardiopulmonary & ISO 9920 Thermoregulation (`human_physiology_cardio`, London Cardio Pod)**: `99.74 ms` (`6/6 VERIFIED`)

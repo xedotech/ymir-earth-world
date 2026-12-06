@@ -950,14 +950,15 @@ export function createRealDistrictScene(
     }
   );
 
-  // --- 4. San Francisco Bay Animated Waterfront, Piers & Distant Bay Bridge Span ---
+  // --- 4. Animated Waterfronts, Piers & Global OSM Rivers / Canals ---
   const waterNormal = createWaterNormalTexture();
   textures.push(waterNormal);
   let bayWaterMat: THREE.MeshStandardMaterial | null = null;
   let ferryBoatGroup: THREE.Group | null = null;
   const nightEmissiveMats: Array<{ mat: THREE.MeshStandardMaterial; base: number; nightPeak: number }> = [];
 
-  if (isSF) {
+  const hasMappedWater = (twin.water_polygons?.length || 0) > 0 || (twin.waterways?.length || 0) > 0;
+  if (isSF || hasMappedWater) {
     bayWaterMat = trackMat(
       new THREE.MeshStandardMaterial({
         color: 0x2f5f70,
@@ -967,6 +968,53 @@ export function createRealDistrictScene(
         metalness: 0.42,
       })
     );
+  }
+
+  if (hasMappedWater && bayWaterMat) {
+    const waterGeos: THREE.BufferGeometry[] = [];
+    (twin.water_polygons || []).forEach((poly) => {
+      if (!poly || poly.length < 3) return;
+      const sh = new THREE.Shape();
+      let cx = 0;
+      let cz = 0;
+      poly.forEach(([px, pz], idx) => {
+        cx += px;
+        cz += pz;
+        if (idx === 0) sh.moveTo(px, -pz);
+        else sh.lineTo(px, -pz);
+      });
+      sh.closePath();
+      cx /= poly.length;
+      cz /= poly.length;
+      const wg = new THREE.ShapeGeometry(sh);
+      wg.rotateX(-Math.PI / 2);
+      const wy = sampleTerrainY(cx, cz) + 0.032;
+      wg.translate(0, wy, 0);
+      const posAttr = wg.attributes.position;
+      const uvArr = new Float32Array(posAttr.count * 2);
+      for (let i = 0; i < posAttr.count; i++) {
+        uvArr[i * 2] = posAttr.getX(i) / 16.0;
+        uvArr[i * 2 + 1] = posAttr.getZ(i) / 16.0;
+      }
+      wg.setAttribute("uv", new THREE.BufferAttribute(uvArr, 2));
+      waterGeos.push(normalizeForMerge(wg));
+      wg.dispose();
+    });
+    (twin.waterways || []).forEach((ww) => {
+      if (!ww?.points_m || ww.points_m.length < 2) return;
+      const rg = buildRoadRibbonGeometry(ww.points_m, Math.max(2.0, ww.width_m * 0.5), 0.036, sampleTerrainY, 14.0);
+      if (rg) waterGeos.push(normalizeForMerge(rg));
+    });
+    if (waterGeos.length > 0) {
+      const mergedWater = trackGeo(mergeGeometries(waterGeos, false));
+      waterGeos.forEach((g) => g.dispose());
+      const waterMesh = new THREE.Mesh(mergedWater, bayWaterMat);
+      waterMesh.receiveShadow = true;
+      root.add(waterMesh);
+    }
+  }
+
+  if (isSF && bayWaterMat) {
     const bayGeo = trackGeo(new THREE.PlaneGeometry(920, 1200));
     bayGeo.rotateX(-Math.PI / 2);
     const bayMesh = new THREE.Mesh(bayGeo, bayWaterMat);
