@@ -269,6 +269,63 @@ def _seed_reality_gap_anchors() -> None:
             "13.5 nm EUV lithography Low-NA (0.33) & High-NA (0.55) half-pitch scaling",
         )
 
+    if "ITU-R P.525 Free-Space Path Loss (2.4 GHz & 28 GHz, 1 km)" not in existing:
+        em_pack = get_pack("electromagnetics")
+        em24 = em_pack.execute({"frequency_GHz": 2.4, "distance_km": 1.0}, ledger=LEDGER)
+        em28 = em_pack.execute({"frequency_GHz": 28.0, "distance_km": 1.0}, ledger=LEDGER)
+        _add_if_missing(
+            "electromagnetics",
+            "ITU-R P.525 Free-Space Path Loss (2.4 GHz & 28 GHz, 1 km)",
+            "ITU-R P.525 Friis exact FSPL = 20*log10(4*pi*d*f/c) at 1 km",
+            [em24.claims[0].quantity.value, em28.claims[0].quantity.value],
+            [100.052, 121.391],
+            0.25,
+            "1 km terrestrial/space LOS propagation at 2.4 GHz & 28 GHz",
+        )
+
+    if "Cengel & Boles Non-Ideal Brayton Cycle Thermal Efficiency (rp=10 & 20)" not in existing:
+        aero_pack = get_pack("aerodynamics_thermo")
+        b10 = aero_pack.execute({"altitude_m": 0.0, "pressure_ratio": 10.0}, ledger=LEDGER)
+        b20 = aero_pack.execute({"altitude_m": 0.0, "pressure_ratio": 20.0}, ledger=LEDGER)
+        _add_if_missing(
+            "aerodynamics_thermo",
+            "Cengel & Boles Non-Ideal Brayton Cycle Thermal Efficiency (rp=10 & 20)",
+            "Cengel & Boles Air-Standard Brayton (eta_c=0.86, eta_t=0.89, gamma=1.4, T1=288.15K, T3=1450K)",
+            [b10.claims[4].quantity.value, b20.claims[4].quantity.value],
+            [36.50, 40.75],
+            0.5,
+            "Sea-level ISA Brayton cycle thermal efficiency across compression ratios 10 and 20",
+        )
+
+    if "Erickson & Maksimovic Synchronous Buck Efficiency (48V->24V, 1200 W)" not in existing:
+        ckt_pack = get_pack("circuits_technology")
+        ckt = ckt_pack.execute(
+            {"v_in_V": 48.0, "v_out_V": 24.0, "load_power_W": 1200.0, "switching_freq_kHz": 100.0},
+            ledger=LEDGER,
+        )
+        _add_if_missing(
+            "circuits_technology",
+            "Erickson & Maksimovic Synchronous Buck Efficiency (48V->24V, 1200 W)",
+            "Erickson & Maksimovic Fundamentals of Power Electronics analytical conduction+switching loss",
+            [ckt.claims[0].quantity.value],
+            [96.84],
+            0.5,
+            "48 V to 24 V synchronous buck stage at 1200 W / 100 kHz switching",
+        )
+
+    if "Richardson 2nd-Order Convergence Proof (Damped Harmonic Oscillator)" not in existing:
+        math_pack = get_pack("mathematics_verifier")
+        m_res = math_pack.execute({"damping_zeta": 0.15, "omega_rad_s": 8.0}, ledger=LEDGER)
+        _add_if_missing(
+            "mathematics_verifier",
+            "Richardson 2nd-Order Convergence Proof (Damped Harmonic Oscillator)",
+            "Exact theoretical asymptotic order p = 2.0 for 2nd-order trapezoidal ODE integrator",
+            [m_res.claims[1].quantity.value],
+            [2.0],
+            3.0,
+            "Grid-refinement N->2N->4N order verification vs SymPy symbolic truth",
+        )
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:

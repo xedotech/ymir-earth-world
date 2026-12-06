@@ -44,9 +44,13 @@ def test_bootstrap_exposes_all_12_seeded_reality_gap_anchors_calibrated() -> Non
     expected_names = {
         "Chen et al. (2000) Supply-Chain Bullwhip Bound (L=14 & L=28 d)",
         "ASML Low-NA (0.33) & High-NA (0.55) Rayleigh Half-Pitch Resolution (13.5 nm)",
+        "ITU-R P.525 Free-Space Path Loss (2.4 GHz & 28 GHz, 1 km)",
+        "Cengel & Boles Non-Ideal Brayton Cycle Thermal Efficiency (rp=10 & 20)",
+        "Erickson & Maksimovic Synchronous Buck Efficiency (48V->24V, 1200 W)",
+        "Richardson 2nd-Order Convergence Proof (Damped Harmonic Oscillator)",
     }
     found = {g["anchor_name"]: g for g in gaps}
-    assert len(found) >= 12
+    assert len(found) >= 16
     for name in expected_names:
         assert name in found, f"Missing blind anchor '{name}'"
         assert found[name]["calibrated"] is True, f"Anchor '{name}' failed tolerance: {found[name]}"
