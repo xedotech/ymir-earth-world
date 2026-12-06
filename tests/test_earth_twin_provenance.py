@@ -10,6 +10,7 @@ from ymir.engines.environment import custom_location
 @pytest.fixture
 def isolated_district_sources(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(earth_twin, "_SITE_TWIN_CACHE", {})
+    monkeypatch.setattr(earth_twin.httpx, "get", lambda *args, **kwargs: httpx.Response(503))
     monkeypatch.setattr(
         earth_twin,
         "_fetch_live_weather",
@@ -139,3 +140,137 @@ def test_nearby_place_transitions_never_bleed_curated_districts(
     sp_nearby = earth_twin.fetch_real_earth_site_twin(-23.5505, -46.6333)
     assert sp_nearby["district_id"] is None
     assert sp_nearby["geometry_source"] == "no_mapped_features"
+
+
+def test_live_osm_site_generates_five_grounded_multi_domain_stations_that_run_cleanly(
+    isolated_district_sources: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ymir.packs import get_pack
+
+    # Central Paris (outside all 6 curated snapshots) with two named buildings and one primary road.
+    elements = [
+        {"type": "node", "id": 10, "lat": 48.8566, "lon": 2.3522},
+        {"type": "node", "id": 11, "lat": 48.8568, "lon": 2.3522},
+        {"type": "node", "id": 12, "lat": 48.8568, "lon": 2.3525},
+        {"type": "node", "id": 13, "lat": 48.8566, "lon": 2.3525},
+        {
+            "type": "way",
+            "id": 100,
+            "nodes": [10, 11, 12, 13, 10],
+            "tags": {"building": "yes", "name": "Tour Saint-Jacques", "height": "54"},
+        },
+        {"type": "node", "id": 20, "lat": 48.8562, "lon": 2.3516},
+        {"type": "node", "id": 21, "lat": 48.8564, "lon": 2.3516},
+        {"type": "node", "id": 22, "lat": 48.8564, "lon": 2.3519},
+        {"type": "node", "id": 23, "lat": 48.8562, "lon": 2.3519},
+        {
+            "type": "way",
+            "id": 101,
+            "nodes": [20, 21, 22, 23, 20],
+            "tags": {"building": "civic", "name": "Hôtel de Ville", "building:levels": "7"},
+        },
+        {"type": "node", "id": 30, "lat": 48.8565, "lon": 2.3512},
+        {"type": "node", "id": 31, "lat": 48.8565, "lon": 2.3532},
+        {"type": "way", "id": 200, "nodes": [30, 31], "tags": {"highway": "primary", "name": "Rue de Rivoli"}},
+    ]
+    monkeypatch.setattr(
+        earth_twin.httpx,
+        "post",
+        lambda *args, **kwargs: httpx.Response(200, json={"elements": elements}),
+    )
+
+    twin = earth_twin.fetch_real_earth_site_twin(48.8566, 2.3522)
+    assert twin["district_id"] is None
+    assert twin["geometry_source"] == "live_osm"
+    assert len(twin["inspectable_stations"]) == 5
+    assert len(twin["walk_route"]) >= 3
+
+    pack_ids = {st["pack_id"] for st in twin["inspectable_stations"]}
+    assert pack_ids == {
+        "energy_microgrid",
+        "structural_fea_2d",
+        "electromagnetics",
+        "aerodynamics_thermo",
+        "human_physiology_cardio",
+    }
+
+    for st in twin["inspectable_stations"]:
+        pack = get_pack(st["pack_id"])
+        res = pack.execute(st["spec"])
+        assert res.checks, f"{st['id']} produced no checks"
+        assert all(c.passed for c in res.checks), f"{st['id']} failed checks: {res.checks}"
+
+
+def test_live_osm_inline_out_geom_parsing(
+    isolated_district_sources: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    elements = [
+        {
+            "type": "way",
+            "id": 500,
+            "tags": {"building": "yes", "name": "Seine Wing", "height": "32"},
+            "geometry": [
+                {"lat": 48.8566, "lon": 2.3522},
+                {"lat": 48.8568, "lon": 2.3522},
+                {"lat": 48.8568, "lon": 2.3525},
+                {"lat": 48.8566, "lon": 2.3525},
+                {"lat": 48.8566, "lon": 2.3522},
+            ],
+        },
+        {
+            "type": "way",
+            "id": 600,
+            "tags": {"highway": "secondary", "name": "Quai de l'Hôtel de Ville"},
+            "geometry": [
+                {"lat": 48.8564, "lon": 2.3515},
+                {"lat": 48.8564, "lon": 2.3532},
+            ],
+        },
+    ]
+    monkeypatch.setattr(
+        earth_twin.httpx,
+        "post",
+        lambda *args, **kwargs: httpx.Response(200, json={"elements": elements}),
+    )
+
+    twin = earth_twin.fetch_real_earth_site_twin(48.8566, 2.3522)
+    assert twin["geometry_source"] == "live_osm"
+    assert twin["building_count"] == 1
+    assert twin["road_count"] == 1
+    assert len(twin["inspectable_stations"]) == 5
+
+
+def test_osm_v06_map_json_fallback_when_overpass_times_out(
+    isolated_district_sources: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _raise_timeout(*_args: object, **_kwargs: object) -> httpx.Response:
+        raise httpx.ReadTimeout("overpass timeout")
+
+    elements = [
+        {"type": "node", "id": 10, "lat": 48.8566, "lon": 2.3522},
+        {"type": "node", "id": 11, "lat": 48.8568, "lon": 2.3522},
+        {"type": "node", "id": 12, "lat": 48.8568, "lon": 2.3525},
+        {"type": "node", "id": 13, "lat": 48.8566, "lon": 2.3525},
+        {
+            "type": "way",
+            "id": 700,
+            "nodes": [10, 11, 12, 13, 10],
+            "tags": {"building": "yes", "name": "Hôtel de Ville", "height": "28"},
+        },
+        {"type": "node", "id": 30, "lat": 48.8565, "lon": 2.3512},
+        {"type": "node", "id": 31, "lat": 48.8565, "lon": 2.3532},
+        {"type": "way", "id": 701, "nodes": [30, 31], "tags": {"highway": "primary", "name": "Rue de Rivoli"}},
+    ]
+    monkeypatch.setattr(earth_twin.httpx, "post", _raise_timeout)
+    monkeypatch.setattr(
+        earth_twin.httpx,
+        "get",
+        lambda *args, **kwargs: httpx.Response(200, json={"elements": elements}),
+    )
+
+    twin = earth_twin.fetch_real_earth_site_twin(48.8566, 2.3522, radius_m=340)
+    assert twin["geometry_source"] == "live_osm"
+    assert "v0.6" in twin["osm_attribution"]
+    assert twin["building_count"] == 1
+    assert twin["road_count"] == 1
+    assert len(twin["inspectable_stations"]) == 5

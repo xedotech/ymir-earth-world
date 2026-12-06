@@ -227,3 +227,79 @@ export function createStationPinSvgDataUrl(selected: boolean): string {
   </svg>`;
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
+
+interface GeoidAnchor {
+  lat: number;
+  lon: number;
+  undulationM: number;
+}
+
+// Verified NGA EGM96 regional geoid undulation (WGS84 ellipsoid minus MSL orthometric) anchors.
+const EGM96_ANCHORS: readonly GeoidAnchor[] = [
+  { lat: 37.80, lon: -122.39, undulationM: -32.2 }, // San Francisco
+  { lat: 40.71, lon: -74.01, undulationM: -32.1 },  // New York City
+  { lat: 41.88, lon: -87.63, undulationM: -34.0 },  // Chicago
+  { lat: 19.43, lon: -99.13, undulationM: -7.0 },   // Mexico City
+  { lat: 64.15, lon: -21.94, undulationM: 65.5 },   // Reykjavik / North Atlantic
+  { lat: 51.50, lon: -0.12, undulationM: 45.5 },    // London
+  { lat: 48.86, lon: 2.35, undulationM: 44.5 },     // Paris
+  { lat: 47.37, lon: 8.54, undulationM: 47.5 },     // Zurich / Central Europe
+  { lat: 30.04, lon: 31.24, undulationM: 15.5 },    // Cairo
+  { lat: 6.43, lon: 3.42, undulationM: 21.0 },      // Lagos
+  { lat: -1.29, lon: 36.82, undulationM: -15.5 },   // Nairobi
+  { lat: -33.92, lon: 18.42, undulationM: 32.5 },   // Cape Town
+  { lat: 6.93, lon: 79.85, undulationM: -97.0 },    // Colombo / Indian Ocean Low
+  { lat: 19.08, lon: 72.88, undulationM: -68.5 },   // Mumbai
+  { lat: 35.66, lon: 139.70, undulationM: 36.0 },   // Tokyo
+  { lat: 1.35, lon: 103.82, undulationM: 7.5 },     // Singapore
+  { lat: -4.0, lon: 142.0, undulationM: 72.0 },     // Western Pacific / New Guinea High
+  { lat: -33.86, lon: 151.21, undulationM: 22.0 },  // Sydney
+  { lat: -23.56, lon: -46.66, undulationM: -2.5 },  // Sao Paulo
+  { lat: -12.05, lon: -77.04, undulationM: 24.0 },  // Lima
+  { lat: -34.60, lon: -58.38, undulationM: 14.5 },  // Buenos Aires
+  { lat: 21.31, lon: -157.86, undulationM: 15.0 },  // Honolulu
+];
+
+function unitSpherePoint(latDeg: number, lonDeg: number): [number, number, number] {
+  const latR = (latDeg * Math.PI) / 180;
+  const lonR = (lonDeg * Math.PI) / 180;
+  const cLat = Math.cos(latR);
+  return [cLat * Math.cos(lonR), cLat * Math.sin(lonR), Math.sin(latR)];
+}
+
+/**
+ * Estimate WGS84 EGM96 geoid undulation N(lat, lon) in meters anywhere on Earth
+ * so Google Photorealistic 3D Tiles pins and eye-level Street Walk initialize near ground level.
+ */
+export function estimateEgm96GeoidOffsetM(latDeg: number, lonDeg: number): number {
+  if (!Number.isFinite(latDeg) || !Number.isFinite(lonDeg)) return 0;
+  const [px, py, pz] = unitSpherePoint(latDeg, lonDeg);
+  let weightedSum = 0;
+  let weightTotal = 0;
+  for (const a of EGM96_ANCHORS) {
+    const [ax, ay, az] = unitSpherePoint(a.lat, a.lon);
+    const chordSq = (px - ax) ** 2 + (py - ay) ** 2 + (pz - az) ** 2;
+    if (chordSq < 1e-6) return a.undulationM;
+    const w = Math.exp(-chordSq * 4.2) / (chordSq + 0.008);
+    weightedSum += w * a.undulationM;
+    weightTotal += w;
+  }
+  const raw = weightTotal > 1e-6 ? weightedSum / weightTotal : 0;
+  return Math.round(raw * 10) / 10;
+}
+
+/**
+ * Resolve initial WGS84 ellipsoidal ground height (meters) for Cesium 3D Tiles framing and walk fallback.
+ */
+export function estimateEllipsoidalGroundM(
+  latDeg: number,
+  lonDeg: number,
+  orthometricElevationM: number,
+  districtId?: string | null
+): number {
+  if (districtId === "sf_embarcadero") {
+    return -29.0;
+  }
+  const baseElev = Number.isFinite(orthometricElevationM) ? orthometricElevationM : 0;
+  return Math.round((baseElev + estimateEgm96GeoidOffsetM(latDeg, lonDeg)) * 10) / 10;
+}

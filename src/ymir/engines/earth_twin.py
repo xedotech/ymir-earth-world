@@ -23,8 +23,9 @@ _CURATED_DISTRICT_CACHE: dict[str, dict[str, Any]] = {}
 OVERPASS_MIRRORS: tuple[str, ...] = (
     "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
     "https://overpass-api.de/api/interpreter",
-    "https://overpass.kumi.systems/api/interpreter",
+    "https://lz4.overpass-api.de/api/interpreter",
 )
+OSM_V06_MAP_URL = "https://api.openstreetmap.org/api/0.6/map.json"
 
 ROAD_WIDTHS_M: dict[str, float] = {
     "motorway": 14.0,
@@ -365,6 +366,355 @@ def _fetch_dem_grid(lat: float, lon: float, half_span_m: float = 240.0, grid_n: 
     return None
 
 
+def _is_clear_of_buildings(
+    px: float, pz: float, buildings: list[dict[str, Any]], pad_m: float = 3.0
+) -> bool:
+    for b in buildings:
+        cx, cz = b.get("center_m", [0.0, 0.0])
+        radius_m = math.sqrt(max(12.0, float(b.get("footprint_m2", 40.0))) / math.pi)
+        if math.hypot(px - float(cx), pz - float(cz)) < radius_m + pad_m:
+            return False
+    return True
+
+
+def _pick_open_anchor(
+    preferred: list[tuple[float, float]],
+    buildings: list[dict[str, Any]],
+    existing: list[list[float]],
+    min_sep_m: float = 14.0,
+) -> list[float]:
+    ring_candidates: list[tuple[float, float]] = list(preferred)
+    for r in (16.0, 26.0, 38.0, 52.0):
+        for deg in (25, 110, 200, 290, 65, 155, 245, 335):
+            rad = math.radians(deg)
+            ring_candidates.append((round(r * math.cos(rad), 1), round(r * math.sin(rad), 1)))
+
+    for cx, cz in ring_candidates:
+        if _is_clear_of_buildings(cx, cz, buildings) and all(
+            math.hypot(cx - ex[0], cz - ex[1]) >= min_sep_m for ex in existing
+        ):
+            return [round(float(cx), 2), round(float(cz), 2)]
+
+    for cx, cz in ring_candidates:
+        if all(math.hypot(cx - ex[0], cz - ex[1]) >= min_sep_m * 0.7 for ex in existing):
+            return [round(float(cx), 2), round(float(cz), 2)]
+
+    return [12.0, 12.0]
+
+
+def _build_live_osm_stations_and_route(
+    lat: float,
+    lon: float,
+    weather: dict[str, Any],
+    mapped_buildings: list[dict[str, Any]],
+    roads_typed: list[dict[str, Any]],
+    total_rooftop_kwp: float,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Attach multi-domain solver stations and eye-level waypoints when OSM buildings exist."""
+    if not mapped_buildings:
+        return (
+            [],
+            [
+                {
+                    "id": "wp_start",
+                    "label": "District Origin",
+                    "pos_m": [-16.0, 22.0],
+                    "look_m": [12.0, 12.0],
+                    "note": "Eye-level district entry.",
+                }
+            ],
+        )
+
+    road_points: list[tuple[float, float]] = []
+    for rd in sorted(roads_typed, key=lambda r: len(r.get("points_m", [])), reverse=True):
+        pts = rd.get("points_m", [])
+        if len(pts) >= 2:
+            mid = pts[len(pts) // 2]
+            if abs(mid[0]) <= 75.0 and abs(mid[1]) <= 75.0:
+                road_points.append((float(mid[0]), float(mid[1])))
+
+    hero_bldg = max(
+        mapped_buildings,
+        key=lambda b: (float(b.get("height_m", 0.0)), float(b.get("footprint_m2", 0.0))),
+    )
+    hcx, hcz = hero_bldg.get("center_m", [0.0, 0.0])
+    hero_h = float(hero_bldg.get("height_m", 12.0))
+    hero_r = math.sqrt(max(12.0, float(hero_bldg.get("footprint_m2", 60.0))) / math.pi)
+    vec_len = math.hypot(-float(hcx), -float(hcz))
+    ux, uz = ((-float(hcx) / vec_len, -float(hcz) / vec_len) if vec_len > 1e-3 else (1.0, 0.0))
+    hero_sidewalk = (float(hcx) + ux * (hero_r + 6.0), float(hcz) + uz * (hero_r + 6.0))
+
+    mat_id = (
+        "steel_304"
+        if hero_bldg.get("archetype") in ("glass_tower", "modern_grid_tower")
+        else "reinforced_concrete_c40"
+    )
+    hero_label = str(hero_bldg.get("name") or f"OSM Structure #{hero_bldg.get('osm_id', 'primary')}")
+    tip_load_n = max(4500.0, min(42000.0, round(hero_h * 380.0, 1)))
+
+    elev_m = float(weather.get("elevation_m", 10.0))
+    amb_t = float(weather.get("ambient_temp_C", 20.0))
+    rh_pct = float(weather.get("relative_humidity_pct", 65.0))
+    wind_ms = float(weather.get("wind_speed_m_s", 3.5))
+    site_label = f"GPS ({lat:.4f}°, {lon:.4f}°)"
+
+    placed: list[list[float]] = []
+    pos_microgrid = _pick_open_anchor([(12.0, 12.0), *road_points[:2]], mapped_buildings, placed)
+    placed.append(pos_microgrid)
+    pos_struct = _pick_open_anchor([hero_sidewalk, (22.0, -14.0)], mapped_buildings, placed)
+    placed.append(pos_struct)
+    pos_5g = _pick_open_anchor([*road_points[1:4], (-22.0, 16.0)], mapped_buildings, placed)
+    placed.append(pos_5g)
+    pos_aero = _pick_open_anchor([(28.0, 18.0), *road_points[:3], (-16.0, -28.0)], mapped_buildings, placed)
+    placed.append(pos_aero)
+    pos_cardio = _pick_open_anchor([*road_points[2:5], (-28.0, -10.0)], mapped_buildings, placed)
+    placed.append(pos_cardio)
+
+    clothing_clo = 1.05 if amb_t < 15.0 else (0.55 if amb_t > 26.0 else 0.8)
+    stations = [
+        {
+            "id": "station_site_microgrid",
+            "name": "District Rooftop & Plaza Solar Microgrid Station",
+            "short_label": "Microgrid BESS",
+            "pos_m": pos_microgrid,
+            "pack_id": "energy_microgrid",
+            "secondary_pack_id": "battery_electrochem",
+            "spec": {
+                "location_id": f"custom_{lat:.2f}_{lon:.2f}",
+                "location_name": site_label,
+                "latitude": lat,
+                "longitude": lon,
+                "altitude_m": max(0.0, min(8000.0, elev_m)),
+                "ambient_temp_C": max(-20.0, min(55.0, amb_t)),
+                "wind_speed_m_s": max(0.5, wind_ms),
+                "pv_kwp": max(10.0, min(350.0, round(total_rooftop_kwp * 0.25, 1))),
+                "battery_kwh": max(20.0, min(700.0, round(total_rooftop_kwp * 0.5, 1))),
+                "daily_load_kwh": max(30.0, min(900.0, round(total_rooftop_kwp * 0.85, 1))),
+                "chemistry": "lfp_cell",
+            },
+            "description": "Solar PV + LFP storage hub sized from available OSM building footprints.",
+            "analytics_hint": "Runs pvlib solar irradiance + 720h blackout dispatch + PyBaMM LFP thermal aging.",
+        },
+        {
+            "id": "station_site_structure",
+            "name": f"{hero_label} Q4 Structural Engineering Bay",
+            "short_label": "Structural FEA",
+            "pos_m": pos_struct,
+            "pack_id": "structural_fea_2d",
+            "spec": {
+                "material_id": mat_id,
+                "length_m": 2.4,
+                "height_m": 0.36,
+                "thickness_m": 0.055,
+                "tip_load_N": tip_load_n,
+            },
+            "description": f"2D plane-stress Q4 bilinear FEM stress rig grounded beside mapped {hero_label} ({hero_h:.1f} m).",
+            "analytics_hint": "Verify Von Mises peak stress, cantilever tip deflection, and yield Factor of Safety.",
+        },
+        {
+            "id": "station_site_5g_link",
+            "name": "District 3.5 GHz Urban 5G FDTD Link Mast",
+            "short_label": "5G FDTD Mast",
+            "pos_m": pos_5g,
+            "pack_id": "electromagnetics",
+            "spec": {
+                "frequency_GHz": 3.5,
+                "distance_km": 0.85,
+                "tx_power_dBm": 41.0,
+                "dielectric_eps_r": 4.4,
+            },
+            "description": "3.5 GHz urban 5G sector mast running 1D Yee-grid Maxwell FDTD propagation & Friis link budget.",
+            "analytics_hint": "Inspect dielectric wave propagation, copper skin depth, and Shannon capacity.",
+        },
+        {
+            "id": "station_site_airflow",
+            "name": "District Airflow & Brayton Test Rig",
+            "short_label": "Aero Rig",
+            "pos_m": pos_aero,
+            "pack_id": "aerodynamics_thermo",
+            "spec": {
+                "location_name": site_label,
+                "altitude_m": max(0.0, min(18000.0, elev_m)),
+                "airspeed_m_s": max(10.0, min(120.0, round(24.0 + wind_ms * 3.0, 1))),
+                "angle_of_attack_deg": 5.5,
+                "wing_area_m2": 2.2,
+                "aspect_ratio": 8.5,
+                "chord_m": 0.45,
+                "pressure_ratio": 12.0,
+            },
+            "description": "Prandtl-Glauert finite-wing airfoil & Brayton cycle aerodynamic testbed coupled to local elevation air.",
+            "analytics_hint": "Check ISA density, Reynolds number, lift/drag polar, and Brayton efficiency.",
+        },
+        {
+            "id": "station_site_cardio",
+            "name": "Street-Level Biometric & ISO 9920 Pod",
+            "short_label": "Cardio Pod",
+            "pos_m": pos_cardio,
+            "pack_id": "human_physiology_cardio",
+            "spec": {
+                "location_name": site_label,
+                "altitude_m": max(0.0, min(8000.0, elev_m)),
+                "ambient_temp_C": max(-10.0, min(50.0, amb_t)),
+                "relative_humidity_pct": max(10.0, min(100.0, rh_pct)),
+                "metabolic_mets": 3.5,
+                "hydration_pct": 97.0,
+                "clothing_clo": clothing_clo,
+            },
+            "description": "Active walker 2-element Windkessel cardiovascular + ISO 9920 thermal stress & alveolar PaO2 monitor.",
+            "analytics_hint": "Verify arterial blood pressure, core temperature balance, and SpO2 under live weather.",
+        },
+    ]
+
+    walk_route = [
+        {
+            "id": "wp_start",
+            "label": "District Origin",
+            "pos_m": [-16.0, 22.0],
+            "look_m": pos_microgrid,
+            "note": "Eye-level district entry.",
+        },
+        {
+            "id": "wp_station",
+            "label": "District Microgrid Hub",
+            "pos_m": [round(pos_microgrid[0] - 8.0, 2), round(pos_microgrid[1] + 5.0, 2)],
+            "look_m": pos_microgrid,
+            "note": "Inspect solar PV and LFP storage.",
+        },
+        {
+            "id": "wp_structure",
+            "label": f"{hero_label} Structural Bay",
+            "pos_m": [round(pos_struct[0] - 7.0, 2), round(pos_struct[1] + 6.0, 2)],
+            "look_m": pos_struct,
+            "note": "Inspect Q4 finite-element structural stress bay.",
+        },
+        {
+            "id": "wp_corridor",
+            "label": "5G & Cardiopulmonary Plaza",
+            "pos_m": [round(pos_cardio[0] + 6.0, 2), round(pos_cardio[1] + 7.0, 2)],
+            "look_m": pos_5g,
+            "note": "Survey RF propagation and biometric heat-stress telemetry.",
+        },
+    ]
+    return stations, walk_route
+
+
+def _fetch_overpass_elements(mirror: str, query: str, timeout_s: float = 7.0) -> list[dict[str, Any]] | None:
+    try:
+        r_osm = httpx.post(
+            mirror,
+            data={"data": query},
+            headers={"User-Agent": "YmirWorld/1.0"},
+            timeout=timeout_s,
+        )
+        if r_osm.status_code == 200:
+            payload = r_osm.json()
+            elements = payload.get("elements") if isinstance(payload, dict) else None
+            if isinstance(elements, list) and not payload.get("remark"):
+                return elements
+    except (httpx.HTTPError, TypeError, ValueError, KeyError) as exc:
+        LOGGER.debug("Overpass mirror %s unavailable: %s", mirror, exc)
+    return None
+
+
+def _parse_osm_elements(
+    elements: list[dict[str, Any]], lat: float, lon: float
+) -> tuple[list[dict[str, Any]], list[list[list[float]]], list[dict[str, Any]], list[dict[str, Any]]]:
+    buildings: list[dict[str, Any]] = []
+    roads: list[list[list[float]]] = []
+    roads_typed: list[dict[str, Any]] = []
+    trees: list[dict[str, Any]] = []
+    nodes: dict[int, tuple[float, float]] = {}
+
+    for el in elements:
+        if el.get("type") == "node" and "id" in el:
+            nlat, nlon = float(el["lat"]), float(el["lon"])
+            nodes[int(el["id"])] = (nlat, nlon)
+            if el.get("tags", {}).get("natural") == "tree" and len(trees) < 200:
+                tx, tz = latlon_to_local_m(nlat, nlon, lat, lon)
+                trees.append({"x": tx, "z": tz, "kind": "deciduous"})
+
+    for el in elements:
+        if el.get("type") != "way":
+            continue
+        tags = el.get("tags", {})
+        geom = el.get("geometry")
+        if isinstance(geom, list) and len(geom) >= 2:
+            nds = [
+                (float(pt["lat"]), float(pt["lon"]))
+                for pt in geom
+                if isinstance(pt, dict) and "lat" in pt and "lon" in pt
+            ]
+        else:
+            nds = [nodes[int(nid)] for nid in el.get("nodes", []) if int(nid) in nodes]
+        if len(nds) < 2:
+            continue
+        pts_m = [list(latlon_to_local_m(nlat, nlon, lat, lon)) for nlat, nlon in nds]
+        if ("building" in tags or "building:part" in tags) and len(pts_m) >= 3 and len(buildings) < 180:
+            if pts_m[0] == pts_m[-1]:
+                pts_m = pts_m[:-1]
+            area = _polygon_area_m2(pts_m)
+            if area < 12.0:
+                continue
+            h_val = 11.5
+            if "height" in tags:
+                m_h = re.search(r"(\d+(?:\.\d+)?)", str(tags["height"]))
+                if m_h:
+                    h_val = max(3.5, min(220.0, float(m_h.group(1))))
+            elif "building:levels" in tags:
+                m_lv = re.search(r"(\d+(?:\.\d+)?)", str(tags["building:levels"]))
+                if m_lv:
+                    h_val = max(3.5, min(220.0, float(m_lv.group(1)) * 3.5))
+            min_h = 0.0
+            if "min_height" in tags:
+                m_mh = re.search(r"(\d+(?:\.\d+)?)", str(tags["min_height"]))
+                if m_mh:
+                    min_h = max(0.0, float(m_mh.group(1)))
+            cx = sum(p[0] for p in pts_m) / len(pts_m)
+            cz = sum(p[1] for p in pts_m) / len(pts_m)
+            mat_tag = str(tags.get("building:material", "")).lower()
+            if "brick" in mat_tag:
+                archetype = "historic_brick"
+            elif "glass" in mat_tag or h_val >= 38.0:
+                archetype = "glass_tower"
+            elif h_val >= 22.0:
+                archetype = "modern_grid_tower"
+            else:
+                archetype = "civic_midrise"
+            buildings.append(
+                {
+                    "id": f"osm_{el['id']}",
+                    "osm_id": int(el["id"]),
+                    "kind": str(tags.get("building") or tags.get("building:part") or "yes"),
+                    "name": tags.get("name"),
+                    "archetype": archetype,
+                    "roof_shape": str(tags.get("roof:shape") or "flat"),
+                    "height_m": round(h_val, 1),
+                    "min_height_m": round(min_h, 1),
+                    "footprint_m2": round(area, 1),
+                    "rooftop_kwp": round(area * 0.13, 1),
+                    "polygon_m": pts_m[:32],
+                    "center_m": [round(cx, 2), round(cz, 2)],
+                }
+            )
+        elif "highway" in tags and len(roads_typed) < 120:
+            hw = str(tags["highway"])
+            if hw in ROAD_WIDTHS_M:
+                pts_c = pts_m[:32]
+                roads.append(pts_c)
+                roads_typed.append(
+                    {
+                        "id": f"rd_{el['id']}",
+                        "name": tags.get("name"),
+                        "highway": hw,
+                        "width_m": ROAD_WIDTHS_M[hw],
+                        "lanes": 2,
+                        "oneway": tags.get("oneway") == "yes",
+                        "points_m": pts_c,
+                    }
+                )
+    return buildings, roads, roads_typed, trees
+
+
 def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) -> dict[str, Any]:
     """Fetch real OpenStreetMap 3D buildings/parts, streets, DEM terrain & live Open-Meteo weather for any GPS point."""
     lat = max(-85.0, min(85.0, float(lat)))
@@ -429,119 +779,54 @@ def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) 
     dlon = rad / m_per_deg_lon
     bbox = f"{lat - dlat:.6f},{lon - dlon:.6f},{lat + dlat:.6f},{lon + dlon:.6f}"
     query = (
-        f"[out:json][timeout:8][bbox:{bbox}];"
+        f"[out:json][timeout:6][bbox:{bbox}];"
         f"("
         f'way["building"];'
         f'way["building:part"];'
         f'way["highway"];'
         f'node["natural"="tree"];'
         f");"
-        f"(._;>;);"
-        f"out body;"
+        f"out geom qt;"
     )
 
-    for mirror in OVERPASS_MIRRORS:
+    osm_provider_label = "Live OpenStreetMap Overpass API (ODbL)"
+    osm_elements: list[dict[str, Any]] | None = None
+
+    if OVERPASS_MIRRORS:
+        osm_elements = _fetch_overpass_elements(OVERPASS_MIRRORS[0], query, timeout_s=7.0)
+
+    if osm_elements is None:
+        rad_v06 = min(rad, 200)
+        dlat_v06 = rad_v06 / m_per_deg_lat
+        dlon_v06 = rad_v06 / m_per_deg_lon
+        bbox_v06 = f"{lon - dlon_v06:.6f},{lat - dlat_v06:.6f},{lon + dlon_v06:.6f},{lat + dlat_v06:.6f}"
         try:
-            r_osm = httpx.post(
-                mirror,
-                data={"data": query},
-                headers={"User-Agent": "YmirWorld/1.0"},
-                timeout=7.0,
+            r_v06 = httpx.get(
+                OSM_V06_MAP_URL,
+                params={"bbox": bbox_v06},
+                headers={"User-Agent": "YmirWorld/1.0", "Accept": "application/json"},
+                timeout=15.0,
             )
-            if r_osm.status_code == 200:
-                payload = r_osm.json()
-                elements = payload.get("elements") if isinstance(payload, dict) else None
-                if not isinstance(elements, list) or payload.get("remark"):
-                    continue
-
-                buildings, roads, roads_typed, trees = [], [], [], []
-                nodes: dict[int, tuple[float, float]] = {}
-                for el in elements:
-                    if el.get("type") == "node" and "id" in el:
-                        nlat, nlon = float(el["lat"]), float(el["lon"])
-                        nodes[int(el["id"])] = (nlat, nlon)
-                        if el.get("tags", {}).get("natural") == "tree" and len(trees) < 200:
-                            tx, tz = latlon_to_local_m(nlat, nlon, lat, lon)
-                            trees.append({"x": tx, "z": tz, "kind": "deciduous"})
-
-                for el in elements:
-                    if el.get("type") != "way":
-                        continue
-                    tags = el.get("tags", {})
-                    nds = [nodes[int(nid)] for nid in el.get("nodes", []) if int(nid) in nodes]
-                    if len(nds) < 2:
-                        continue
-                    pts_m = [list(latlon_to_local_m(nlat, nlon, lat, lon)) for nlat, nlon in nds]
-                    if ("building" in tags or "building:part" in tags) and len(pts_m) >= 3 and len(buildings) < 180:
-                        if pts_m[0] == pts_m[-1]:
-                            pts_m = pts_m[:-1]
-                        area = _polygon_area_m2(pts_m)
-                        if area < 12.0:
-                            continue
-                        h_val = 11.5
-                        if "height" in tags:
-                            m_h = re.search(r"(\d+(?:\.\d+)?)", str(tags["height"]))
-                            if m_h:
-                                h_val = max(3.5, min(220.0, float(m_h.group(1))))
-                        elif "building:levels" in tags:
-                            m_lv = re.search(r"(\d+(?:\.\d+)?)", str(tags["building:levels"]))
-                            if m_lv:
-                                h_val = max(3.5, min(220.0, float(m_lv.group(1)) * 3.5))
-                        min_h = 0.0
-                        if "min_height" in tags:
-                            m_mh = re.search(r"(\d+(?:\.\d+)?)", str(tags["min_height"]))
-                            if m_mh:
-                                min_h = max(0.0, float(m_mh.group(1)))
-                        cx = sum(p[0] for p in pts_m) / len(pts_m)
-                        cz = sum(p[1] for p in pts_m) / len(pts_m)
-                        mat_tag = str(tags.get("building:material", "")).lower()
-                        if "brick" in mat_tag:
-                            archetype = "historic_brick"
-                        elif "glass" in mat_tag or h_val >= 38.0:
-                            archetype = "glass_tower"
-                        elif h_val >= 22.0:
-                            archetype = "modern_grid_tower"
-                        else:
-                            archetype = "civic_midrise"
-                        buildings.append(
-                            {
-                                "id": f"osm_{el['id']}",
-                                "osm_id": int(el["id"]),
-                                "kind": str(tags.get("building") or tags.get("building:part") or "yes"),
-                                "name": tags.get("name"),
-                                "archetype": archetype,
-                                "roof_shape": str(tags.get("roof:shape") or "flat"),
-                                "height_m": round(h_val, 1),
-                                "min_height_m": round(min_h, 1),
-                                "footprint_m2": round(area, 1),
-                                "rooftop_kwp": round(area * 0.13, 1),
-                                "polygon_m": pts_m[:32],
-                                "center_m": [round(cx, 2), round(cz, 2)],
-                            }
-                        )
-                    elif "highway" in tags and len(roads_typed) < 120:
-                        hw = str(tags["highway"])
-                        if hw in ROAD_WIDTHS_M:
-                            pts_c = pts_m[:32]
-                            roads.append(pts_c)
-                            roads_typed.append(
-                                {
-                                    "id": f"rd_{el['id']}",
-                                    "name": tags.get("name"),
-                                    "highway": hw,
-                                    "width_m": ROAD_WIDTHS_M[hw],
-                                    "lanes": 2,
-                                    "oneway": tags.get("oneway") == "yes",
-                                    "points_m": pts_c,
-                                }
-                            )
-
-                geometry_source = (
-                    "live_osm" if buildings or roads_typed or trees else "no_mapped_features"
-                )
-                break
+            if r_v06.status_code == 200:
+                payload_v06 = r_v06.json()
+                elems_v06 = payload_v06.get("elements") if isinstance(payload_v06, dict) else None
+                if isinstance(elems_v06, list):
+                    osm_elements = elems_v06
+                    osm_provider_label = "Live OpenStreetMap API v0.6 (ODbL)"
         except (httpx.HTTPError, TypeError, ValueError, KeyError) as exc:
-            LOGGER.debug("Overpass mirror %s unavailable: %s", mirror, exc)
+            LOGGER.debug("OSM API v0.6 fallback unavailable: %s", exc)
+
+    if osm_elements is None:
+        for mirror in OVERPASS_MIRRORS[1:]:
+            osm_elements = _fetch_overpass_elements(mirror, query, timeout_s=7.0)
+            if osm_elements is not None:
+                break
+
+    if osm_elements is not None:
+        buildings, roads, roads_typed, trees = _parse_osm_elements(osm_elements, lat, lon)
+        geometry_source = (
+            "live_osm" if buildings or roads_typed or trees else "no_mapped_features"
+        )
 
     mapped_buildings = buildings if geometry_source == "live_osm" else []
     if geometry_source == "synthetic_preview":
@@ -553,48 +838,18 @@ def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) 
     total_rooftop_area = round(sum(b["footprint_m2"] for b in mapped_buildings), 1)
     total_rooftop_kwp = round(sum(b["rooftop_kwp"] for b in mapped_buildings), 1)
 
-    # A design scenario can be attached only where the provider supplied building footprints.
-    inspectable_stations = [
-        {
-            "id": "station_site_microgrid",
-            "name": "District Rooftop & Plaza Solar Microgrid Station",
-            "short_label": "Microgrid BESS",
-            "pos_m": [12.0, 12.0],
-            "pack_id": "energy_microgrid",
-            "secondary_pack_id": "battery_electrochem",
-            "spec": {
-                "location_id": f"custom_{lat:.2f}_{lon:.2f}",
-                "location_name": f"GPS ({lat:.4f}°, {lon:.4f}°)",
-                "latitude": lat,
-                "longitude": lon,
-                "altitude_m": weather["elevation_m"],
-                "ambient_temp_C": weather["ambient_temp_C"],
-                "wind_speed_m_s": weather["wind_speed_m_s"],
-                "pv_kwp": max(10.0, min(350.0, round(total_rooftop_kwp * 0.25, 1))),
-                "battery_kwh": max(20.0, min(700.0, round(total_rooftop_kwp * 0.5, 1))),
-                "daily_load_kwh": max(30.0, min(900.0, round(total_rooftop_kwp * 0.85, 1))),
-                "chemistry": "lfp_cell",
-            },
-            "description": "Illustrative solar PV and storage design estimated from available OSM footprints.",
-            "analytics_hint": "Runs pvlib solar irradiance + 720h blackout dispatch + PyBaMM LFP thermal aging.",
-        }
-    ] if mapped_buildings else []
-
-    walk_route = [
-        {"id": "wp_start", "label": "District Origin", "pos_m": [-16.0, 22.0], "look_m": [12.0, 12.0], "note": "Eye-level district entry."},
-    ]
-    if inspectable_stations:
-        walk_route.append(
-            {"id": "wp_station", "label": "District Microgrid Hub", "pos_m": [4.0, 16.0], "look_m": [14.0, 12.0], "note": "Inspect the illustrative microgrid design."}
-        )
+    # A multi-domain scenario can be attached only where the provider supplied building footprints.
+    inspectable_stations, walk_route = _build_live_osm_stations_and_route(
+        lat, lon, weather, mapped_buildings, roads_typed, total_rooftop_kwp
+    )
 
     geometry_notes = {
         "live_osm": (
-            "Live OpenStreetMap Overpass API (ODbL)",
+            osm_provider_label,
             "Available OSM height and level tags are extruded with procedural facades. Missing heights are estimated.",
         ),
         "no_mapped_features": (
-            "Live OpenStreetMap Overpass API (ODbL)",
+            osm_provider_label,
             "The query returned no renderable buildings, roads or trees within the requested area.",
         ),
         "synthetic_preview": (

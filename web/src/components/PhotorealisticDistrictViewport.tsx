@@ -15,6 +15,7 @@ import {
   createStationPinSvgDataUrl,
   DEFAULT_GOOGLE_3D_TILES_ASSET_ID,
   derivePhotorealisticTileState,
+  estimateEllipsoidalGroundM,
   inspectCreditContainerForGoogleAttribution,
   localMetersToLatLon,
   sanitizeTokenMessage,
@@ -194,20 +195,14 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
     const isLagos = districtId === "lagos_victoria_island";
     const isSydney = districtId === "sydney_harbour";
     const isSaoPaulo = districtId === "saopaulo_paulista";
-    // Approximate WGS84 EGM96/EGM2008 ellipsoidal ground baselines accounting for regional geoid undulations.
-    const initialEllipsoidalGround = isSF
-      ? -29.0
-      : isLondon
-      ? siteTwin.elevation_m + 45.5
-      : isTokyo
-      ? siteTwin.elevation_m + 36.0
-      : isLagos
-      ? siteTwin.elevation_m + 21.0
-      : isSydney
-      ? siteTwin.elevation_m + 22.0
-      : isSaoPaulo
-      ? siteTwin.elevation_m - 2.5
-      : siteTwin.elevation_m;
+    // Approximate WGS84 EGM96 ellipsoidal ground baselines globally across all continents.
+    const initialEllipsoidalGround = estimateEllipsoidalGroundM(
+      siteTwin.lat,
+      siteTwin.lon,
+      siteTwin.elevation_m,
+      siteTwin.district_id
+    );
+    let resolvedEllipsoidalGround = initialEllipsoidalGround;
 
     const soundscape = new DistrictSoundscape();
     soundscape.setEnabled(Boolean(callbacksRef.current.audioEnabled));
@@ -689,7 +684,7 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
 
         if (viewer && !viewer.isDestroyed() && pressedKeys.size > 0 && !isTextInputFocused()) {
           const carto = viewer.camera.positionCartographic;
-          const heightAboveGround = carto ? Math.max(2, carto.height - initialEllipsoidalGround) : 40;
+          const heightAboveGround = carto ? Math.max(2, carto.height - resolvedEllipsoidalGround) : 40;
           const isWalk = Boolean(callbacksRef.current.walkMode);
           const boost = pressedKeys.has("ShiftLeft") || pressedKeys.has("ShiftRight") ? 2.5 : 1.0;
           const step = isWalk
@@ -731,7 +726,7 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
           if (camCarto) {
             audioCamPos.set(
               (Cesium.Math.toDegrees(camCarto.longitude) - siteTwin.lon) * mPerDegLon,
-              Math.max(0.5, camCarto.height - initialEllipsoidalGround),
+              Math.max(0.5, camCarto.height - resolvedEllipsoidalGround),
               -(Cesium.Math.toDegrees(camCarto.latitude) - siteTwin.lat) * mPerDegLat
             );
           }
@@ -804,9 +799,11 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
           const cartos = entries.map((e) => Cesium.Cartographic.fromDegrees(e.lon, e.lat));
           const sampled = await v.scene.sampleHeightMostDetailed(cartos);
           if (disposed || v.isDestroyed()) return;
+          const finiteHeights: number[] = [];
           entries.forEach((rec, i) => {
             const c = sampled[i];
             if (c && Number.isFinite(c.height)) {
+              finiteHeights.push(c.height);
               rec.surfaceHeight = c.height;
               const pinH = c.height + 14.0;
               rec.entity.position = new Cesium.ConstantPositionProperty(
@@ -820,6 +817,10 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
               }
             }
           });
+          if (finiteHeights.length > 0) {
+            const sorted = [...finiteHeights].sort((a, b) => a - b);
+            resolvedEllipsoidalGround = sorted[Math.floor(sorted.length / 2)];
+          }
         } catch {
           // Keep initial elevation fallback silently if tile surface isn't ready for sampling yet.
         }
@@ -892,6 +893,9 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
 
           ts.allTilesLoaded.addEventListener(() => {
             allTilesLoaded = true;
+            if (viewer && !viewer.isDestroyed()) {
+              void clampStationsToTilesetSurface(viewer);
+            }
             emitDiagnostics(true);
           });
 
@@ -967,14 +971,12 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
         const sampleCarto = Cesium.Cartographic.fromDegrees(sampleLon, sampleLat);
         const sampled = await v.scene.sampleHeightMostDetailed([sampleCarto]);
         if (cancelled || v.isDestroyed()) return;
-        const groundFallback =
-          siteTwin.district_id === "sf_embarcadero"
-            ? -29.0
-            : siteTwin.district_id === "tokyo_shibuya"
-            ? siteTwin.elevation_m + 36.0
-            : siteTwin.district_id === "lagos_victoria_island"
-            ? siteTwin.elevation_m + 21.0
-            : siteTwin.elevation_m;
+        const groundFallback = estimateEllipsoidalGroundM(
+          siteTwin.lat,
+          siteTwin.lon,
+          siteTwin.elevation_m,
+          siteTwin.district_id
+        );
         const surfaceH =
           sampled[0] && Number.isFinite(sampled[0].height) ? sampled[0].height : groundFallback;
         v.camera.flyTo({

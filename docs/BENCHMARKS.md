@@ -12,13 +12,15 @@ This log records direct live measurements observed on `http://127.0.0.1:8000/` (
 | **San Francisco — Embarcadero (`sf_embarcadero`, Day)** | `143` building parts, `162` streets, `184` trees, Bay water + Ferry Nave | `36.6 FPS` (`28.3` initial) | `23 FPS` (`18.4` initial) | `27.3 ms` (`35.3 ms` initial) | `204 DC` | `67,714 tris` |
 | **São Paulo — Avenida Paulista (`saopaulo_paulista`, Day)** | `200` building parts, `91` streets, `36` trees, Paulista Pavilion | `32 FPS` (`33` initial) | `20.6 FPS` (`23.6` initial) | `31.2 ms` (`30.3 ms` initial) | `59 DC` | `32,734 tris` |
 | **London — South Bank (`london_southbank`, Day)** | `200` building parts, `152` streets, `180` trees, Thames Pavilion + Streetlamps | `34.5 FPS` | `21.8 FPS` | `29 ms` | `82 DC` | `45,126 tris` |
+| **Central Paris — Searched 7th City (`48.8566, 2.3522`, Day, `index-BTd5hJ-O.js`)** | `123` OSM buildings, `93` streets, `200` trees (`Live OpenStreetMap API v0.6`) | `26.8 FPS` | `18.5 FPS` | `37.2 ms` | `67 DC` | `47,130 tris` |
 
 - **Additional Night EV & Interior Telemetry (prior build `index-faWhx2jF.js`, same GPU, `0` console errors)**:
   - **London Thames (`london_southbank`, Night `22:00` EV Drive + Rain)**: `48.1 FPS`, `20.8 ms`, `37 DC`.
   - **São Paulo (`osm_405790162` 59 m Sky-Lobby interior, Day)**: `40.5 FPS` (`49 FPS` initial), `24.7 ms`, `46 DC`.
-- **Localhost Google Photorealistic 3D Tiles Telemetry (`London — South Bank`, Cesium ion Asset `2275207`, `SSE=8`, EGM96 `+45.5 m` baseline)**:
-  - **Street Plaza view**: `106` visible tiles, `316,888` triangles (`697` total loaded content tiles), verified on-screen Google Maps + Cesium ion attribution.
-  - **Overview (London Eye & Thames)**: `332` visible tiles, `1,075,481` triangles (`1,025` total loaded content tiles), verified on-screen Google attribution, `0` console/page errors.
+- **Localhost Google Photorealistic 3D Tiles Telemetry (`London — South Bank` & Searched `Central Paris`, Cesium ion Asset `2275207`, `SSE=8`)**:
+  - **London Street Plaza (EGM96 `+45.5 m` baseline)**: `106` visible tiles, `316,888` triangles (`697` total loaded content tiles), verified on-screen Google Maps + Cesium ion attribution.
+  - **London Overview (London Eye & Thames)**: `332` visible tiles, `1,075,481` triangles (`1,025` total loaded content tiles), verified on-screen Google attribution, `0` console/page errors.
+  - **Central Paris Overview (`48.8566, 2.3522`, Hôtel de Ville & Seine, global EGM96 `+44.5 m` + multi-LOD clamping)**: `332` visible tiles, `897,523` triangles (`595` total loaded content tiles), all 5 live-generated station pins anchored cleanly atop Plaza/rooftops with verified on-screen Google Maps + Cesium ion attribution, `0` console/page errors (`index-BTd5hJ-O.js`).
 
 ## 2. Live Physics Solver Response Times (API `/api/packs/*/run`)
 
