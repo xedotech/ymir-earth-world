@@ -297,7 +297,7 @@ def test_api_real_district_embarcadero_stations_coupled_dags_and_iot() -> None:
     # Coupled multi-scale physics DAG execution
     chains = client.get("/api/world/coupled-chains")
     assert chains.status_code == 200
-    assert len(chains.json()["chains"]) == 4
+    assert len(chains.json()["chains"]) == 6
     crun = client.post(
         "/api/world/coupled-run",
         json={"chain_id": "earth_to_human_cognition", "location_id": "london"},

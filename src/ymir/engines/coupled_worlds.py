@@ -50,6 +50,26 @@ COUPLED_CHAINS: dict[str, dict[str, Any]] = {
             "urban_grid_supply_chain",
         ],
     },
+    "climate_to_ev_battery_life": {
+        "name": "Earth Climate -> RK45 EV Drive -> PyBaMM Battery Ageing -> Lifecycle Economics",
+        "description": "Couples local Earth psychrometric dew-point and weather through RK45 longitudinal EV dynamics, PyBaMM SPM cell degradation, and 1,000-trial fleet lifecycle economics.",
+        "nodes": [
+            "earth_environment",
+            "ev_vehicle",
+            "battery_electrochem",
+            "virtual_company",
+        ],
+    },
+    "earth_to_electronics_reliability": {
+        "name": "Earth Climate -> EUV Lithography -> Buck Power Stage -> JESD22 PCB Reliability",
+        "description": "Couples local ambient thermal environment and EUV Rayleigh-Abbe wafer yield through synchronous buck MOSFET junction heating into BGA solder fatigue and Peck corrosion life.",
+        "nodes": [
+            "earth_environment",
+            "semiconductor_euv",
+            "circuits_technology",
+            "reliability_mechanics",
+        ],
+    },
 }
 
 
@@ -194,6 +214,72 @@ def run_coupled_world_chain(
         g.add_node("city", get_pack("urban_grid_supply_chain"), {"location_id": loc.location_id})
         g.add_edge(GraphEdge("cfd", "Hydrodynamic air stagnation force", "fea", "tip_load_N", "N"))
         g.add_edge(GraphEdge("mg", "effective battery full-equivalent cycles", "batt", "daily_cycles", "cycle"))
+
+    elif chain_id == "climate_to_ev_battery_life":
+        pack_kwh = float(ov.get("battery_kwh", 75.0))
+        g.add_node("earth", get_pack("earth_environment"), {"location_id": loc.location_id})
+        g.add_node(
+            "ev",
+            get_pack("ev_vehicle"),
+            {
+                "location_id": loc.location_id,
+                "battery_kwh": pack_kwh,
+                "cruise_speed_kmh": float(ov.get("cruise_speed_kmh", 90.0)),
+            },
+        )
+        g.add_node(
+            "batt",
+            get_pack("battery_electrochem"),
+            {
+                "chemistry": str(ov.get("chemistry", "nmc_cell")),
+                "pack_capacity_kwh": pack_kwh,
+                "c_rate": float(ov.get("c_rate", 0.7)),
+            },
+        )
+        g.add_node(
+            "econ",
+            get_pack("virtual_company"),
+            {
+                "location_id": loc.location_id,
+                "pv_kwp": float(ov.get("pv_kwp", 40.0)),
+                "battery_kwh": pack_kwh,
+                "chemistry": str(ov.get("chemistry", "nmc_cell")),
+            },
+        )
+        g.add_edge(GraphEdge("earth", "Psychrometric dew-point temperature", "ev", "ambient_temp_C", "degC"))
+        g.add_edge(GraphEdge("earth", "Psychrometric dew-point temperature", "batt", "ambient_temp_C", "degC"))
+        g.add_edge(GraphEdge("batt", "predicted battery end-of-life", "econ", "battery_eol_months", "month"))
+
+    elif chain_id == "earth_to_electronics_reliability":
+        g.add_node("earth", get_pack("earth_environment"), {"location_id": loc.location_id})
+        g.add_node(
+            "euv",
+            get_pack("semiconductor_euv"),
+            {
+                "wavelength_nm": float(ov.get("wavelength_nm", 13.5)),
+                "numerical_aperture": float(ov.get("numerical_aperture", 0.55)),
+                "die_area_mm2": float(ov.get("die_area_mm2", 120.0)),
+            },
+        )
+        g.add_node(
+            "ckt",
+            get_pack("circuits_technology"),
+            {
+                "v_in_V": float(ov.get("v_in_V", 48.0)),
+                "v_out_V": float(ov.get("v_out_V", 24.0)),
+                "load_power_W": float(ov.get("load_power_W", 360.0)),
+            },
+        )
+        g.add_node(
+            "rel",
+            get_pack("reliability_mechanics"),
+            {
+                "location_id": loc.location_id,
+                "has_corner_underfill": bool(ov.get("has_corner_underfill", True)),
+            },
+        )
+        g.add_edge(GraphEdge("earth", "Psychrometric dew-point temperature", "ckt", "ambient_temp_C", "degC"))
+        g.add_edge(GraphEdge("ckt", "Steady-state MOSFET junction temperature", "rel", "ambient_temp_C", "degC"))
 
     else:  # pragma: no cover - defensive guard
         raise KeyError(f"Unsupported coupled chain '{chain_id}'")

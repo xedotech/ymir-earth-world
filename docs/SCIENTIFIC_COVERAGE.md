@@ -40,6 +40,8 @@ Verified across `london_southbank`, `san_francisco_embarcadero`, `tokyo`, `lagos
 2. **`earth_to_human_cognition`** (3 nodes): `earth_environment -> human_physiology_cardio -> psychology_cognitive_dynamics`
 3. **`cfd_to_fea_reliability`** (3 nodes): `cfd_navier_stokes_2d -> structural_fea_2d -> reliability_mechanics`
 4. **`district_wind_structure_energy`** (5 nodes): `cfd_navier_stokes_2d -> structural_fea_2d -> energy_microgrid -> battery_electrochem -> urban_grid_supply_chain`
+5. **`climate_to_ev_battery_life`** (4 nodes): `earth_environment -> ev_vehicle -> battery_electrochem -> virtual_company`
+6. **`earth_to_electronics_reliability`** (4 nodes): `earth_environment -> semiconductor_euv -> circuits_technology -> reliability_mechanics`
 
 ## 3. Versioned Machines, Equipment & Infrastructure Assets
 

@@ -19,6 +19,7 @@ from ymir.proofpack.builder import build_proof_pack_json, verify_proof_pack_bund
 )
 def test_all_four_coupled_chains_execute_and_preserve_lineage(location_id: str) -> None:
     _seed_reality_gap_anchors()
+    assert len(COUPLED_CHAINS) >= 6
     for chain_id, meta in COUPLED_CHAINS.items():
         res = run_coupled_world_chain(chain_id, location_id=location_id, ledger=LEDGER)
         assert res["chain_id"] == chain_id
