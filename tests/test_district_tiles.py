@@ -194,3 +194,37 @@ def test_terrain_endpoint_refuses_unknown_or_invalid_grid(monkeypatch):
     monkeypatch.setattr(tiles, "_index", lambda _: (m, bad, i))
     response = client.get(f"/api/earth/district-tiles/{d}/terrain", params={"version": m["version"]})
     assert response.status_code == 503 and "elevation_m" not in response.json()
+
+
+def test_sf_reference_is_tied_to_unique_snapshot_and_relative_anchor():
+    import hashlib
+
+    client = TestClient(app)
+    base = "/api/earth/district-tiles/sf_embarcadero"
+    version = client.get(base+"/manifest").json()["version"]
+    response = client.get(base+"/terrain-relief", params={"version": version})
+    assert response.status_code == 200 and len(response.content) < 24 * 1024
+    value = response.json()
+    data = files("ymir").joinpath("data", "sf_embarcadero_district.json").read_bytes()
+    assert value["source_snapshot_sha256"] == hashlib.sha256(data).hexdigest()
+    assert value["version"] == version
+    assert value["sources"]["datum"] == "separate_anchor_zero_no_vertical_transform"
+    assert value["sources"]["reference_type"] == "different_product_not_ground_truth"
+    assert len(value["profiles"]) == 6
+    assert all(len(p["x_m"]) == 7 and p["stored_rel_m"][0] == p["usgs_rel_m"][0] == 0 for p in value["profiles"])
+    assert client.get(base+"/terrain-relief", params={"version": "f"*64}).status_code == 409
+    other = "/api/earth/district-tiles/lagos_victoria_island"
+    actual_other_version = client.get(other+"/manifest").json()["version"]
+    assert client.get(other+"/terrain-relief", params={"version": actual_other_version}).status_code == 404
+
+
+def test_terrain_relief_does_not_bind_other_snapshot_checksum(monkeypatch):
+    from copy import deepcopy
+
+    info, s, index = tiles._index("sf_embarcadero")
+    fake = deepcopy(info)
+    fake["source_sha256"] = "a"*64
+    monkeypatch.setattr(tiles, "_index", lambda _: (fake, s, index))
+    client = TestClient(app)
+    r = client.get("/api/earth/district-tiles/sf_embarcadero/terrain-relief", params={"version": fake["version"]})
+    assert r.status_code == 503 and "profiles" not in r.json()

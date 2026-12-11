@@ -175,6 +175,30 @@ def district_terrain_reference(district: str, version: Version) -> Response:
     return Response(data, media_type="application/json", headers={"Cache-Control": "public, max-age=3600"})
 
 
+@router.get("/{district}/terrain-relief")
+def district_terrain_relief(district: str, version: Version) -> Response:
+    """Frozen comparison of two products, not an absolute-elevation validation."""
+    info, _, _ = _index(district)
+    _assert_version(info, version)
+    if district != "sf_embarcadero":
+        raise HTTPException(status_code=404, detail="No relative elevation comparison for this district.")
+    try:
+        raw = files("ymir").joinpath("data", "sf_relief_reference.json").read_bytes()
+        if not 1 <= len(raw) <= 24 * 1024:
+            raise ValueError("Unexpected comparison size")
+        data = json.loads(raw)
+        if (
+            data["schema"] != "ymir.terrain-relief-reference.v1"
+            or data["district_id"] != district
+            or data["source_snapshot_sha256"] != info["source_sha256"]
+        ):
+            raise ValueError("Terrain comparison provenance differs")
+        payload = _json({**data, "version": version})
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise HTTPException(status_code=503, detail="Relative elevation comparison unavailable.") from error
+    return Response(payload, media_type="application/json", headers={"Cache-Control": "public, max-age=3600"})
+
+
 def _membership(window: dict) -> str:
     ids = [
         window["schema"],

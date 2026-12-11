@@ -69,3 +69,10 @@
   font: inherit;
 }
 .yp-walk-toggle:disabled { opacity: .45; }
+
+.yp-relief { margin-top: 12px; padding-top: 8px; border-top: 1px solid #374f59; }
+.yp-relief-chart { display: block; width: 100%; max-height: 130px; background: #111c23; border-radius: 6px; }
+.yp-relief-stored { color: #a2ebd0; }
+.yp-relief-usgs { color: #fac188; }
+.yp-relief table { width: 100%; text-align: right; font-variant-numeric: tabular-nums; font-size: .78rem; }
+.yp-relief a { color: #a2ebd0; }

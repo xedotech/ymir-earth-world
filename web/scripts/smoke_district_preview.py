@@ -353,6 +353,23 @@ def main():
             v=list(map(float,probe.get_attribute("data-probe").split(",")))
             assert (v[0],v[1])!=(48,48) and abs(v[2]-independent_terrain(d,*v[:2]))<1e-7
             terrain_results[d]={"center_m_as_stored":center,"picked_point":v}
+            if d==SF:
+                source = json.loads((ROOT.parent/"src/ymir/data/sf_relief_reference.json").read_text())
+                surface.get_by_role("button",name="Compare relative elevation with USGS").click()
+                relief=surface.get_by_test_id("preview-relief")
+                expect(relief).to_contain_text("The vertical datums are not aligned")
+                expect(relief.get_by_role("img")).to_be_visible()
+                expect(relief.locator("polyline")).to_have_count(2)
+                for idx in (0,5):
+                    relief.get_by_label("East–west profile").select_option(str(idx))
+                    ref=source["profiles"][idx]
+                    gap=max(abs(a-b) for a,b in zip(ref["stored_rel_m"],ref["usgs_rel_m"]))
+                    expect(surface.get_by_test_id("preview-relief-gap")).to_contain_text(f"{gap:.2f} m")
+                relief.get_by_text("Seven matched coordinates").click()
+                expect(relief.get_by_role("row")).to_have_count(8)
+                terrain_results[d]["two_real_relative_profiles"] = True
+            else:
+                expect(surface.get_by_role("button",name="Compare relative elevation with USGS")).to_have_count(0)
             if d==LAGOS:
                 for x in range(1,east+1):
                     surface.get_by_role("button",name="Move east").click()

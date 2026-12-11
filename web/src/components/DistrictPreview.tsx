@@ -1,3 +1,4 @@
+import PreviewTerrainRelief from "./PreviewTerrainRelief";
 import {parseTerrain, terrainProbe, type Terrain, type TerrainProbe} from "./previewTerrain";
 import { useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Box, Layers3, LocateFixed } from "lucide-react";
@@ -438,6 +439,7 @@ export default function DistrictPreview({ initialDistrict }: { initialDistrict: 
                   : "No sampled point. Outside the stored grid, elevation is unavailable."}
               </div>
               <p>Interpolation only. Vertical datum is not verified here. No road grade, survey, clearance or walking simulation.</p>
+              {district==="sf_embarcadero" && manifest && <PreviewTerrainRelief key={manifest.version} version={manifest.version} />}
             </section>}
           </div>
           <div className="yp-panel-section">
