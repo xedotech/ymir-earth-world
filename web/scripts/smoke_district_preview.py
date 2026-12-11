@@ -46,6 +46,29 @@ class Static(SimpleHTTPRequestHandler):
         pass
 
 
+def independent_terrain(district, x, z):
+    """Piecewise-plane evaluator from the original stored source, not the endpoint."""
+    f = ROOT.parent / "src" / "ymir" / "data" / f"{district}_district.json"
+    d = json.loads(f.read_text())["dem"]
+    n = d["grid_n"]
+    lo_x, lo_z = (d["center_m"][j]-d[k]/2 for j,k in enumerate(("width_m","depth_m")))
+    dx, dz = d["width_m"]/(n-1), d["depth_m"]/(n-1)
+    for j in range(n-1):
+        for i in range(n-1):
+            x0,z0=lo_x+i*dx,lo_z+j*dz
+            if not (x0<=x<=x0+dx and z0<=z<=z0+dz):
+                continue
+            a,b=(x-x0)/dx,(z-z0)/dz
+            grid=d["elevation_m"]
+            ne,sw=grid[j][i+1],grid[j+1][i]
+            if a+b<=1:
+                anchor=grid[j][i]
+                return anchor+(ne-anchor)*a+(sw-anchor)*b
+            anchor=grid[j+1][i+1]
+            return anchor+(sw-anchor)*(1-a)+(ne-anchor)*(1-b)
+    return None
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--api", required=True)
@@ -86,6 +109,8 @@ def main():
                 return route.continue_()
             q = parse_qs(dest.query)
             geometry = dest.path.startswith("/api/earth/district-tiles/")
+            if geometry and dest.path.endswith("/terrain") and state.get("fail_terrain"):
+                return route.fulfill(status=503, json={"detail": "missing terrain test"})
             if geometry and q.get("x") == ["2"] and state["fail"]:
                 return route.fulfill(status=503, json={"detail": "test fixture unavailable"})
             if not geometry and dest.path not in (
@@ -306,6 +331,51 @@ def main():
                 wall_results[district]["obstructed_center_refused"] = True
             wall.close()
 
+        terrain_results = {}
+        for d in (LONDON,LAGOS,SF):
+            surface = setup({"width":1170,"height":800})
+            surface.goto(origin+"/lab?previewDistrict="+d,wait_until="domcontentloaded")
+            loaded(surface,d,(0,0))
+            c=surface.locator(".yp-viewport canvas")
+            c.evaluate("c=>c.dataset.singleOriginal='yes'")
+            surface.get_by_role("button",name="Open terrain reference").click()
+            panel=surface.get_by_test_id("preview-terrain")
+            expect(panel).to_contain_text("11 × 11")
+            expect(c).to_have_attribute("data-terrain-triangles","200")
+            expect(surface.get_by_role("button",name="First-person view")).to_be_disabled()
+            expect(surface.get_by_test_id("preview-building")).to_be_disabled()
+            surface.get_by_role("button",name="Sample current cell center").click()
+            probe=surface.get_by_test_id("preview-terrain-probe")
+            assert abs(float(probe.get_attribute("data-probe").split(",")[2])-independent_terrain(d,48,48))<1e-7
+            center=float(probe.get_attribute("data-probe").split(",")[2])
+            b=c.bounding_box()
+            c.click(position={"x":b["width"]*.48,"y":b["height"]*.52})
+            v=list(map(float,probe.get_attribute("data-probe").split(",")))
+            assert (v[0],v[1])!=(48,48) and abs(v[2]-independent_terrain(d,*v[:2]))<1e-7
+            terrain_results[d]={"center_m_as_stored":center,"picked_point":v}
+            if d==LAGOS:
+                for x in range(1,east+1):
+                    surface.get_by_role("button",name="Move east").click()
+                    loaded(surface,LAGOS,(x,0))
+                surface.get_by_role("button",name="Sample current cell center").click()
+                expect(probe).to_contain_text("Outside the stored grid")
+                assert probe.get_attribute("data-probe") is None
+            surface.get_by_role("button",name="Return to footprints").click()
+            expect(c).not_to_have_attribute("data-terrain-triangles",re.compile(".+"))
+            expect(c).to_have_attribute("data-single-original","yes")
+            if d==LAGOS:
+                for x in reversed(range(east)):
+                    surface.get_by_role("button",name="Move west").click()
+                    loaded(surface,LAGOS,(x,0))
+            expect(surface.get_by_test_id("preview-building")).to_be_enabled()
+            if d==SF:
+                state["fail_terrain"]=True
+                surface.get_by_role("button",name="Open terrain reference").click()
+                expect(surface.get_by_text("Terrain reference unavailable. The footprint view is unchanged.")).to_be_visible()
+                expect(c).not_to_have_attribute("data-terrain-triangles",re.compile(".+"))
+                state["fail_terrain"]=False
+            surface.close()
+
         mobile = setup({"width":390, "height":844}, True)
         mobile.goto(origin + "/lab?previewDistrict=" + LAGOS, wait_until="domcontentloaded")
         loaded(mobile,LAGOS,(0,0))
@@ -333,7 +403,7 @@ def main():
         "first_person": {"samples":len(trace), "parked":parked, "last_x":trace[-1][0],
                          "max_step":max(b[0]-a[0] for a,b in zip(trace,trace[1:])),
                          "retained_mesh_instance":True},
-        "rendered_wall_controls":wall_results,
+        "rendered_wall_controls":wall_results,"terrain_probes":terrain_results,
         "late_delivery_outcomes":late_results, "requests":requests,
     },indent=2))
 

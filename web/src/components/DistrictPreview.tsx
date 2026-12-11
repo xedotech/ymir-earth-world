@@ -1,3 +1,4 @@
+import {parseTerrain, terrainProbe, type Terrain, type TerrainProbe} from "./previewTerrain";
 import { useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Box, Layers3, LocateFixed } from "lucide-react";
 import { DistrictWindowLoader, type DistrictGeometryWindow, type DistrictWindowManifest } from "../districtWindows";
@@ -62,6 +63,10 @@ export default function DistrictPreview({ initialDistrict }: { initialDistrict: 
   const [error, setError] = useState("");
   const [graphicsError, setGraphicsError] = useState("");
   const [reload, setReload] = useState(0);
+  const [terrainOn, setTerrainOn] = useState(false);
+  const [terrain, setTerrainData] = useState<Terrain|null>(null);
+  const [probe, setProbe] = useState<TerrainProbe|null>(null);
+  const [terrainError, setTerrainError] = useState("");
   const [walking, setWalking] = useState(false);
   const [walkNotice, setWalkNotice] = useState("");
   const walkPosition = useRef<XZ | null>(null);
@@ -86,7 +91,7 @@ export default function DistrictPreview({ initialDistrict }: { initialDistrict: 
     let effectScene: DistrictPreviewScene;
     try {
       effectScene = new DistrictPreviewScene(mount.current, choose,
-        () => setGraphicsError("The browser lost its graphics context. Reload to reopen the 3D view."));
+        () => setGraphicsError("The browser lost its graphics context. Reload to reopen the 3D view."), setProbe);
     } catch {
       setGraphicsError("3D graphics are unavailable in this browser. The full lab link is still available.");
       return;
@@ -150,6 +155,9 @@ export default function DistrictPreview({ initialDistrict }: { initialDistrict: 
     keys.current.clear();
     setWalking(false);
     setWalkNotice("");
+    setTerrainOn(false);
+    setTerrainData(null);
+    setTerrainError("");
     failed.current = null;
     setManifest(null);
     setView(null);
@@ -186,6 +194,30 @@ export default function DistrictPreview({ initialDistrict }: { initialDistrict: 
     };
   }, [district, reload]);
 
+  useEffect(()=>{
+    if (!terrainOn || !manifest || manifest.district_id!==district) return;
+    const ctl=new AbortController();
+    setTerrainData(null);
+    setProbe(null);
+    setTerrainError("");
+    const report=async()=>{
+      try{
+        const res=await fetch("/api/earth/district-tiles/"+district+
+          "/terrain?version="+manifest.version,{signal:ctl.signal});
+        if(!res.ok)throw Error("Terrain unavailable");
+        const parsed=parseTerrain(await res.json(),district,manifest.version);
+        if(!parsed)throw Error("Terrain version mismatch");
+        if(ctl.signal.aborted)return;
+        scene.current?.setTerrain(parsed);
+        setTerrainData(parsed);
+      }catch{
+        if(!ctl.signal.aborted)setTerrainError("Terrain reference unavailable. The footprint view is unchanged.");
+      }
+    };
+    void report();
+    return ()=>{ctl.abort();scene.current?.setTerrain(null);};
+  },[district, manifest, terrainOn]);
+
   function toggleWalk() {
     if (walkPosition.current) {
       walkPosition.current = null;
@@ -195,7 +227,7 @@ export default function DistrictPreview({ initialDistrict }: { initialDistrict: 
       setWalkNotice("");
     } else {
       const w = committed.current;
-      if (!manifest || !w || busy.current || failed.current ||
+      if (terrainOn || !manifest || !w || busy.current || failed.current ||
         tileAt(w, w.center_xz) !== "partial_curated_snapshot") return;
       const start: XZ = [(w.center_xz[0] + .5) * manifest.tile_size_m,
         (w.center_xz[1] + .5) * manifest.tile_size_m];
@@ -339,7 +371,7 @@ export default function DistrictPreview({ initialDistrict }: { initialDistrict: 
               if (delta) { e.preventDefault(); shift(...delta); }
             }} />
           <div className="yp-overlay">
-            <div><span className="yp-dot" /> {current ? `Cell ${current[0]}, ${current[1]}` : "No confirmed cell"}</div>
+            <div><span className="yp-dot" /> {terrain ? "Coarse terrain reference" : current ? `Cell ${current[0]}, ${current[1]}` : "No confirmed cell"}</div>
             <div className="yp-desktop-help">{walking ? "WASD / arrows to move • Drag to look" : "Drag to orbit • Scroll to zoom"}</div>
             <div className="yp-mobile-help">{walking ? "Drag to look • Keyboard to move" : "Drag to orbit • Pinch to zoom"}</div>
           </div>
@@ -356,7 +388,7 @@ export default function DistrictPreview({ initialDistrict }: { initialDistrict: 
               ))}
             </div>
             <button type="button" className="yp-walk-toggle" aria-pressed={walking} onClick={toggleWalk}
-              disabled={!walking && (!!graphicsError || !view || !!pending || !!error ||
+              disabled={!walking && (terrainOn || !!graphicsError || !view || !!pending || !!error ||
                 tileAt(view.w, view.w.center_xz) !== "partial_curated_snapshot")}>
               {walking ? "Return to orbit" : "First-person view"}
             </button>
@@ -381,14 +413,42 @@ export default function DistrictPreview({ initialDistrict }: { initialDistrict: 
             </div>
           </div>
           <div className="yp-panel-section">
+            <button type="button" className="yp-walk-toggle" aria-pressed={terrainOn}
+              disabled={walking || !manifest || !view || !!graphicsError}
+              onClick={()=>{setTerrainData(null);setProbe(null);setTerrainOn(v=>!v);}}>
+              {terrainOn ? "Return to footprints" : "Open terrain reference"}
+            </button>
+            {terrainOn && !terrain && <div className="yp-status" role="status">
+              {terrainError || "Reading the stored elevation grid…"}
+            </div>}
+            {terrainOn && terrain && <section className="yp-limit" aria-label="Terrain reference evidence"
+              data-testid="preview-terrain" data-sample-sha256={terrain.sample_sha256}>
+              <strong>Coarse elevation reference</strong>
+              <p>{terrain.attribution}. {terrain.grid_n} × {terrain.grid_n} samples.
+                Display heights are relative to the middle sample at natural scale.
+                Click terrain or sample the current cell center.</p>
+              <button type="button" className="yp-walk-toggle" disabled={!current || !manifest} onClick={()=>{
+                if(current&&manifest){const size=manifest.tile_size_m;
+                  setProbe(terrainProbe(terrain,(current[0]+.5)*size,(current[1]+.5)*size));
+                }
+              }}>Sample current cell center</button>
+              <div className="yp-status" role="status" data-testid="preview-terrain-probe"
+                data-probe={probe ? [probe.x,probe.z,probe.elevation].join(",") : undefined}>
+                {probe ? `${probe.elevation.toFixed(2)} m as stored · x ${probe.x.toFixed(1)}, z ${probe.z.toFixed(1)} m`
+                  : "No sampled point. Outside the stored grid, elevation is unavailable."}
+              </div>
+              <p>Interpolation only. Vertical datum is not verified here. No road grade, survey, clearance or walking simulation.</p>
+            </section>}
+          </div>
+          <div className="yp-panel-section">
             <label className="yp-panel-label" htmlFor="yp-building">INSPECT A BUILDING</label>
             <select id="yp-building" data-testid="preview-building" value={selected?.id ?? ""}
-              disabled={!view || !view.rendered.size} onChange={e => choose(e.target.value || null)}>
+              disabled={!!terrain || !view || !view.rendered.size} onChange={e => choose(e.target.value || null)}>
               <option value="">Pick in 3D or choose below</option>
               {view?.w.buildings.filter(f => view.rendered.has(f.id)).map(f =>
                 <option key={f.id} value={f.id}>{typeof f.name === "string" && f.name ? f.name : f.id}</option>)}
             </select>
-            {selected && sourceBuilding && <div className="yp-picked" data-testid="preview-selected"
+            {!terrain && selected && sourceBuilding && <div className="yp-picked" data-testid="preview-selected"
               data-id={selected.id} data-instance={selected.serial}>
               <strong>{name}</strong>
               <span>{sourceBuilding.height_m as number} m · source height</span>
@@ -397,7 +457,7 @@ export default function DistrictPreview({ initialDistrict }: { initialDistrict: 
           </div>
           <div className="yp-panel-section yp-limit">
             <strong>Geometry preview only</strong>
-            <p>Flat roofs on level ground. The camera stops at rendered walls only. No terrain, interiors, surveyed clearance or pedestrian physics. Missing records don’t mean empty land.</p>
+            <p>Flat roofs on level ground. The camera stops at rendered walls only. This footprint view has no terrain, interiors, surveyed clearance or pedestrian physics. Missing records don’t mean empty land.</p>
             {manifest && <p className="yp-source">{manifest.attribution}<br />
               {manifest.snapshot_utc ? `${manifest.snapshot_utc.slice(0,10)} · ` : ""}
               Snapshot {manifest.version.slice(0,10)}</p>}

@@ -34,3 +34,30 @@ The browser smoke compares two actual walls in Lagos and San Francisco
 against independently computed source-polygon edge crossings, tests unobstructed
 movement and retreat, checks an obstructed San Francisco spawn, and retains
 the London cross-cell pause and resume test.
+
+### Coarse terrain reference
+
+Choose **Open terrain reference** in the streamed preview. It uses the same
+canvas in a separate, orbit-only elevation view. Footprint and road meshes
+are hidden without being discarded and first-person controls are disabled.
+**Return to footprints** restores the geometry and its previous selection.
+
+The optional request reads the district snapshot's existing Copernicus
+GLO-90/Open-Meteo sample grid. It binds it to the exact district version;
+a missing, malformed or mismatched grid does not replace the footprint view.
+The source rectangle uses the stored east/south origin offset and axes,
+including San Francisco's nonzero east offset. Mesh y is source elevation
+minus the middle sample, with a 1:1 vertical scale. Click the mesh or use
+**Sample current cell center** for the interpolated as-stored elevation
+and local x/z. The two triangles per sample quad use a fixed diagonal.
+No returns outside the grid; terrain availability is independent of building
+record coverage. The displayed sample spacing is not the native resolution
+or accuracy of the elevation product.
+
+This is a coarse surface reference, not a surveyed ground model or a
+comparison against independently measured elevation. The snapshot does not
+verify its vertical datum here. No roads or buildings are draped and no
+elevation is fed into first-person physics or the structural solver. The
+browser acceptance checks three actual district rasters, clicked samples,
+outside-grid and unavailable endpoints, and restoration of the footprint
+view. Backend tests bind all six stored rasters to their version and checksum.

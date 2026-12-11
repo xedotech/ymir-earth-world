@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { terrainProbe, type Terrain, type TerrainProbe } from "./previewTerrain";
 import type { DistrictGeometryWindow } from "../districtWindows";
 
 type Feature = DistrictGeometryWindow["buildings"][number];
@@ -112,6 +113,9 @@ export class DistrictPreviewScene {
   readonly #controls: OrbitControls;
   readonly #layers = new THREE.Group();
   readonly #tiles = new THREE.Group();
+  readonly #terrainMaterial = new THREE.MeshLambertMaterial({ vertexColors:true, side:THREE.DoubleSide });
+  #terrainMesh: THREE.Mesh<THREE.BufferGeometry,THREE.MeshLambertMaterial> | null = null;
+  #terrain: Terrain | null = null;
   readonly #building = new THREE.MeshLambertMaterial({ color: 0x9bb6c3, side: THREE.DoubleSide });
   readonly #selection = new THREE.MeshLambertMaterial({ color: 0xffb668, side: THREE.DoubleSide });
   readonly #road = new THREE.MeshBasicMaterial({ color: 0x448b86, side: THREE.DoubleSide });
@@ -139,7 +143,7 @@ export class DistrictPreviewScene {
   #pitch = 0;
 
   constructor(readonly host: HTMLDivElement, readonly onPick: (id: string | null) => void,
-              readonly onLost: () => void) {
+              readonly onLost: () => void, readonly onTerrain: (probe: TerrainProbe | null) => void) {
     this.#renderer = new THREE.WebGLRenderer({ antialias: true });
     const r = this.#renderer;
     r.domElement.setAttribute("aria-label", "3D district geometry");
@@ -291,6 +295,11 @@ export class DistrictPreviewScene {
       2 * (e.clientX - rect.left) / rect.width - 1,
       1 - 2 * (e.clientY - rect.top) / rect.height,
     ), this.#camera);
+    if (this.#terrainMesh && this.#terrain) {
+      const hit=ray.intersectObject(this.#terrainMesh,false)[0];
+      this.onTerrain(hit ? terrainProbe(this.#terrain,hit.point.x,hit.point.z) : null);
+      return;
+    }
     const buildings = [...this.#objects.entries()].filter(([k]) => k.startsWith("b:")).map(([,v]) => v.mesh);
     const hit = ray.intersectObjects(buildings, false)[0];
     this.onPick(hit?.object.userData.featureId ?? null);
@@ -366,6 +375,39 @@ export class DistrictPreviewScene {
     };
   }
 
+  setTerrain(terrain: Terrain | null) {
+    if (this.#terrainMesh) {
+      this.#terrainMesh.removeFromParent();
+      this.#terrainMesh.geometry.dispose();
+      this.#terrainMesh=null;
+    }
+    this.#terrain=terrain;
+    this.#layers.visible=!terrain;
+    this.#tiles.visible=!terrain;
+    this.onTerrain(null);
+    const canvas=this.#renderer.domElement;
+    if(terrain){
+      const {grid_n:n,width_m:w,depth_m:d,center_m:[x0,z0],elevation_m:y}=terrain;
+      const base=y[Math.floor(n/2)][Math.floor(n/2)], flat=y.flat();
+      const lo=Math.min(...flat), span=Math.max(1,Math.max(...flat)-lo), pos=[],col=[],indices=[];
+      const low=new THREE.Color(0x346982), high=new THREE.Color(0xe1bd80);
+      for(let j=0;j<n;j++)for(let i=0;i<n;i++){
+        pos.push(x0+(i/(n-1)-.5)*w,y[j][i]-base,z0+(j/(n-1)-.5)*d);
+        const t=low.clone().lerp(high,(y[j][i]-lo)/span);
+        col.push(t.r,t.g,t.b);
+        if(j<n-1&&i<n-1){const k=j*n+i;indices.push(k,k+n,k+1,k+n,k+n+1,k+1);}
+      }
+      const geom=new THREE.BufferGeometry();
+      geom.setAttribute("position",new THREE.Float32BufferAttribute(pos,3));
+      geom.setAttribute("color",new THREE.Float32BufferAttribute(col,3));
+      geom.setIndex(indices);geom.computeVertexNormals();
+      this.#terrainMesh=new THREE.Mesh(geom,this.#terrainMaterial);
+      this.#scene.add(this.#terrainMesh);
+      canvas.dataset.terrainTriangles=String(indices.length/3);
+    }else delete canvas.dataset.terrainTriangles;
+    this.#queueDraw();
+  }
+
   select(id: string | null): PreviewSelection | null {
     const old = this.#selected && this.#objects.get("b:" + this.#selected);
     if (old) old.mesh.material = this.#building;
@@ -377,6 +419,7 @@ export class DistrictPreviewScene {
   }
 
   reset() {
+    this.setTerrain(null);
     for (const key of this.#objects.keys()) this.#drop(key);
     this.#skipped.clear();
     this.#tiles.clear();
@@ -401,7 +444,7 @@ export class DistrictPreviewScene {
     r.domElement.removeEventListener("webglcontextlost", this.#lost);
     this.#tileMesh.dispose();
     this.#tileOutline.dispose();
-    for (const m of [this.#building, this.#selection, this.#road, this.#land, this.#empty, this.#border]) m.dispose();
+    for (const m of [this.#building, this.#selection, this.#road, this.#land, this.#empty, this.#border, this.#terrainMaterial]) m.dispose();
     r.dispose();
     r.forceContextLoss();
     r.domElement.remove();

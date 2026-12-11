@@ -160,3 +160,37 @@ def test_http_delta_rejects_bad_base_and_distinguishes_missing_target():
     }
     assert client.get(path + "/delta", params={**params, "x": 999}).status_code == 404
     assert client.get(path + "/delta", params={**params, "version": "0" * 64}).status_code == 409
+
+
+@pytest.mark.parametrize("district", sorted(tiles._DISTRICTS))
+def test_terrain_endpoint_exact_stored_samples_and_version(district):
+    import hashlib
+
+    client = TestClient(app)
+    base = f"/api/earth/district-tiles/{district}"
+    manifest = client.get(base + "/manifest").json()
+    response = client.get(base + "/terrain", params={"version": manifest["version"]})
+    assert response.status_code == 200 and len(response.content) < 16 * 1024
+    packet = response.json()
+    source = json.loads(files("ymir").joinpath("data", f"{district}_district.json").read_bytes())
+    grid = {k: source["dem"][k] for k in ("grid_n", "center_m", "width_m", "depth_m", "elevation_m")}
+    expected = hashlib.sha256(json.dumps(grid, separators=(",", ":")).encode()).hexdigest()
+    assert {k: packet[k] for k in grid} == grid
+    assert packet["sample_sha256"] == expected
+    assert packet["district_id"] == district and packet["version"] == manifest["version"]
+    assert packet["vertical_reference"] == "as_stored_not_survey_verified"
+    assert client.get(base + "/terrain", params={"version": "0"*64}).status_code == 409
+
+
+def test_terrain_endpoint_refuses_unknown_or_invalid_grid(monkeypatch):
+    from copy import deepcopy
+
+    client = TestClient(app)
+    assert client.get("/api/earth/district-tiles/other/terrain", params={"version": "0"*64}).status_code == 404
+    d = "london_southbank"
+    m, s, i = tiles._index(d)
+    bad = deepcopy(s)
+    bad["dem"]["elevation_m"][0][0] = None
+    monkeypatch.setattr(tiles, "_index", lambda _: (m, bad, i))
+    response = client.get(f"/api/earth/district-tiles/{d}/terrain", params={"version": m["version"]})
+    assert response.status_code == 503 and "elevation_m" not in response.json()

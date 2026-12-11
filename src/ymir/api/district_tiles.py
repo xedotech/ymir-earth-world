@@ -132,6 +132,49 @@ def _json(data: Any) -> bytes:
     return json.dumps(data, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
 
 
+@router.get("/{district}/terrain")
+def district_terrain_reference(district: str, version: Version) -> Response:
+    """Read stored DEM samples for a selected geometry revision, never extrapolate."""
+    info, snap, _ = _index(district)
+    _assert_version(info, version)
+    grid = snap.get("dem")
+    attribution = snap.get("dem_attribution")
+
+    def number(value: Any, lo: float, hi: float) -> bool:
+        return type(value) in (int, float) and lo <= value <= hi and math.isfinite(value)
+
+    def unavailable() -> HTTPException:
+        return HTTPException(status_code=503, detail="Stored terrain reference is unavailable.")
+
+    if not isinstance(grid, dict) or not isinstance(attribution, str) or not 1 <= len(attribution) <= 160:
+        raise unavailable()
+    n = grid.get("grid_n")
+    center, rows = grid.get("center_m"), grid.get("elevation_m")
+    if (type(n) is not int or not 2 <= n <= 32
+        or not isinstance(center, list) or len(center) != 2
+        or not all(number(v, -5000, 5000) for v in center)
+        or not all(number(grid.get(k), 1, 5000) for k in ("width_m", "depth_m"))
+        or not isinstance(rows, list) or len(rows) != n
+        or any(not isinstance(r, list) or len(r) != n for r in rows)
+        or not all(number(v, -500, 9000) for r in rows for v in r)):
+        raise unavailable()
+    fields = {k: grid[k] for k in ("grid_n", "center_m", "width_m", "depth_m", "elevation_m")}
+    data = _json({
+        "schema": "ymir.terrain-reference.v1",
+        "district_id": district,
+        "version": version,
+        "sample_sha256": hashlib.sha256(_json(fields)).hexdigest(),
+        "attribution": attribution,
+        "vertical_reference": "as_stored_not_survey_verified",
+        "row_axis": "south_m",
+        "column_axis": "east_m",
+        **fields,
+    })
+    if len(data) > 16 * 1024:
+        raise unavailable()
+    return Response(data, media_type="application/json", headers={"Cache-Control": "public, max-age=3600"})
+
+
 def _membership(window: dict) -> str:
     ids = [
         window["schema"],
