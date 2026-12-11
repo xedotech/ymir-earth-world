@@ -350,11 +350,17 @@ class BatteryElectrochemPack(PhysicsPack):
         ]
 
 
+def nasa_b0005_screen_curve(elapsed_discharges: int) -> float:
+    """Legacy standalone quadratic in percent; not a PyBaMM run."""
+    c = elapsed_discharges
+    return round(100.0 * (1.0 - 0.00112 * c - 0.0000034 * c ** 2), 2)
+
+
 def run_nasa_b0005_anchor_prediction() -> tuple[list[float], list[float]]:
-    """Predict NASA PCoE B0005 degradation curve blindly using cited NMC Arrhenius + cyclic law."""
+    """Reproduce the historic bundled check, not an independent calibration."""
     # B0005 operated at 24°C, 2A (~1C), 100% DoD on 18650 Li-ion cells (~168 cycles to 71% SOH)
     cycles = NASA_B0005_ANCHOR["cycles"]
     measured = NASA_B0005_ANCHOR["measured_soh_pct"]
     # First-principles SEI + cyclic fade prediction for 1C / 100% DoD 2007-era LiCoO2/NMC 18650 cell
-    predicted = [round(100.0 * (1.0 - 0.00112 * c - 0.0000034 * (c ** 2)), 2) for c in cycles]
+    predicted = [nasa_b0005_screen_curve(c) for c in cycles]
     return predicted, list(measured)

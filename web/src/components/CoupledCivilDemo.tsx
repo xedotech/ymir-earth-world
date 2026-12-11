@@ -25,11 +25,11 @@ function civilNode(out: CoupledRunResult, node: string, pack: string): [Step, Pa
 }
 
 function recordedBinding(
-  record: CoupledContextResponse, cfdStep: Step, feaStep: Step, cfd: PackRunResult, fea: PackRunResult,
+  record: CoupledContextResponse, cfdStep: Step, feaStep: Step, cfd: PackRunResult, fea: PackRunResult, locationId: string,
 ): CoupledBinding | null {
   const ctx = record?.context;
   if (originOf(record) !== "live" || record?.ancestry?.status !== "recorded" || record.context_id !== feaStep.context_id ||
-      !ctx || ctx.chain_id !== CHAIN || ctx.node_id !== "fea" || ctx.run_id !== fea.run_id ||
+      !ctx || ctx.chain_id !== CHAIN || ctx.location_id !== locationId || ctx.node_id !== "fea" || ctx.run_id !== fea.run_id ||
       !Array.isArray(ctx.bindings) || ctx.bindings.length !== 1) return null;
   const binding = ctx.bindings[0];
   const claim = binding && cfd.claims.find(c => c.claim_id === binding.source_claim_id);
@@ -53,8 +53,8 @@ function NodeEvidence({ label, result }: { label: string; result: PackRunResult 
   );
 }
 
-export function CoupledCivilDemo({ locationId, disabled, onRun, onBeamChange, canViewBeam, onViewBeam }: {
-  locationId: string; disabled: boolean; onRun: () => void;
+export function CoupledCivilDemo({ locationId, districtId, districtLabel, disabled, onRun, onBeamChange, canViewBeam, onViewBeam }: {
+  locationId: string; districtId: string | null; districtLabel?: string; disabled: boolean; onRun: () => void;
   onBeamChange: (next: CivilBeamState | null) => void; canViewBeam: boolean; onViewBeam: () => void;
 }) {
   const [re, setRe] = useState(100);
@@ -71,8 +71,8 @@ export function CoupledCivilDemo({ locationId, disabled, onRun, onBeamChange, ca
   const download = useRef<AbortController | null>(null);
   useEffect(() => () => { request.current?.abort(); download.current?.abort(); }, []);
   useEffect(() => {
-    onBeamChange({ locationId, revision, heightM, result: run?.beamResult ?? null });
-  }, [onBeamChange, locationId, revision, heightM, run]);
+    onBeamChange({ locationId, districtId, revision, heightM, result: run?.beamResult ?? null });
+  }, [onBeamChange, locationId, districtId, revision, heightM, run]);
   useEffect(() => () => onBeamChange(null), [onBeamChange]);
 
   const edit = (next: number) => {
@@ -103,7 +103,7 @@ export function CoupledCivilDemo({ locationId, disabled, onRun, onBeamChange, ca
     setPending(true);
     try {
       const out = await api.runCoupledChain(CHAIN, locationId, { reynolds_number: re, lid_velocity_m_s: speed, beam_height_m: heightM }, ctl.signal);
-      if (originOf(out) !== "live" || out?.chain_id !== CHAIN)
+      if (originOf(out) !== "live" || out?.chain_id !== CHAIN || out.location_id !== locationId)
         throw new Error("The requested live chain result was not returned.");
       const [cfdStep, cfd] = civilNode(out, "cfd", "cfd_navier_stokes_2d");
       const [feaStep, fea] = civilNode(out, "fea", "structural_fea_2d");
@@ -114,7 +114,7 @@ export function CoupledCivilDemo({ locationId, disabled, onRun, onBeamChange, ca
           /^ctx_[a-f0-9]{64}$/.test(cfdStep.context_id || "")) {
         try {
           const context = await api.coupledContext(feaStep.context_id!, ctl.signal);
-          binding = recordedBinding(context, cfdStep, feaStep, cfd, fea);
+          binding = recordedBinding(context, cfdStep, feaStep, cfd, fea, locationId);
         } catch {
           // A live numerical result is still displayable; no ancestry link is available.
         }
@@ -187,7 +187,7 @@ export function CoupledCivilDemo({ locationId, disabled, onRun, onBeamChange, ca
         <button type="button" className="pill-btn" onClick={undo} disabled={!history.length || pending || downloading}>Undo beam edit</button>
         <button type="button" className="pill-btn" onClick={onViewBeam} disabled={!canViewBeam}>View test beam</button>
       </div>
-      <p className="evidence-note">Virtual test beam near the London South Bank walk start, not an existing structure. Beam revision: <code>{revision}</code>. The solid beam is drawn at model scale; the orange modeled curve is exaggerated {DEFLECTION_GAIN}×.</p>
+      <p className="evidence-note">{districtLabel ? `Synthetic beam study in ${districtLabel}, not an existing structure.` : "Numerical study only at this location. The in-scene beam is available in London South Bank and Lagos Victoria Island."} Beam revision: <code>{revision}</code>. The solid beam is drawn at model scale; the orange modeled curve is exaggerated {DEFLECTION_GAIN}×.</p>
       {!run && <p className="evidence-note" role="status">No current solver result for this beam and load.</p>}
       <button type="button" className="pill-btn primary" disabled={disabled || pending || downloading} onClick={solve}>
         {pending ? "Running airflow and structure…" : "Run airflow → structure"}

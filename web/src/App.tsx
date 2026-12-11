@@ -46,7 +46,7 @@ import {
 import { api, originOf, derivedResult, requireRun, BackendOfflineError } from "./api";
 import { ClaimDrawer } from "./components/ClaimDrawer";
 import { CoupledCivilDemo } from "./components/CoupledCivilDemo";
-import type { CivilBeamState } from "./components/civilBeam";
+import { BEAM_PILOTS, type CivilBeamState } from "./components/civilBeam";
 import { FieldHeatmap2D, MiniLineChart, WaferDieMap } from "./components/MiniChart";
 import {
   DEFAULT_GOOGLE_3D_TILES_ASSET_ID,
@@ -755,6 +755,11 @@ export const App: React.FC = () => {
     Boolean(siteTwin) &&
     activeIonToken.trim().length > 0;
 
+  const beamPilot = sceneId === "real_earth" && siteTwin?.district_id &&
+    Object.hasOwn(BEAM_PILOTS, siteTwin.district_id) ? BEAM_PILOTS[siteTwin.district_id] : null;
+  const beamDistrictId = beamPilot ? siteTwin!.district_id! : null;
+  const beamLocationId = beamPilot?.locationId ?? selectedLocId;
+
   const handleLoadIgnoredLocalConfigToken = useCallback(
     async (activatePhotorealistic = true) => {
       if (!localhostAllowedClient) {
@@ -1406,7 +1411,7 @@ export const App: React.FC = () => {
           exportGlbRef={exportGlbRef}
           onStudioToast={showStudioToast}
           siteTwin={siteTwin}
-          civilBeam={siteTwin?.district_id === "london_southbank" && civilBeam?.locationId === "london" ? civilBeam : null}
+          civilBeam={beamDistrictId && civilBeam?.districtId === beamDistrictId && civilBeam.locationId === beamLocationId ? civilBeam : null}
           focusCivilBeamRef={focusCivilBeamRef}
           onPickGlobeCoords={handlePickGlobeCoords}
           onInspectBuilding={handleInspectBuilding}
@@ -2641,9 +2646,10 @@ export const App: React.FC = () => {
 
           {leftTab === "discover" && (
             <>
-              <CoupledCivilDemo key={selectedLocId} locationId={selectedLocId} disabled={busy} onRun={refreshClaims}
+              <CoupledCivilDemo key={`${beamDistrictId ?? "numeric"}:${beamLocationId}`} locationId={beamLocationId}
+                districtId={beamDistrictId} districtLabel={beamPilot?.label} disabled={busy} onRun={refreshClaims}
                 onBeamChange={setCivilBeam}
-                canViewBeam={Boolean(siteTwin?.district_id === "london_southbank" && selectedLocId === "london" && sceneId === "real_earth" && !isPhotorealisticCanvasActive && !driveMode)}
+                canViewBeam={Boolean(beamPilot && !isPhotorealisticCanvasActive && !driveMode)}
                 onViewBeam={() => focusCivilBeamRef.current?.()} />
 
               <div className="card">

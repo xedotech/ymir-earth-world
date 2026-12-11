@@ -4,6 +4,7 @@ import type { DistrictSceneController } from "./realDistrictScene";
 
 export interface CivilBeamState {
   locationId: string;
+  districtId: string | null;
   revision: string;
   heightM: number;
   result: null | {
@@ -19,6 +20,11 @@ export const THICKNESS_M = 0.025;
 export const DEFAULT_HEIGHT_M = 0.12;
 export const DEFLECTION_GAIN = 100;
 const ELEVATION_M = 1.35;
+
+export const BEAM_PILOTS: Readonly<Record<string, { locationId: string; label: string }>> = {
+  london_southbank: { locationId: "london", label: "London South Bank" },
+  lagos_victoria_island: { locationId: "lagos", label: "Lagos Victoria Island" },
+};
 
 export function beamRevision(locationId: string, heightM: number) {
   return `beam-v1:${locationId}:h${Math.round(heightM * 1000)}mm`;
@@ -46,13 +52,30 @@ export function bindBeamResult(
 export function createCivilBeam(scene: THREE.Scene, district: DistrictSceneController, host: HTMLElement) {
   const group = new THREE.Group();
   group.name = "District test beam (synthetic object)";
-  scene.add(group);
   const start = district.getDefaultWalkStart();
   const dir = start.look.clone().sub(start.pos).setY(0).normalize();
   if (dir.lengthSq() === 0) dir.set(0, 0, 1);
   const sideways = new THREE.Vector3(dir.z, 0, -dir.x);
-  const origin = start.pos.clone().addScaledVector(dir, 4).addScaledVector(sideways, 0.8);
-  origin.y = district.sampleWalkFloorY(origin.x, origin.z);
+  // Find a locally clear spot in this district's metre frame. Check the
+  // approach and the complete beam span against the existing walk geometry.
+  let origin: THREE.Vector3 | undefined;
+  const open = (p: THREE.Vector3) => {
+    const [x, z] = district.resolveWalkCollision(p.x, p.z, start.pos.x, start.pos.z);
+    return Math.hypot(p.x - x, p.z - z) <= 0.01;
+  };
+  for (const [forward, offset] of [[4, 0.8], [4, -1.4], [3, 0], [2.5, -1], [2.5, 0.5]]) {
+    const p = start.pos.clone().addScaledVector(dir, forward).addScaledVector(sideways, offset);
+    const check = [p.clone().lerp(start.pos, 0.5), p.clone().addScaledVector(sideways, -0.18), p,
+      p.clone().addScaledVector(sideways, LENGTH_M / 2), p.clone().addScaledVector(sideways, LENGTH_M)];
+    if (!check.every(open)) continue;
+    const floor = check.slice(1).map(v => district.sampleTerrainY(v.x, v.z));
+    if (!floor.every(Number.isFinite) || Math.max(...floor) - Math.min(...floor) > 0.2) continue;
+    p.y = district.sampleTerrainY(p.x, p.z) + 0.12;
+    origin = p;
+    break;
+  }
+  if (!origin) return null;
+  scene.add(group);
   group.position.copy(origin);
   group.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), sideways);
 
@@ -70,6 +93,8 @@ export function createCivilBeam(scene: THREE.Scene, district: DistrictSceneContr
     delete host.dataset.civilMeshRun;
     delete host.dataset.civilMeshCurveTipM;
     delete host.dataset.civilMeshContext;
+    delete host.dataset.civilMeshDistrict;
+    delete host.dataset.civilMeshOriginM;
   }
   function apply(state: CivilBeamState | null) {
     clear();
@@ -87,6 +112,8 @@ export function createCivilBeam(scene: THREE.Scene, district: DistrictSceneContr
     };
     group.add(stand, base);
     host.dataset.civilMeshRevision = state.revision;
+    host.dataset.civilMeshDistrict = state.districtId || "";
+    host.dataset.civilMeshOriginM = group.position.toArray().join(",");
     // Diagnostics are from constructed scene geometry, not the UI input.
     host.dataset.civilMeshHeightMm = String(Math.round(base.geometry.parameters.height * 1000));
     if (result) {

@@ -739,9 +739,9 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
           civilBeamScene = null;
           return;
         }
-        if (!districtCtrl) return;
+        if (!districtCtrl || next.districtId !== activeTwin.district_id) return;
         civilBeamScene ??= createCivilBeam(scene, districtCtrl, el);
-        civilBeamScene.apply(next);
+        civilBeamScene?.apply(next);
       };
       if (focusCivilBeamRef) focusCivilBeamRef.current = () => {
         if (!civilBeamScene || !districtCtrl || stateRef.current.driveMode) return;

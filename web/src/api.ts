@@ -209,6 +209,15 @@ export const api = {
     jsonReq<Claim[]>(`/api/ledger/claims?limit=${limit}${domain ? `&domain=${encodeURIComponent(domain)}` : ""}`),
   countClaims: () => jsonReq<{ total_claims: number }>("/api/ledger/count"),
   getClaim: (claimId: string) => jsonReq<Record<string, unknown>>(`/api/ledger/claims/${encodeURIComponent(claimId)}`),
+  batteryReferenceComparison: () =>
+    jsonReq<{
+      full_pack_status: "not_comparable";
+      all_after_baseline: {
+        count: number;
+        quadratic: { mae_percentage_points: number; max_error_percentage_points: number };
+        no_fade: { mae_percentage_points: number; max_error_percentage_points: number };
+      };
+    }>("/api/evidence/comparison/nasa-ames-b0005-v1"),
   realityGaps: () => jsonReq<RealityGapEntry[]>("/api/reality-gap"),
   discoveryCatalog: () => jsonReq<Record<string, unknown>>("/api/discovery/catalog"),
   synthesize: (reactants: Record<string, number>, products: Record<string, number>, temperature_K: number) =>

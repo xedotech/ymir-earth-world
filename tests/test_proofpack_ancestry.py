@@ -53,10 +53,10 @@ class ProofPackAncestryTests(unittest.TestCase):
         with closing(sqlite3.connect(self.server.LEDGER.db_path)) as conn, conn:
             return conn.execute(statement).fetchall()
 
-    def chain(self, re: float, *, expected: int = 200):
+    def chain(self, re: float, *, expected: int = 200, location_id: str = "lagos"):
         response = self.client.post("/api/world/coupled-run", json={
             "chain_id": "cfd_to_fea_reliability",
-            "location_id": "lagos",
+            "location_id": location_id,
             "spec_overrides": {"reynolds_number": re},
         })
         self.assertEqual(response.status_code, expected, response.text)
@@ -76,6 +76,23 @@ class ProofPackAncestryTests(unittest.TestCase):
         response = self.client.post("/api/proofpack/verify", json=bundle)
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
+
+    def test_same_beam_physics_different_district_context(self):
+        ids = {}
+        for location_id in ("london", "lagos", "london"):
+            result = self.chain(100, location_id=location_id)
+            self.assertEqual(result["location_id"], location_id)
+            step = self.fea(result)
+            run_id, context_id = step["run_id"], step["context_id"]
+            context = self.client.get(f"/api/world/coupled-context/{context_id}")
+            self.assertEqual(context.status_code, 200)
+            self.assertEqual(context.json()["context"]["location_id"], location_id)
+            proof = self.export(run_id, context_id)
+            self.assertEqual(proof["ancestry"]["records"][-1]["context"]["location_id"], location_id)
+            self.assertTrue(self.verify(proof)["verified"])
+            self.assertEqual(ids.setdefault(location_id, (run_id, context_id)), (run_id, context_id))
+        self.assertEqual(ids["london"][0], ids["lagos"][0])
+        self.assertNotEqual(ids["london"][1], ids["lagos"][1])
 
     def test_twenty_occurrences_preserve_distinct_ancestry_without_changing_numerical_identity(self):
         identities = {}

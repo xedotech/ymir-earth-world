@@ -313,6 +313,7 @@ def run_coupled_world_chain(
         "chain_id": chain_id,
         "chain_name": COUPLED_CHAINS[chain_id]["name"],
         "location": loc.name,
+        "location_id": loc.location_id,
         "nodes_executed": len(steps),
         "ancestry_status": "recorded" if g.contexts else "not_recorded",
         "steps": steps,

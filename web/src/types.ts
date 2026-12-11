@@ -437,6 +437,7 @@ export interface CoupledRunResult {
   chain_id: string;
   chain_name: string;
   location: string;
+  location_id?: string;
   nodes_executed: number;
   ancestry_status?: string;
   results: Record<string, PackRunResult>;
@@ -469,6 +470,7 @@ export interface CoupledContextResponse {
   context_id: string;
   context: {
     chain_id: string;
+    location_id?: string;
     node_id: string;
     run_id: string;
     bindings: CoupledBinding[];

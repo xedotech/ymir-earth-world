@@ -1,7 +1,9 @@
 """Run with an isolated working directory and YMIR_DATABASE_URL empty."""
 import hashlib
+import json
 import os
 import sqlite3
+import statistics
 import tempfile
 import unittest
 from pathlib import Path
@@ -55,6 +57,40 @@ class PublicReferenceTest(unittest.TestCase):
         self.assertAlmostEqual(1.8564874208181574, rows[0]["capacity_Ah"], places=13)
         self.assertAlmostEqual(1.323872422244268, rows[149]["capacity_Ah"], places=13)
         self.assertEqual(before, self.counts())
+
+    def test_measured_comparison_is_read_only_and_uses_elapsed_ordinals(self):
+        before = self.counts()
+        response = self.client.get("/api/evidence/comparison/nasa-ames-b0005-v1")
+        self.assertEqual(response.status_code, 200)
+        p = response.json()
+        self.assertEqual(p["full_pack_status"], "not_comparable")
+        self.assertFalse(p["calibrates_any_model"])
+        self.assertFalse(p["independent_model_holdout"])
+        self.assertIsNone(p["measurement_uncertainty_ah"])
+        self.assertEqual(p["all_after_baseline"]["count"], 167)
+        self.assertEqual(p["late_segment"]["start_discharge"], 121)
+        self.assertEqual(p["late_segment"]["count"], 48)
+        self.assertAlmostEqual(p["rows"][0]["observed_pct"], 100.0)
+        self.assertAlmostEqual(p["rows"][1]["quadratic_pct"], 99.89)
+        self.assertAlmostEqual(p["rows"][-1]["observed_pct"], 71.37561578838874, places=8)
+        raw = json.loads(self.ref._reference_bytes())["observations"]
+        errors = [
+            abs(round(100 - .112 * i - .00034 * i * i, 2) - 100 * r["capacity_Ah"] / raw[0]["capacity_Ah"])
+            for i, r in enumerate(raw) if i != 0
+        ]
+        self.assertAlmostEqual(p["all_after_baseline"]["quadratic"]["mae_percentage_points"],
+                               statistics.mean(errors), places=12)
+        self.assertAlmostEqual(p["late_segment"]["quadratic"]["max_error_percentage_points"],
+                               max(errors[-48:]), places=12)
+        self.assertEqual(before, self.counts())
+
+    def test_comparison_rejects_mismatched_temperature(self):
+        ref = self.ref.public_reference("nasa-ames-b0005-v1")
+        ref["reference"]["observations"][20]["ambient_C"] = 42
+        with patch.object(self.ref, "public_reference", return_value=ref):
+            result = self.client.get("/api/evidence/comparison/nasa-ames-b0005-v1")
+        self.assertEqual(result.status_code, 503)
+        self.assertNotIn("rows", result.json())
 
     def test_unknown_is_not_a_synthetic_fallback(self):
         response = self.client.get("/api/evidence/reference/not-observed")
