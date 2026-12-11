@@ -48,6 +48,7 @@ import { ClaimDrawer } from "./components/ClaimDrawer";
 import { CoupledCivilDemo } from "./components/CoupledCivilDemo";
 import { BEAM_PILOTS, type CivilBeamState } from "./components/civilBeam";
 import { FieldHeatmap2D, MiniLineChart, WaferDieMap } from "./components/MiniChart";
+import { matchesFieldInputs, RecordedField } from "./components/RecordedField";
 import {
   DEFAULT_GOOGLE_3D_TILES_ASSET_ID,
   isLocalhostOrigin,
@@ -531,6 +532,7 @@ export const App: React.FC = () => {
             dielectric_eps_r: emEpsR,
           });
           if (mySeq !== reqSeqRef.current) return;
+          if (!matchesFieldInputs(res, emFreqGHz, emEpsR)) throw new Error("Solver response did not match the selected field inputs.");
           setActiveResult(res);
         } else {
           const res = await api.runPack("aerodynamics_thermo", {
@@ -1313,6 +1315,14 @@ export const App: React.FC = () => {
 
   const showEnergyWidgets = sceneId === "microgrid" && activeResult?.pack_id === "battery_electrochem";
   const resultOrigin = originOf(activeResult);
+  const discardEditedFieldResult = () => {
+    // Invalidate an in-flight response as well as any visible result.
+    ++reqSeqRef.current;
+    setActiveResult(null);
+    setBusy(false);
+    setErrorMsg("");
+  };
+
   const showQuotePanel = leftTab === "quote" && quoteResult !== null;
   const energyBaseline = energyCamp?.baseline as Record<string, unknown> | undefined;
   const energyEcon = energyBaseline?.economics as PackRunResult | undefined;
@@ -2422,12 +2432,12 @@ export const App: React.FC = () => {
                     ) : (
                       <>
                         <div className="control-row">
-                          <div className="control-label"><span>Carrier Frequency</span><strong>{emFreqGHz} GHz</strong></div>
-                          <input type="range" min={0.4} max={40} step={0.4} value={emFreqGHz} onChange={(e) => setEmFreqGHz(Number(e.target.value))} />
+                          <div className="control-label"><span>RF carrier frequency</span><strong>{emFreqGHz} GHz</strong></div>
+                          <input type="range" min={0.4} max={40} step={0.4} value={emFreqGHz} aria-label="RF carrier frequency" onChange={(e) => { discardEditedFieldResult(); setEmFreqGHz(Number(e.target.value)); }} />
                         </div>
                         <div className="control-row">
                           <div className="control-label"><span>Dielectric Slab ε_r</span><strong>{emEpsR}</strong></div>
-                          <input type="range" min={1.2} max={16} step={0.2} value={emEpsR} onChange={(e) => setEmEpsR(Number(e.target.value))} />
+                          <input type="range" min={1.2} max={16} step={0.2} value={emEpsR} aria-label="Dielectric permittivity" onChange={(e) => { discardEditedFieldResult(); setEmEpsR(Number(e.target.value)); }} />
                         </div>
                       </>
                     )}
@@ -3047,14 +3057,10 @@ export const App: React.FC = () => {
                 />
               )}
 
-              {activeResult.pack_id === "electromagnetics" && Array.isArray(activeResult.series.fdtd_z_cells) && (
-                <MiniLineChart
-                  title="1D Maxwell FDTD Electric Field E_z (Dielectric Slab)"
-                  xData={activeResult.series.fdtd_z_cells as number[]}
-                  series={[{ label: "E_z", values: activeResult.series.fdtd_ez_final as number[], color: "#d48a28" }]}
-                  xLabel="cell"
-                  yUnit="V/m"
-                />
+              {activeResult.pack_id === "electromagnetics" &&
+                (sceneId !== "wind_tunnel" || (aeroSub === "em" &&
+                  matchesFieldInputs(activeResult, emFreqGHz, emEpsR))) && (
+                  <RecordedField key={activeResult.run_id} report={activeResult} />
               )}
 
               {activeResult.pack_id === "biology_biophysics" && Array.isArray(activeResult.series.hh_time_ms) && (
