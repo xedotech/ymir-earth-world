@@ -98,3 +98,65 @@ def test_http_preserves_version_coverage_and_budget(monkeypatch):
     oversized = client.get(base + "/window", params=query)
     assert oversized.status_code == 413
     assert oversized.json() == {"detail": {"reason": "window_budget_exceeded", "suggested_ring": 0}}
+
+
+def _apply_changes(base, update):
+    if "changes" not in update:
+        return update
+    for layer in tiles._LAYERS:
+        diff = update["changes"][layer]
+        repeated = {f["id"] for f in base[layer]}
+        removed = set(diff["remove"])
+        assert removed <= repeated
+        rows = [f for f in base[layer] if f["id"] not in removed]
+        for index, value in diff["insert"]:
+            assert value["id"] not in repeated
+            rows.insert(index, value)
+        update[layer] = rows
+    del update["base"]
+    del update["changes"]
+    return update
+
+
+@pytest.mark.parametrize("district", sorted(tiles._DISTRICTS))
+def test_delta_roundtrip_for_moves_and_jumps(district):
+    info = tiles.district_tile_manifest(district)
+    v = info["version"]
+    west, north, east, south = info["tile_extent_inclusive_xz"]
+    path = [(0, 0, 1), (1, 0, 1), (1, -1, 1), (0, 0, 1),
+            (west, north, 0), (east, south, 1), (0, 0, 0), (0, 0, 1)]
+    used_delta = False
+    for (bx, bz, br), (x, z, ring) in pairwise(path):
+        base = json.loads(tiles.district_tile_window(district, v, bx, bz, br).body)
+        target = tiles.district_tile_window(district, v, x, z, ring)
+        response = tiles.district_tile_delta(
+            district, v, x, z, ring, bx, bz, br, base["membership_sha256"],
+        )
+        assert len(response.body) <= min(info["max_json_bytes"], len(target.body))
+        change = json.loads(response.body)
+        if "changes" in change:
+            assert change["base"]["membership_sha256"] == base["membership_sha256"]
+            used_delta = True
+        assert _apply_changes(base, change) == json.loads(target.body)
+    assert used_delta
+
+
+def test_http_delta_rejects_bad_base_and_distinguishes_missing_target():
+    client = TestClient(app)
+    path = "/api/earth/district-tiles/london_southbank"
+    info = client.get(path + "/manifest").json()
+    v = info["version"]
+    base = client.get(path + "/window", params={"version": v, "x": 0, "z": 0, "ring": 1}).json()
+    params = {"version": v, "x": 1, "z": 0, "ring": 1, "base_x": 0, "base_z": 0,
+              "base_ring": 1, "base_membership": base["membership_sha256"]}
+    good = client.get(path + "/delta", params=params)
+    assert good.status_code == 200
+    assert "changes" in good.json()
+    assert client.get(path + "/delta", params={**params, "base_membership": "0" * 64}).json() == {
+        "detail": {"reason": "base_membership_changed"}
+    }
+    assert client.get(path + "/delta", params={**params, "base_x": 999}).json() == {
+        "detail": {"reason": "base_window_unknown"}
+    }
+    assert client.get(path + "/delta", params={**params, "x": 999}).status_code == 404
+    assert client.get(path + "/delta", params={**params, "version": "0" * 64}).status_code == 409

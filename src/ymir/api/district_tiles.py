@@ -120,16 +120,31 @@ def district_tile_manifest(district: str) -> dict[str, Any]:
     return info
 
 
-@router.get("/{district}/window", response_model=None)
-def district_tile_window(
-    district: str, version: Version, x: TileCoord, z: TileCoord, ring: Ring = 0
-) -> Response:
-    info, snap, index = _index(district)
+def _assert_version(info: dict, version: str) -> None:
     if version != info["version"]:
         raise HTTPException(
             status_code=409,
             detail={"reason": "snapshot_version_changed", "current_version": info["version"]},
         )
+
+
+def _json(data: Any) -> bytes:
+    return json.dumps(data, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
+
+
+def _membership(window: dict) -> str:
+    ids = [
+        window["schema"],
+        window["district_id"],
+        window["version"],
+        window["center_xz"],
+        window["ring"],
+        *[[row["id"] for row in window[layer]] for layer in _LAYERS],
+    ]
+    return hashlib.sha256(_json(ids)).hexdigest()
+
+
+def _window(info: dict, snap: dict, index: dict, x: int, z: int, ring: int) -> dict:
     west, north, east, south = info["tile_extent_inclusive_xz"]
     if not (west <= x <= east and north <= z <= south):
         raise HTTPException(status_code=404, detail={"reason": "outside_snapshot_extent"})
@@ -148,23 +163,89 @@ def district_tile_window(
                 coverage = "outside_snapshot_extent"
             tiles.append({"xz": [tx, tz], "coverage": coverage})
 
+    ordered = sorted(keys)
     result = {
         "schema": _SCHEMA,
-        "district_id": district,
-        "version": version,
+        "district_id": info["district_id"],
+        "version": info["version"],
         "coverage": "partial_curated_snapshot",
         "center_xz": [x, z],
         "ring": ring,
         "tiles": tiles,
-        # Source order per layer remains stable. A boundary-spanning object occurs
-        # once in the returned window; the same source ID and shape recur elsewhere.
-        "buildings": [snap["buildings"][i] for k, i in sorted(keys) if k == "buildings"],
-        "roads_typed": [snap["roads_typed"][i] for k, i in sorted(keys) if k == "roads_typed"],
+        **{layer: [snap[layer][i] for k, i in ordered if k == layer] for layer in _LAYERS},
     }
-    raw = json.dumps(result, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
+    result["membership_sha256"] = _membership(result)
+    return result
+
+
+def _bounded_bytes(data: dict) -> bytes:
+    raw = _json(data)
     if len(raw) > _LIMIT_BYTES:
         raise HTTPException(
             status_code=413,
-            detail={"reason": "window_budget_exceeded", "suggested_ring": 0 if ring else None},
+            detail={
+                "reason": "window_budget_exceeded",
+                "suggested_ring": 0 if data["ring"] else None,
+            },
         )
+    return raw
+
+
+@router.get("/{district}/window", response_model=None)
+def district_tile_window(
+    district: str, version: Version, x: TileCoord, z: TileCoord, ring: Ring = 0
+) -> Response:
+    info, snap, index = _index(district)
+    _assert_version(info, version)
+    raw = _bounded_bytes(_window(info, snap, index, x, z, ring))
     return Response(content=raw, media_type="application/json")
+
+
+@router.get("/{district}/delta", response_model=None)
+def district_tile_delta(
+    district: str,
+    version: Version,
+    x: TileCoord,
+    z: TileCoord,
+    ring: Ring,
+    base_x: TileCoord,
+    base_z: TileCoord,
+    base_ring: Ring,
+    base_membership: Version,
+) -> Response:
+    info, snap, index = _index(district)
+    _assert_version(info, version)
+    target = _window(info, snap, index, x, z, ring)
+    raw_full = _bounded_bytes(target)
+    try:
+        base = _window(info, snap, index, base_x, base_z, base_ring)
+    except HTTPException as error:
+        if error.status_code != 404:
+            raise
+        raise HTTPException(status_code=409, detail={"reason": "base_window_unknown"}) from error
+    if base_membership != base["membership_sha256"]:
+        raise HTTPException(status_code=409, detail={"reason": "base_membership_changed"})
+    # A delta starts from the exact last complete window, not an arbitrary list of
+    # cached IDs. Version binds IDs to original records and layer order.
+    changes = {}
+    for layer in _LAYERS:
+        prior_ids = {row["id"] for row in base[layer]}
+        next_ids = {row["id"] for row in target[layer]}
+        changes[layer] = {
+            "remove": [row["id"] for row in base[layer] if row["id"] not in next_ids],
+            "insert": [
+                [i, row] for i, row in enumerate(target[layer]) if row["id"] not in prior_ids
+            ],
+        }
+    update = {
+        **{k: v for k, v in target.items() if k not in _LAYERS},
+        "base": {
+            "center_xz": base["center_xz"],
+            "ring": base_ring,
+            "membership_sha256": base_membership,
+        },
+        "changes": changes,
+    }
+    raw_delta = _json(update)
+    # Falling back to a full target is cheaper for distant jumps or sparse tiles.
+    return Response(content=min((raw_full, raw_delta), key=len), media_type="application/json")
