@@ -4,7 +4,7 @@ From the full lab, choose a curated Real District and open **Open streamed geome
 
 The preview draws snapshot-local building silhouettes and road ribbons using the snapshot's widths on flat ground. Buttons and arrow keys move the viewing focus by one 96 m cell; drag to orbit and scroll or pinch to zoom. The active 3×3 neighborhood is loaded from the same versioned geometry API tested in DISTRICT_DELTAS.md. Buildings can be picked on the canvas or in the accessible list; the inspector displays the original source ID and height. A building still present after a move retains its WebGL object and selection. Departing meshes are disposed; one canvas owns the preview. An unsupported footprint is skipped rather than filled with an invented shape. Unavailable cells are labeled and the extent edge cannot be crossed.
 
-Attribution and snapshot identity are shown beside the viewport. Geometry that crosses a cell edge is not clipped or silently duplicated. The coverage grid is about source records, not land use or navigability; geometry may extend beyond a tile. The mode does not load a full site twin for its rendering. It is not a photorealistic viewer, walking or driving mode, terrain model, physics result, or field-validation claim. Synthetic solver demos are still available separately in the full lab.
+Attribution and snapshot identity are shown beside the viewport. Geometry that crosses a cell edge is not clipped or silently duplicated. The coverage grid is about source records, not land use or navigability; geometry may extend beyond a tile. The mode does not load a full site twin for its rendering. It is not a photorealistic viewer, full pedestrian or driving simulation, terrain model, physics result, or field-validation claim. Synthetic solver demos are still available separately in the full lab.
 
 ## Verification
 
@@ -21,7 +21,16 @@ The camera uses the existing local metre frame, 1.7 m above the flat placeholder
 ground, and moves at up to 8 m/s (no frame advances more than 0.4 m).
 At a cell boundary it holds position while the next window verifies and loads;
 a failed load leaves the last verified geometry visible. Empty or outside cells
-block camera travel; these are coverage bounds, not physical barriers. Buildings
-are inspectable source meshes, not collision objects. The camera can pass
-through them and may start within one. This is neither pedestrian simulation
-nor measured ground clearance.
+block camera travel; these are coverage bounds, not physical barriers. The
+camera checks the actual rendered building triangles at eye height along each
+step, with 0.18 m lookahead; it does not use tile or building boxes as walls.
+A cell center inside a rendered building cannot start first-person view. A
+new window that encloses the current camera returns to orbit. The check is
+a point-camera guard, not a body radius, doorway detector, or guarantee
+against visual clipping. Missing and skipped shapes are not obstacles. This
+is neither pedestrian simulation nor measured ground clearance.
+
+The browser smoke compares two actual walls in Lagos and San Francisco
+against independently computed source-polygon edge crossings, tests unobstructed
+movement and retreat, checks an obstructed San Francisco spawn, and retains
+the London cross-cell pause and resume test.

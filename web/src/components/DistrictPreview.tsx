@@ -105,13 +105,22 @@ export default function DistrictPreview({ initialDistrict }: { initialDistrict: 
     focused.current = target;
     busy.current = true;
     failed.current = null;
+    if (!walkPosition.current) setWalkNotice("");
     setPending(target);
     setError("");
     try {
       const w = await useLoader.load(target[0], target[1], 1);
       if (!w || generation.current !== ticket) return;
       committed.current = w;
-      const status = scene.current?.apply(w, m.tile_size_m);
+      const renderer = scene.current;
+      const status = renderer?.apply(w, m.tile_size_m);
+      if (walkPosition.current && renderer?.insideRenderedBuilding(walkPosition.current)) {
+        walkPosition.current = null;
+        keys.current.clear();
+        renderer.setFirstPerson(null);
+        setWalking(false);
+        setWalkNotice("The new geometry covers the camera position. Returned to orbit.");
+      }
       if (status) {
         setView({ w, ...status });
         choose(selection.current);
@@ -188,9 +197,16 @@ export default function DistrictPreview({ initialDistrict }: { initialDistrict: 
       const w = committed.current;
       if (!manifest || !w || busy.current || failed.current ||
         tileAt(w, w.center_xz) !== "partial_curated_snapshot") return;
-      walkPosition.current = [(w.center_xz[0] + .5) * manifest.tile_size_m,
+      const start: XZ = [(w.center_xz[0] + .5) * manifest.tile_size_m,
         (w.center_xz[1] + .5) * manifest.tile_size_m];
-      scene.current?.setFirstPerson(walkPosition.current);
+      const renderer = scene.current;
+      if (!renderer?.canStartWalk(start)) {
+        setWalkNotice("This cell’s center is obstructed in the preview. Try another cell.");
+        return;
+      }
+      setWalkNotice("");
+      walkPosition.current = start;
+      renderer.setFirstPerson(start);
       setWalking(true);
       mount.current?.focus();
     }
@@ -239,6 +255,10 @@ export default function DistrictPreview({ initialDistrict }: { initialDistrict: 
         // On resume the next frame still advances at most 0.4 m.
         void move(manifest, cell);
         show("Waiting for the next cell…");
+        return;
+      }
+      if (renderer.blockedWalk(p,next)) {
+        show("A rendered wall blocks the camera.");
         return;
       }
       walkPosition.current = next;
@@ -340,8 +360,8 @@ export default function DistrictPreview({ initialDistrict }: { initialDistrict: 
                 tileAt(view.w, view.w.center_xz) !== "partial_curated_snapshot")}>
               {walking ? "Return to orbit" : "First-person view"}
             </button>
-            {walking && <div className="yp-status" role="status" data-testid="preview-walk-status">
-              {walkNotice || "Keyboard required. Eye-level camera only; no collision."}
+            {(walking || walkNotice) && <div className="yp-status" role="status" data-testid="preview-walk-status">
+              {walkNotice || "Keyboard required. The eye-level camera stops at rendered walls."}
             </div>}
             <div className="yp-status" role="status" data-testid="preview-status">
               {pending ? `Loading cell ${pending.join(", ")}…` : view ? `${view.buildings} buildings · ${view.roads} roads loaded` : "Geometry not loaded"}
@@ -377,7 +397,7 @@ export default function DistrictPreview({ initialDistrict }: { initialDistrict: 
           </div>
           <div className="yp-panel-section yp-limit">
             <strong>Geometry preview only</strong>
-            <p>Flat roofs on level ground. No terrain, interiors, walking collision or physics here. Missing records don’t mean empty land.</p>
+            <p>Flat roofs on level ground. The camera stops at rendered walls only. No terrain, interiors, surveyed clearance or pedestrian physics. Missing records don’t mean empty land.</p>
             {manifest && <p className="yp-source">{manifest.attribution}<br />
               {manifest.snapshot_utc ? `${manifest.snapshot_utc.slice(0,10)} · ` : ""}
               Snapshot {manifest.version.slice(0,10)}</p>}

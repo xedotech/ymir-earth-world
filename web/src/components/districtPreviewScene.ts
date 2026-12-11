@@ -5,6 +5,8 @@ import type { DistrictGeometryWindow } from "../districtWindows";
 type Feature = DistrictGeometryWindow["buildings"][number];
 type XZ = readonly [number, number];
 type Resource = { mesh: THREE.Mesh<THREE.BufferGeometry, THREE.Material>; serial: number };
+const EYE_Y = 1.7;
+const LOOKAHEAD = .18; // Metres along the direction of travel, not a body radius.
 export type PreviewSelection = Readonly<{ id: string; serial: number }>;
 
 function points(value: unknown): XZ[] {
@@ -132,6 +134,7 @@ export class DistrictPreviewScene {
   #press: XZ | null = null;
   #drag: XZ | null = null;
   #firstPerson = false;
+  readonly #walkRay = new THREE.Raycaster();
   #yaw = 0;
   #pitch = 0;
 
@@ -211,9 +214,52 @@ export class DistrictPreviewScene {
     return [forward * Math.sin(this.#yaw) + right * Math.cos(this.#yaw),
       -forward * Math.cos(this.#yaw) + right * Math.sin(this.#yaw)];
   }
+  // Read the same accepted Float32 meshes the preview draws. Roads and hidden
+  // or invalid footprints are never barriers. The result is not survey evidence.
+  blockedWalk([x,z]: XZ, [nx,nz]: XZ): boolean {
+    const length = Math.hypot(nx-x,nz-z);
+    if (!length) return false;
+    const dx = (nx-x)/length, dz = (nz-z)/length;
+    const endX = nx + dx*LOOKAHEAD, endZ = nz + dz*LOOKAHEAD;
+    const ray = this.#walkRay;
+    ray.ray.origin.set(x,EYE_Y,z);
+    ray.ray.direction.set(dx,0,dz);
+    ray.near = 0;
+    ray.far = length + LOOKAHEAD;
+    for (const [key,{mesh}] of this.#objects) {
+      if (!key.startsWith("b:")) continue;
+      const box = mesh.geometry.boundingBox;
+      if (!box || box.max.y < EYE_Y || box.min.y > EYE_Y ||
+          box.max.x < Math.min(x,endX) || box.min.x > Math.max(x,endX) ||
+          box.max.z < Math.min(z,endZ) || box.min.z > Math.max(z,endZ)) continue;
+      if (ray.intersectObject(mesh,false).length) return true;
+    }
+    return false;
+  }
+  insideRenderedBuilding([x,z]: XZ): boolean {
+    const ray = this.#walkRay;
+    ray.ray.origin.set(x,EYE_Y,z);
+    ray.ray.direction.set(0,1,0);
+    ray.near = 0;
+    ray.far = Infinity;
+    for (const [key,{mesh}] of this.#objects) {
+      if (!key.startsWith("b:")) continue;
+      const box = mesh.geometry.boundingBox;
+      if (!box || box.max.y < EYE_Y || box.min.y > EYE_Y ||
+          x < box.min.x || x > box.max.x || z < box.min.z || z > box.max.z) continue;
+      if (ray.intersectObject(mesh,false).length) return true;
+    }
+    return false;
+  }
+  canStartWalk([x,z]: XZ): boolean {
+    if (this.insideRenderedBuilding([x,z])) return false;
+    // Check a small cardinal guard against spawning exactly on a rendered wall.
+    return !([[x+.001,z],[x-.001,z],[x,z+.001],[x,z-.001]] as XZ[])
+      .some(to => this.blockedWalk([x,z],to));
+  }
   walkAt([x, z]: XZ) {
     if (!this.#firstPerson) return;
-    this.#camera.position.set(x, 1.7, z);
+    this.#camera.position.set(x, EYE_Y, z);
     this.#renderer.domElement.dataset.cameraXZ = `${x.toFixed(3)},${z.toFixed(3)}`;
     this.#orient();
   }
@@ -273,6 +319,7 @@ export class DistrictPreviewScene {
         if (this.#objects.has(key) || this.#skipped.has(key)) continue;
         const geometry = isBuilding ? buildingGeometry(row) : roadGeometry(row);
         if (!geometry) { this.#skipped.add(key); continue; }
+        if (isBuilding) geometry.computeBoundingBox();
         const mesh = new THREE.Mesh(geometry, isBuilding ? this.#building : this.#road);
         mesh.userData.featureId = row.id;
         this.#layers.add(mesh);

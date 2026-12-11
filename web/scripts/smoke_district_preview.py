@@ -15,6 +15,25 @@ from playwright.sync_api import expect, sync_playwright
 ROOT = Path(__file__).resolve().parents[1]
 LONDON = "london_southbank"
 LAGOS = "lagos_victoria_island"
+SF = "sf_embarcadero"
+
+
+def first_edge(window, axis, sign):
+    """Independent analytic line/polygon edge intersection in source coordinates."""
+    hits = []
+    transverse = 1 - axis
+    for feature in window["buildings"]:
+        if not feature.get("min_height_m", 0) < 1.7 < feature["height_m"]:
+            continue
+        polygon = feature["polygon_m"]
+        for a, b in zip(polygon, polygon[1:] + polygon[:1]):
+            if (a[transverse] > 48) == (b[transverse] > 48):
+                continue
+            x = a[axis] + (48-a[transverse]) * (b[axis]-a[axis]) / (b[transverse]-a[transverse])
+            distance = (x - 48) * sign
+            if distance > 0:
+                hits.append((distance, feature["id"]))
+    return min(hits, default=(float("inf"), None))
 
 
 class Static(SimpleHTTPRequestHandler):
@@ -240,6 +259,53 @@ def main():
         expect(walk.get_by_role("button",name="Move west")).to_be_enabled()
         walk.close()
 
+        wall_results = {}
+        for district, axis, hit_key, clear_key in ((LAGOS, 1, "s", "a"), (SF, 0, "d", "a")):
+            wall = setup({"width":1000, "height":720})
+            actual = oracle(district,0,0)
+            edge, feature = first_edge(actual, axis, 1)
+            assert 20 < edge < 48 and first_edge(actual, 0, -1)[0] > 6
+            wall.goto(origin + "/lab?previewDistrict=" + district, wait_until="domcontentloaded")
+            ws = loaded(wall,district,(0,0))
+            cv = wall.locator(".yp-viewport canvas")
+            assert feature in wall.get_by_test_id("preview-building").locator("option").evaluate_all("o=>o.map(x=>x.value)")
+            wall.get_by_role("button", name="First-person view").click()
+            expect(cv).to_have_attribute("data-camera-x-z","48.000,48.000")
+            wall.keyboard.down(hit_key)
+            expect(wall.get_by_test_id("preview-walk-status")).to_have_text(
+                "A rendered wall blocks the camera.", timeout=40000)
+            stopped = cv.get_attribute("data-camera-x-z")
+            wall.wait_for_timeout(250)
+            expect(cv).to_have_attribute("data-camera-x-z",stopped)
+            wall.keyboard.up(hit_key)
+            coords = tuple(map(float, stopped.split(",")))
+            gap = 48 + edge - coords[axis]
+            assert .178 <= gap <= .583 and coords[1-axis] == 48, (gap,coords)
+            expect(ws).to_have_attribute("data-window","0,0")
+            # Retreat before testing an independently clear point path.
+            wall.keyboard.down("w" if axis == 1 else "a")
+            wall.wait_for_function(
+                "(v)=>Number(document.querySelector('.yp-viewport canvas').dataset.cameraXZ.split(',')[v[0]])<v[1]",
+                arg=[axis,coords[axis]-2])
+            wall.keyboard.up("w" if axis == 1 else "a")
+            wall.keyboard.press("Escape")
+            wall.get_by_role("button", name="First-person view").click()
+            expect(cv).to_have_attribute("data-camera-x-z","48.000,48.000")
+            wall.keyboard.down(clear_key)
+            wall.wait_for_function("Number(document.querySelector('.yp-viewport canvas').dataset.cameraXZ.split(',')[0])<43")
+            wall.keyboard.up(clear_key)
+            wall_results[district] = {"feature":feature,"oracle_distance_m":edge,
+                                      "stopped_xz":coords,"gap_m":gap,"clear_control":True}
+            if district == SF:
+                wall.keyboard.press("Escape")
+                wall.get_by_role("button", name="Move north").click()
+                loaded(wall,SF,(0,-1))
+                wall.get_by_role("button", name="First-person view").click()
+                expect(wall.get_by_test_id("preview-walk-status")).to_contain_text("center is obstructed")
+                expect(cv).not_to_have_attribute("data-camera-x-z", re.compile(".+"))
+                wall_results[district]["obstructed_center_refused"] = True
+            wall.close()
+
         mobile = setup({"width":390, "height":844}, True)
         mobile.goto(origin + "/lab?previewDistrict=" + LAGOS, wait_until="domcontentloaded")
         loaded(mobile,LAGOS,(0,0))
@@ -267,6 +333,7 @@ def main():
         "first_person": {"samples":len(trace), "parked":parked, "last_x":trace[-1][0],
                          "max_step":max(b[0]-a[0] for a,b in zip(trace,trace[1:])),
                          "retained_mesh_instance":True},
+        "rendered_wall_controls":wall_results,
         "late_delivery_outcomes":late_results, "requests":requests,
     },indent=2))
 
