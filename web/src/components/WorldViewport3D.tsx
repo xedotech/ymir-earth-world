@@ -58,7 +58,8 @@ interface WorldViewport3DProps {
   onInspectStation?: (station: InspectableStation) => void;
   onPerfUpdate?: (metrics: PerfMetrics) => void;
   jumpWaypointRef?: React.MutableRefObject<((idx: number) => void) | null>;
-  recordWalkthroughRef?: React.MutableRefObject<((active: boolean) => void) | null>;
+  recordWalkthroughRef?: React.MutableRefObject<((active: boolean) => boolean) | null>;
+  onRecordingEnded?: () => void;
   customModelUrl?: string | null;
   exportGlbRef?: React.MutableRefObject<(() => void) | null>;
   onStudioToast?: (msg: string) => void;
@@ -390,6 +391,25 @@ function createCamberedAirfoilMesh(): THREE.Mesh {
   return mesh;
 }
 
+// These resources are allocated by this GLTFLoader and are not shared with a district.
+function disposeImportedModels(root: THREE.Object3D) {
+  const resources = new Set<{ dispose: () => void }>();
+  root.traverse((obj) => {
+    if (obj instanceof THREE.SkinnedMesh) resources.add(obj.skeleton);
+    if (!(obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.Points)) return;
+    resources.add(obj.geometry);
+    const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (const material of materials) {
+      resources.add(material);
+      for (const value of Object.values(material)) {
+        if (value instanceof THREE.Texture) resources.add(value);
+      }
+    }
+  });
+  resources.forEach((resource) => resource.dispose());
+  root.clear();
+}
+
 export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
   sceneId,
   locations,
@@ -419,6 +439,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
   onPerfUpdate,
   jumpWaypointRef,
   recordWalkthroughRef,
+  onRecordingEnded,
   customModelUrl = null,
   exportGlbRef,
   onStudioToast,
@@ -432,6 +453,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
   onTriggerBuildingEquipment,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
+  const districtRendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const customGroupRef = useRef<THREE.Group | null>(null);
   const districtRef = useRef<DistrictSceneController | null>(null);
   const applyCivilBeamRef = useRef<((state: CivilBeamState | null) => void) | null>(null);
@@ -519,23 +541,23 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
 
     const isDistrict = sceneId === "real_earth";
     const outdoorCampus = sceneId === "microgrid" || isDistrict;
-    const renderer = new THREE.WebGLRenderer({
+    const renderer = (isDistrict ? districtRendererRef.current : null) ?? new THREE.WebGLRenderer({
       antialias: true,
       powerPreference: "high-performance",
     });
+    if (isDistrict) districtRendererRef.current = renderer;
     const maxDistrictDpr = Math.min(window.devicePixelRatio || 1, 0.92);
     let currentDpr = isDistrict ? maxDistrictDpr : Math.min(window.devicePixelRatio || 1, 2);
     renderer.setPixelRatio(currentDpr);
     renderer.setSize(el.clientWidth, el.clientHeight);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = isDistrict ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
-    if (isDistrict) {
-      renderer.shadowMap.autoUpdate = false;
-    }
+    renderer.shadowMap.autoUpdate = !isDistrict;
+    renderer.shadowMap.needsUpdate = isDistrict;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = isDistrict ? 1.05 : outdoorCampus ? 1.02 : 1.15;
-    el.innerHTML = "";
-    el.appendChild(renderer.domElement);
+    if (renderer.domElement.parentNode !== el) el.appendChild(renderer.domElement);
+    renderer.domElement.style.visibility = "";
 
     // Query actual GPU renderer string for honest hardware FPS telemetry
     const gl = renderer.getContext();
@@ -1386,13 +1408,16 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
 
     // In-Browser Continuous Walkthrough WebM Video Recorder (canvas.captureStream + MediaRecorder)
     let mediaRecorder: MediaRecorder | null = null;
+    let recordingStream: MediaStream | null = null;
     let recordedChunks: Blob[] = [];
     let lastRecordingBase64: string | null = null;
-    let stopResolve: ((b64: string | null) => void) | null = null;
+    let finishedRecording: Promise<string | null> = Promise.resolve(null);
     const startWebmRecording = (autoDownload: boolean): boolean => {
       try {
         if (mediaRecorder && mediaRecorder.state === "recording") return true;
+        if (recordingStream) return false;
         const stream = renderer.domElement.captureStream(24);
+        recordingStream = stream;
         const mime = MediaRecorder.isTypeSupported("video/webm;codecs=vp8")
           ? "video/webm;codecs=vp8"
           : MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
@@ -1401,22 +1426,23 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         recordedChunks = [];
         lastRecordingBase64 = null;
         mediaRecorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 3_500_000 });
+        let finish!: (data: string | null) => void;
+        finishedRecording = new Promise((resolve) => { finish = resolve; });
         mediaRecorder.ondataavailable = (ev) => {
           if (ev.data && ev.data.size > 0) recordedChunks.push(ev.data);
         };
         mediaRecorder.onstop = () => {
+          stream.getTracks().forEach((track) => track.stop());
           const blob = new Blob(recordedChunks, { type: "video/webm" });
           const reader = new FileReader();
           reader.onloadend = () => {
             const b64 = typeof reader.result === "string" ? reader.result.split(",")[1] || null : null;
+            if (recordingStream === stream) recordingStream = null;
             lastRecordingBase64 = b64;
-            if (stopResolve) {
-              stopResolve(b64);
-              stopResolve = null;
-            }
+            finish(b64);
           };
           reader.readAsDataURL(blob);
-          if (autoDownload) {
+          if (autoDownload && blob.size > 0) {
             const url = URL.createObjectURL(blob);
             const a = document.createElement("a");
             a.href = url;
@@ -1429,32 +1455,27 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         mediaRecorder.start(200);
         return true;
       } catch (err) {
+        recordingStream?.getTracks().forEach((track) => track.stop());
+        recordingStream = null;
+        finishedRecording = Promise.resolve(null);
         stateRef.current.onStudioToast?.(`Recording unavailable: ${String(err)}`);
         return false;
       }
     };
     const stopWebmRecording = (): Promise<string | null> => {
-      if (!mediaRecorder || mediaRecorder.state !== "recording") {
-        return Promise.resolve(lastRecordingBase64);
-      }
-      return new Promise((resolve) => {
-        stopResolve = resolve;
-        try {
-          mediaRecorder?.requestData();
-        } catch {
-          /* ignore */
-        }
-        mediaRecorder?.stop();
-      });
+      // Resolves on finalization, even for repeated calls made while stop is pending.
+      if (mediaRecorder?.state === "recording") mediaRecorder.stop();
+      return finishedRecording;
     };
     if (recordWalkthroughRef) {
       recordWalkthroughRef.current = (active: boolean) => {
         if (active) {
-          startWebmRecording(true);
-          stateRef.current.onStudioToast?.("Recording continuous WebM walkthrough...");
-        } else {
-          void stopWebmRecording();
+          const started = startWebmRecording(true);
+          if (started) stateRef.current.onStudioToast?.("Recording continuous WebM walkthrough...");
+          return started;
         }
+        void stopWebmRecording();
+        return false;
       };
     }
 
@@ -2005,7 +2026,11 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
 
     return () => {
       cancelAnimationFrame(rafId);
-      stopWebmRecording();
+      const hadRecording = recordingStream !== null;
+      void stopWebmRecording();
+      if (hadRecording) onRecordingEnded?.();
+      recordingStream?.getTracks().forEach((track) => track.stop());
+      recordingStream = null;
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("resize", onResize);
@@ -2022,6 +2047,12 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       if (enterBuildingRef) enterBuildingRef.current = null;
       if (recordWalkthroughRef) recordWalkthroughRef.current = null;
       districtCtrl?.dispose();
+      sun.shadow.dispose();
+      if (isDistrict) disposeImportedModels(customGroup);
+      if (starPoints) {
+        starGeo.dispose();
+        (starPoints.material as THREE.PointsMaterial).dispose();
+      }
       weatherGeo.dispose();
       weatherMat.dispose();
       controls.dispose();
@@ -2032,10 +2063,31 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       sky?.dispose();
       environment.dispose();
       pmrem.dispose();
-      renderer.dispose();
-      renderer.domElement.remove();
+      delete wAny.__ymirWorld;
+      if (isDistrict) {
+        renderer.renderLists.dispose();
+        renderer.domElement.style.visibility = "hidden";
+      } else {
+        renderer.dispose();
+        renderer.domElement.remove();
+      }
     };
   }, [sceneRebuildKey]);
+
+  // The district canvas belongs to the viewport, not to an individual district.
+  // Declared after the scene effect so that scene/recording cleanup runs first.
+  const ownsDistrictRenderer = sceneId === "real_earth";
+  useEffect(() => {
+    if (!ownsDistrictRenderer) return;
+    return () => {
+      const renderer = districtRendererRef.current;
+      districtRendererRef.current = null;
+      if (!renderer) return;
+      renderer.dispose();
+      renderer.forceContextLoss();
+      renderer.domElement.remove();
+    };
+  }, [ownsDistrictRenderer]);
 
   useEffect(() => { applyCivilBeamRef.current?.(civilBeam); }, [civilBeam, sceneRebuildKey]);
 
@@ -2108,9 +2160,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
   useEffect(() => {
     const grp = customGroupRef.current;
     if (!grp) return;
-    while (grp.children.length > 0) {
-      grp.remove(grp.children[0]);
-    }
+    disposeImportedModels(grp);
     if (!customModelUrl) return;
 
     let cancelled = false;
@@ -2118,7 +2168,10 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     loader.load(
       customModelUrl,
       (gltf) => {
-        if (cancelled) return;
+        if (cancelled) {
+          disposeImportedModels(gltf.scene);
+          return;
+        }
         const model = gltf.scene;
         const box = new THREE.Box3().setFromObject(model);
         const size = box.getSize(new THREE.Vector3());
@@ -2150,7 +2203,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [customModelUrl, sceneId]);
+  }, [customModelUrl, sceneId, sceneRebuildKey]);
 
   return <div ref={containerRef} className="viewport-layer" />;
 };

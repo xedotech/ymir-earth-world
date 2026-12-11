@@ -157,7 +157,7 @@ export const App: React.FC = () => {
   const enterBuildingRef = useRef<((b: BuildingFootprint | null) => void) | null>(null);
   const pendingBuildingEnterRef = useRef<BuildingFootprint | null>(null);
   const pendingWaypointJumpRef = useRef<number | null>(null);
-  const recordWalkthroughRef = useRef<((active: boolean) => void) | null>(null);
+  const recordWalkthroughRef = useRef<((active: boolean) => boolean) | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
   // Optional Localhost-Only Cesium ion + Google Photorealistic 3D Tiles State (in-memory only; never persisted or logged)
@@ -1204,12 +1204,9 @@ export const App: React.FC = () => {
   }, [showStudioToast]);
 
   const handleToggleRecording = useCallback(() => {
-    setIsRecording((prev) => {
-      const next = !prev;
-      recordWalkthroughRef.current?.(next);
-      return next;
-    });
-  }, []);
+    setIsRecording(recordWalkthroughRef.current?.(!isRecording) ?? false);
+  }, [isRecording]);
+  const handleRecordingEnded = useCallback(() => setIsRecording(false), []);
 
   // Expose clean React UI bridge for walkthrough benchmark automation (never exposes any secret token)
   useEffect(() => {
@@ -1407,6 +1404,7 @@ export const App: React.FC = () => {
           onPerfUpdate={setPerfMetrics}
           jumpWaypointRef={jumpWaypointRef}
           recordWalkthroughRef={recordWalkthroughRef}
+          onRecordingEnded={handleRecordingEnded}
           customModelUrl={customModelUrl}
           exportGlbRef={exportGlbRef}
           onStudioToast={showStudioToast}
