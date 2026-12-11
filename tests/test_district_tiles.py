@@ -1,0 +1,100 @@
+"""Independent closed-box membership and HTTP contract checks."""
+
+import json
+from importlib.resources import files
+from itertools import pairwise
+
+import pytest
+from fastapi.testclient import TestClient
+
+from ymir.api import district_tiles as tiles
+from ymir.api.server import app
+
+
+def _overlap(a, b):
+    """Closed rectangles; point/line on a shared tile edge belongs to both."""
+    return not (a[2] < b[0] or b[2] < a[0] or a[3] < b[1] or b[3] < a[1])
+
+
+def _geometry_boxes(layer, feature):
+    if layer == "buildings":
+        xs, zs = zip(*feature["polygon_m"], strict=True)
+        return [(min(xs), min(zs), max(xs), max(zs))]
+    padding = feature["width_m"] / 2
+    pts = feature["points_m"]
+    return [
+        (
+            min(p[0], q[0]) - padding, min(p[1], q[1]) - padding,
+            max(p[0], q[0]) + padding, max(p[1], q[1]) + padding,
+        )
+        for p, q in pairwise(pts)
+    ]
+
+
+@pytest.mark.parametrize("district", sorted(tiles._DISTRICTS))
+def test_every_tile_matches_independent_closed_box_scan(district):
+    info, snapshot, _ = tiles._index(district)
+    source = json.loads(files("ymir").joinpath("data", f"{district}_district.json").read_bytes())
+    assert snapshot == source
+    west, north, east, south = info["tile_extent_inclusive_xz"]
+    dim = info["tile_size_m"]
+    for ring in (0, 1):
+        layer_rows = {
+            k: [(row, _geometry_boxes(k, row)) for row in source[k]] for k in tiles._LAYERS
+        }
+        seen = {k: set() for k in tiles._LAYERS}
+        for x in range(west, east + 1):
+            for z in range(north, south + 1):
+                box = ((x - ring) * dim, (z - ring) * dim,
+                       (x + ring + 1) * dim, (z + ring + 1) * dim)
+                result = tiles.district_tile_window(district, info["version"], x, z, ring)
+                assert len(result.body) <= info["max_json_bytes"]
+                got = json.loads(result.body)
+                assert len(got["tiles"]) == (2 * ring + 1) ** 2
+                assert got["version"] == info["version"]
+                for layer, rows in layer_rows.items():
+                    want = [f for f, bounds in rows if any(_overlap(box, b) for b in bounds)]
+                    assert got[layer] == want  # Exact source records and stable order, not just IDs.
+                    ids = [f["id"] for f in want]
+                    assert len(ids) == len(set(ids))
+                    seen[layer].update(ids)
+        assert seen == {k: {f["id"] for f in source[k]} for k in tiles._LAYERS}
+
+
+def test_boundary_membership_and_corridor():
+    assert tiles._rect_cells(0, 0, 0, 0) == {(-1, -1), (-1, 0), (0, -1), (0, 0)}
+    assert set(tiles._axis_cells(-96.1, -96.1)) == {-2}
+    assert set(tiles._axis_cells(-96, -96)) == {-2, -1}
+    assert (1, 0) in tiles._road_cells([[94, 3], [95, 6]], 4)
+    assert (1, 0) not in tiles._road_cells([[94, 3], [95, 6]], 0)
+    assert (0, 0) in tiles._road_cells([[-1, 48], [200, 48]], 0)
+
+
+def test_http_preserves_version_coverage_and_budget(monkeypatch):
+    district = "london_southbank"
+    base = f"/api/earth/district-tiles/{district}"
+    client = TestClient(app)
+    info = client.get(base + "/manifest").json()
+    version = info["version"]
+    query = {"version": version, "x": 0, "z": 0, "ring": 1}
+    local = client.get(base + "/window", params=query)
+    assert local.status_code == 200
+    assert local.json()["coverage"] == "partial_curated_snapshot"
+    assert len(local.content) <= info["max_json_bytes"]
+    assert "OpenStreetMap" in info["attribution"]
+    assert client.get(base + "/window", params={**query, "version": "0" * 64}).json() == {
+        "detail": {"reason": "snapshot_version_changed", "current_version": version}
+    }
+    assert client.get(base + "/window", params={**query, "version": "bad"}).status_code == 422
+    assert client.get(base + "/window", params={**query, "ring": 2}).status_code == 422
+    assert client.get("/api/earth/district-tiles/unlisted/manifest").status_code == 404
+    west, north, _, _ = info["tile_extent_inclusive_xz"]
+    perimeter = client.get(base + "/window", params={**query, "x": west, "z": north})
+    assert any(t["coverage"] == "outside_snapshot_extent" for t in perimeter.json()["tiles"])
+    assert client.get(base + "/window", params={**query, "x": west - 1}).json() == {
+        "detail": {"reason": "outside_snapshot_extent"}
+    }
+    monkeypatch.setattr(tiles, "_LIMIT_BYTES", 64)
+    oversized = client.get(base + "/window", params=query)
+    assert oversized.status_code == 413
+    assert oversized.json() == {"detail": {"reason": "window_budget_exceeded", "suggested_ring": 0}}

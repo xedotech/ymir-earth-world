@@ -1,0 +1,170 @@
+"""Bounded access to curated district roads and buildings, in snapshot-local metres."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from collections import defaultdict
+from functools import lru_cache
+from importlib.resources import files
+from itertools import pairwise
+from typing import Annotated, Any
+
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import Response
+
+from ymir.engines.earth_twin import FEATURED_DISTRICTS
+
+router = APIRouter(prefix="/api/earth/district-tiles")
+_SIZE_M = 96
+_LIMIT_BYTES = 96 * 1024
+_SCHEMA = "ymir.district-tiles.v1"
+_DISTRICTS = frozenset(d["district_id"] for d in FEATURED_DISTRICTS)
+_LAYERS = ("buildings", "roads_typed")
+Coord = tuple[int, int]
+TileCoord = Annotated[int, Query(ge=-1024, le=1024)]
+Ring = Annotated[int, Query(ge=0, le=1)]
+Version = Annotated[str, Query(pattern=r"^[a-f0-9]{64}$")]
+
+
+def _axis_cells(a: float, b: float, pad: float = 0) -> range:
+    # Closed cells overlap exactly on grid lines. Round toward the adjacent tile at
+    # exact lower boundaries (including signed zero), not away from negative cells.
+    return range(
+        math.ceil((min(a, b) - pad) / _SIZE_M) - 1,
+        math.floor((max(a, b) + pad) / _SIZE_M) + 1,
+    )
+
+
+def _rect_cells(x0: float, z0: float, x1: float, z1: float, pad: float = 0) -> set[Coord]:
+    return {(x, z) for x in _axis_cells(x0, x1, pad) for z in _axis_cells(z0, z1, pad)}
+
+
+def _footprint_cells(points: list[list[float]]) -> set[Coord]:
+    xs, zs = zip(*points, strict=True)
+    return _rect_cells(min(xs), min(zs), max(xs), max(zs))
+
+
+def _road_cells(points: list[list[float]], width: float) -> set[Coord]:
+    # Conservative rectangular bounds per full line segment, including its corridor.
+    # The payload is not a clipping procedure and does not change the stored path.
+    cells: set[Coord] = set()
+    for (x0, z0), (x1, z1) in pairwise(points):
+        cells.update(_rect_cells(x0, z0, x1, z1, width / 2))
+    return cells
+
+
+def _load_index(district: str) -> tuple[dict, dict, dict]:
+    blob = files("ymir").joinpath("data", f"{district}_district.json").read_bytes()
+    snap = json.loads(blob)
+    if snap["district_id"] != district:
+        raise ValueError("Snapshot identity mismatch")
+    version = hashlib.sha256((f"{_SCHEMA}:{_SIZE_M}\0").encode() + blob).hexdigest()
+    cached: dict[Coord, list[tuple[str, int]]] = defaultdict(list)
+    for layer in _LAYERS:
+        known_ids: set[str] = set()
+        for order, feature in enumerate(snap[layer]):
+            feature_id = feature["id"]
+            if feature_id in known_ids:
+                raise ValueError("Duplicate feature identity in district layer")
+            known_ids.add(feature_id)
+            if layer == "buildings":
+                cells = _footprint_cells(feature["polygon_m"])
+            else:
+                cells = _road_cells(feature["points_m"], feature["width_m"])
+            if not cells:
+                raise ValueError("Empty feature coverage")
+            for cell in cells:
+                cached[cell].append((layer, order))
+    x, z = zip(*cached, strict=True)
+    info = {
+        "schema": _SCHEMA,
+        "district_id": district,
+        "name": snap["name"],
+        "version": version,
+        "source": "curated_osm_snapshot",
+        "source_sha256": hashlib.sha256(blob).hexdigest(),
+        "attribution": snap["osm_attribution"],
+        "snapshot_utc": snap.get("osm_snapshot_utc"),
+        "coverage": "partial_curated_snapshot",
+        "local_frame": {
+            "origin_lat": snap["lat"],
+            "origin_lon": snap["lon"],
+            "x": "east_m",
+            "z": "south_m",
+        },
+        "tile_size_m": _SIZE_M,
+        "tile_extent_inclusive_xz": [min(x), min(z), max(x), max(z)],
+        "layer_counts": {layer: len(snap[layer]) for layer in _LAYERS},
+        "max_ring": 1,
+        "max_json_bytes": _LIMIT_BYTES,
+        "excludes": ["terrain", "imagery", "untyped_roads", "props", "physics", "other_layers"],
+    }
+    return info, snap, dict(cached)
+
+
+@lru_cache(maxsize=len(_DISTRICTS))
+def _index(district: str) -> tuple[dict, dict, dict]:
+    if district not in _DISTRICTS:
+        raise HTTPException(status_code=404, detail="No curated geometry snapshot for this district.")
+    try:
+        return _load_index(district)
+    except (OSError, ArithmeticError, ValueError, KeyError, TypeError) as error:
+        raise HTTPException(status_code=503, detail="Curated geometry snapshot unavailable.") from error
+
+
+@router.get("/{district}/manifest")
+def district_tile_manifest(district: str) -> dict[str, Any]:
+    info, _, _ = _index(district)
+    return info
+
+
+@router.get("/{district}/window", response_model=None)
+def district_tile_window(
+    district: str, version: Version, x: TileCoord, z: TileCoord, ring: Ring = 0
+) -> Response:
+    info, snap, index = _index(district)
+    if version != info["version"]:
+        raise HTTPException(
+            status_code=409,
+            detail={"reason": "snapshot_version_changed", "current_version": info["version"]},
+        )
+    west, north, east, south = info["tile_extent_inclusive_xz"]
+    if not (west <= x <= east and north <= z <= south):
+        raise HTTPException(status_code=404, detail={"reason": "outside_snapshot_extent"})
+
+    keys: set[tuple[str, int]] = set()
+    tiles = []
+    for tx in range(x - ring, x + ring + 1):
+        for tz in range(z - ring, z + ring + 1):
+            present = index.get((tx, tz), ())
+            keys.update(present)
+            if present:
+                coverage = "partial_curated_snapshot"
+            elif west <= tx <= east and north <= tz <= south:
+                coverage = "no_features_in_snapshot"
+            else:
+                coverage = "outside_snapshot_extent"
+            tiles.append({"xz": [tx, tz], "coverage": coverage})
+
+    result = {
+        "schema": _SCHEMA,
+        "district_id": district,
+        "version": version,
+        "coverage": "partial_curated_snapshot",
+        "center_xz": [x, z],
+        "ring": ring,
+        "tiles": tiles,
+        # Source order per layer remains stable. A boundary-spanning object occurs
+        # once in the returned window; the same source ID and shape recur elsewhere.
+        "buildings": [snap["buildings"][i] for k, i in sorted(keys) if k == "buildings"],
+        "roads_typed": [snap["roads_typed"][i] for k, i in sorted(keys) if k == "roads_typed"],
+    }
+    raw = json.dumps(result, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
+    if len(raw) > _LIMIT_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail={"reason": "window_budget_exceeded", "suggested_ring": 0 if ring else None},
+        )
+    return Response(content=raw, media_type="application/json")

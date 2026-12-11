@@ -26,6 +26,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from ymir.api.district_tiles import router as district_tiles_router
 from ymir.api.public_references import router as public_reference_router
 from ymir.engines.agent_crew import AGENTS, run_multi_agent_mission
 from ymir.engines.cesium_local import (
@@ -399,6 +400,7 @@ app = FastAPI(
 )
 
 app.include_router(public_reference_router)
+app.include_router(district_tiles_router)
 
 app.add_middleware(
     CORSMiddleware,
