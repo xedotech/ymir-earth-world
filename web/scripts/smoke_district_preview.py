@@ -84,7 +84,8 @@ def main():
                     "path": dest.path, "x": q.get("x", [None])[0], "changed": "changes" in obj,
                     "bytes": len(response.body()),
                 })
-                if state["hold"] and q.get("x") == ["3"] and "london" in dest.path:
+                if (state.get("hold_x") == q.get("x", [None])[0] and state.get("hold_x") is not None
+                        and "london" in dest.path):
                     state["held"].append((route, response))
                     return
             return route.fulfill(response=response)
@@ -158,7 +159,7 @@ def main():
         state["fail"] = False
         desktop.get_by_role("button", name="Retry").click()
         loaded(desktop,LONDON,(2,0))
-        state["hold"] = True
+        state["hold_x"] = "3"
         desktop.get_by_role("button", name="Move east").click()
         # Keep the old response pending. Change district before releasing the client request.
         expect(desktop.get_by_test_id("preview-status")).to_contain_text("3, 0")
@@ -192,6 +193,53 @@ def main():
         expect(desktop.get_by_role("button", name="Move east")).to_be_disabled()
         expect(desktop.locator('[data-coverage="outside_snapshot_extent"]').first).to_be_visible()
 
+        state["hold_x"] = "1"
+        state["held"].clear()
+        walk = setup({"width": 1100, "height": 800})
+        walk.goto(origin + "/lab?previewDistrict=" + LONDON, wait_until="domcontentloaded")
+        walk_shell = loaded(walk,LONDON,(0,0))
+        walk.get_by_test_id("preview-building").select_option(stable)
+        walk_pick = walk.get_by_test_id("preview-selected")
+        walk_instance = walk_pick.get_attribute("data-instance")
+        walk_canvas = walk.locator(".yp-viewport canvas")
+        walk.get_by_role("button",name="First-person view").click()
+        expect(walk_canvas).to_have_attribute("data-camera-x-z","48.000,48.000")
+        walk_canvas.evaluate("""c => {
+            c.trace = [];
+            new MutationObserver(() => {
+                const p = c.dataset.cameraXZ;
+                if (p) c.trace.push(p.split(',').map(Number));
+            }).observe(c, {attributes:true,attributeFilter:['data-camera-x-z']});
+        }""")
+        walk.keyboard.down("d")
+        expect(walk.get_by_test_id("preview-walk-status")).to_have_text("Waiting for the next cell…",
+                                                                       timeout=45000)
+        for _ in range(50):
+            if state["held"]:
+                break
+            walk.wait_for_timeout(50)
+        assert len(state["held"]) == 1
+        parked = walk_canvas.get_attribute("data-camera-x-z")
+        assert 95.599 <= float(parked.split(",")[0]) < 96
+        walk.wait_for_timeout(250)
+        expect(walk_canvas).to_have_attribute("data-camera-x-z",parked)
+        expect(walk_shell).to_have_attribute("data-window","0,0")
+        state["hold_x"] = None
+        held, deferred = state["held"].pop()
+        held.fulfill(response=deferred)
+        loaded(walk,LONDON,(1,0))
+        walk.wait_for_function("Number(document.querySelector('.yp-viewport canvas').dataset.cameraXZ.split(',')[0])>97")
+        walk.keyboard.up("d")
+        trace = [[48,48]] + walk_canvas.evaluate("c=>c.trace")
+        assert all(z == 48 for _,z in trace)
+        assert all(0 <= b[0]-a[0] <= .402 for a,b in zip(trace,trace[1:]))
+        expect(walk_pick).to_have_attribute("data-instance",walk_instance)
+        expect(walk_shell).to_have_attribute("data-membership",w1["membership_sha256"])
+        walk.keyboard.press("Escape")
+        expect(walk_canvas).not_to_have_attribute("data-camera-x-z", re.compile(".+"))
+        expect(walk.get_by_role("button",name="Move west")).to_be_enabled()
+        walk.close()
+
         mobile = setup({"width":390, "height":844}, True)
         mobile.goto(origin + "/lab?previewDistrict=" + LAGOS, wait_until="domcontentloaded")
         loaded(mobile,LAGOS,(0,0))
@@ -215,7 +263,10 @@ def main():
         "exact_failed_coordinate_retry":True, "district_switch_cleared_selection":True,
         "mobile_controls_and_no_horizontal_overflow":True,
         "full_lab_return":True,"outside_extent_labeled_and_blocked":True,
-         "held_london_request_did_not_overwrite_lagos":bool(state["held"]),
+         "held_london_request_did_not_overwrite_lagos":bool(late_results),
+        "first_person": {"samples":len(trace), "parked":parked, "last_x":trace[-1][0],
+                         "max_step":max(b[0]-a[0] for a,b in zip(trace,trace[1:])),
+                         "retained_mesh_instance":True},
         "late_delivery_outcomes":late_results, "requests":requests,
     },indent=2))
 

@@ -11,3 +11,17 @@ Attribution and snapshot identity are shown beside the viewport. Geometry that c
 Build the web bundle and run the local backend as in the main README. Then run web/scripts/smoke_district_preview.py with --api http://127.0.0.1:8000 and --chromium /path/to/chromium. The fixture serves the production bundle and routes geometry requests to the local API, without external dependencies. It checks opening from the full lab, real WebGL triangle rendering and canvas picking, keyboard/button navigation, mesh reuse across a boundary, exact failed-cell retry, stale response handling while switching districts, extent coverage, a phone-size viewport, and returning to the full lab. The separate beam regression exercises the full lab and proof downloads. These are local Chromium/SwiftShader checks, not measurements of phone or PC GPU performance.
 
 On the tested desktop, from central London to the eastern cell the loader received a 15,827-byte delta, versus a 28,587-byte standalone eastern window. The selected source building and canvas remained the same objects. In Lagos, the phone-size viewport loaded the adjacent northern cell; the desktop exercised the far boundary, including an explicit outside-snapshot label and disabled edge movement. Exact numbers depend on snapshot version, view and navigation path.
+
+### First-person camera
+
+In a mapped cell, choose **First-person view**. Focus the viewport and use WASD
+or arrows to move, drag to look, and press Escape to return to orbit. Keyboard
+movement is required; touch-only users can still use the grid and orbit.
+The camera uses the existing local metre frame, 1.7 m above the flat placeholder
+ground, and moves at up to 8 m/s (no frame advances more than 0.4 m).
+At a cell boundary it holds position while the next window verifies and loads;
+a failed load leaves the last verified geometry visible. Empty or outside cells
+block camera travel; these are coverage bounds, not physical barriers. Buildings
+are inspectable source meshes, not collision objects. The camera can pass
+through them and may start within one. This is neither pedestrian simulation
+nor measured ground clearance.

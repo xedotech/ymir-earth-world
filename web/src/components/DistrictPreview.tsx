@@ -32,6 +32,13 @@ const nav = [
   { label: "Move south", icon: ArrowDown, dx: 0, dz: 1 },
   { label: "Move east", icon: ArrowRight, dx: 1, dz: 0 },
 ] as const;
+const walkInput: Record<string, string> = {
+  w: "w", s: "s", a: "a", d: "d",
+  arrowup: "w", arrowdown: "s", arrowleft: "a", arrowright: "d",
+};
+function tileAt(w: DistrictGeometryWindow, [x,z]: XZ) {
+  return w.tiles.find(t => t.xz[0] === x && t.xz[1] === z)?.coverage;
+}
 const coverageCopy = {
   partial_curated_snapshot: "Mapped",
   no_features_in_snapshot: "No records",
@@ -55,6 +62,12 @@ export default function DistrictPreview({ initialDistrict }: { initialDistrict: 
   const [error, setError] = useState("");
   const [graphicsError, setGraphicsError] = useState("");
   const [reload, setReload] = useState(0);
+  const [walking, setWalking] = useState(false);
+  const [walkNotice, setWalkNotice] = useState("");
+  const walkPosition = useRef<XZ | null>(null);
+  const keys = useRef(new Set<string>());
+  const committed = useRef<DistrictGeometryWindow | null>(null);
+  const busy = useRef(false);
   const mount = useRef<HTMLDivElement>(null);
   const scene = useRef<DistrictPreviewScene | null>(null);
   const loader = useRef<DistrictWindowLoader | null>(null);
@@ -90,12 +103,14 @@ export default function DistrictPreview({ initialDistrict }: { initialDistrict: 
     if (!useLoader || !inExtent(target, m)) return;
     const ticket = ++generation.current;
     focused.current = target;
+    busy.current = true;
     failed.current = null;
     setPending(target);
     setError("");
     try {
       const w = await useLoader.load(target[0], target[1], 1);
       if (!w || generation.current !== ticket) return;
+      committed.current = w;
       const status = scene.current?.apply(w, m.tile_size_m);
       if (status) {
         setView({ w, ...status });
@@ -109,7 +124,7 @@ export default function DistrictPreview({ initialDistrict }: { initialDistrict: 
       failed.current = target;
       setError("That window didn’t load. The last confirmed geometry stays visible.");
     } finally {
-      if (generation.current === ticket) setPending(null);
+      if (generation.current === ticket) { busy.current = false; setPending(null); }
     }
   }
 
@@ -120,6 +135,12 @@ export default function DistrictPreview({ initialDistrict }: { initialDistrict: 
     generation.current++;
     selection.current = null;
     focused.current = [0,0];
+    committed.current = null;
+    busy.current = false;
+    walkPosition.current = null;
+    keys.current.clear();
+    setWalking(false);
+    setWalkNotice("");
     failed.current = null;
     setManifest(null);
     setView(null);
@@ -156,9 +177,88 @@ export default function DistrictPreview({ initialDistrict }: { initialDistrict: 
     };
   }, [district, reload]);
 
+  function toggleWalk() {
+    if (walkPosition.current) {
+      walkPosition.current = null;
+      keys.current.clear();
+      scene.current?.setFirstPerson(null);
+      setWalking(false);
+      setWalkNotice("");
+    } else {
+      const w = committed.current;
+      if (!manifest || !w || busy.current || failed.current ||
+        tileAt(w, w.center_xz) !== "partial_curated_snapshot") return;
+      walkPosition.current = [(w.center_xz[0] + .5) * manifest.tile_size_m,
+        (w.center_xz[1] + .5) * manifest.tile_size_m];
+      scene.current?.setFirstPerson(walkPosition.current);
+      setWalking(true);
+      mount.current?.focus();
+    }
+  }
+  useEffect(() => {
+    if (!walking || !manifest) return;
+    let frame = 0, last = 0, notice = "";
+    const show = (next: string) => {
+      if (next !== notice) { notice = next; setWalkNotice(next); }
+    };
+    const tick = (now: number) => {
+      frame = requestAnimationFrame(tick);
+      const dt = last ? Math.min(.05, (now - last) / 1000) : 0;
+      last = now;
+      const p = walkPosition.current, w = committed.current, renderer = scene.current;
+      if (!dt || !p || !w || !renderer) return;
+      if (busy.current || failed.current) {
+        show(busy.current ? "Waiting for the next cell…" : "Movement paused. Retry the next cell or return to orbit.");
+        return;
+      }
+      const k = keys.current;
+      const forward = Number(k.has("w")) - Number(k.has("s"));
+      const right = Number(k.has("d")) - Number(k.has("a"));
+      const speed = Math.hypot(forward, right);
+      if (!speed) { show(""); return; }
+      const [dx, dz] = renderer.walkVector(forward / speed, right / speed);
+      const next: XZ = [p[0] + dx * 8 * dt, p[1] + dz * 8 * dt];
+      const size = manifest.tile_size_m;
+      const cell: XZ = [Math.floor(next[0] / size), Math.floor(next[1] / size)];
+      const px = Math.floor(p[0] / size), pz = Math.floor(p[1] / size);
+      if (!tileAt(w, cell) && (px !== w.center_xz[0] || pz !== w.center_xz[1])) {
+        void move(manifest, [px,pz]);
+        show("Waiting for the next cell…");
+        return;
+      }
+      if (tileAt(w, cell) !== "partial_curated_snapshot" ||
+        (px !== cell[0] && pz !== cell[1] &&
+         (tileAt(w, [px,cell[1]]) !== "partial_curated_snapshot" ||
+          tileAt(w, [cell[0],pz]) !== "partial_curated_snapshot"))) {
+        show("Snapshot coverage ends here.");
+        return;
+      }
+      if ((cell[0] !== px || cell[1] !== pz) &&
+        (cell[0] !== w.center_xz[0] || cell[1] !== w.center_xz[1])) {
+        // Hold at the old position until the target window verifies and renders.
+        // On resume the next frame still advances at most 0.4 m.
+        void move(manifest, cell);
+        show("Waiting for the next cell…");
+        return;
+      }
+      walkPosition.current = next;
+      renderer.walkAt(next);
+      show("");
+    };
+    const clear = () => keys.current.clear();
+    window.addEventListener("blur", clear);
+    document.addEventListener("visibilitychange", clear);
+    frame = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(frame);
+      clear();
+      window.removeEventListener("blur", clear);
+      document.removeEventListener("visibilitychange", clear);
+    };
+  }, [walking, manifest]);
   const current = view?.w.center_xz;
   const shift = (dx: number, dz: number) => {
-    if (!manifest || graphicsError) return;
+    if (!manifest || graphicsError || walkPosition.current) return;
     const [x,z] = focused.current;
     void move(manifest, [x+dx,z+dz]);
   };
@@ -199,9 +299,19 @@ export default function DistrictPreview({ initialDistrict }: { initialDistrict: 
       <div className="yp-work">
         <div className="yp-stage">
           <div className="yp-viewport" ref={mount} tabIndex={0} data-testid="preview-viewport"
-            aria-label="3D model. Arrow keys change the active cell."
+            aria-label={walking ? "First-person view. WASD or arrow keys move; Escape returns to orbit." : "3D model. Arrow keys change the active cell."}
             data-buildings={view?.buildings ?? 0} data-roads={view?.roads ?? 0}
+            onBlur={() => keys.current.clear()}
+            onKeyUp={e => keys.current.delete(walkInput[e.key.toLowerCase()])}
             onKeyDown={e => {
+              if (walking) {
+                if (e.key === "Escape") { e.preventDefault(); toggleWalk(); return; }
+                const input = walkInput[e.key.toLowerCase()];
+                if (input && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                  e.preventDefault(); keys.current.add(input);
+                }
+                return;
+              }
               const mapping: Record<string, readonly [number, number]> = {
                 ArrowUp: [0,-1], ArrowDown: [0,1], ArrowLeft: [-1,0], ArrowRight: [1,0],
               };
@@ -210,8 +320,8 @@ export default function DistrictPreview({ initialDistrict }: { initialDistrict: 
             }} />
           <div className="yp-overlay">
             <div><span className="yp-dot" /> {current ? `Cell ${current[0]}, ${current[1]}` : "No confirmed cell"}</div>
-            <div className="yp-desktop-help">Drag to orbit • Scroll to zoom</div>
-            <div className="yp-mobile-help">Drag to orbit • Pinch to zoom</div>
+            <div className="yp-desktop-help">{walking ? "WASD / arrows to move • Drag to look" : "Drag to orbit • Scroll to zoom"}</div>
+            <div className="yp-mobile-help">{walking ? "Drag to look • Keyboard to move" : "Drag to orbit • Pinch to zoom"}</div>
           </div>
           {graphicsError && <div className="yp-graphics-error" role="alert">{graphicsError}</div>}
         </div>
@@ -221,10 +331,18 @@ export default function DistrictPreview({ initialDistrict }: { initialDistrict: 
             <div className="yp-nav">
               {nav.map(({label, icon: Icon, dx, dz}) => (
                 <button key={label} aria-label={label} title={label}
-                  disabled={!!graphicsError || !manifest || !inExtent([requested[0]+dx,requested[1]+dz],manifest)}
+                  disabled={walking || !!graphicsError || !manifest || !inExtent([requested[0]+dx,requested[1]+dz],manifest)}
                   onClick={() => shift(dx,dz)}><Icon size={19} /></button>
               ))}
             </div>
+            <button type="button" className="yp-walk-toggle" aria-pressed={walking} onClick={toggleWalk}
+              disabled={!walking && (!!graphicsError || !view || !!pending || !!error ||
+                tileAt(view.w, view.w.center_xz) !== "partial_curated_snapshot")}>
+              {walking ? "Return to orbit" : "First-person view"}
+            </button>
+            {walking && <div className="yp-status" role="status" data-testid="preview-walk-status">
+              {walkNotice || "Keyboard required. Eye-level camera only; no collision."}
+            </div>}
             <div className="yp-status" role="status" data-testid="preview-status">
               {pending ? `Loading cell ${pending.join(", ")}…` : view ? `${view.buildings} buildings · ${view.roads} roads loaded` : "Geometry not loaded"}
             </div>

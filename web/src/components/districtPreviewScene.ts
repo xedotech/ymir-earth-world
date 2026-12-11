@@ -130,6 +130,10 @@ export class DistrictPreviewScene {
   #scope = "";
   #selected: string | null = null;
   #press: XZ | null = null;
+  #drag: XZ | null = null;
+  #firstPerson = false;
+  #yaw = 0;
+  #pitch = 0;
 
   constructor(readonly host: HTMLDivElement, readonly onPick: (id: string | null) => void,
               readonly onLost: () => void) {
@@ -138,6 +142,9 @@ export class DistrictPreviewScene {
     r.domElement.setAttribute("aria-label", "3D district geometry");
     r.domElement.addEventListener("pointerdown", this.#down);
     r.domElement.addEventListener("pointerup", this.#up);
+    r.domElement.addEventListener("pointermove", this.#look);
+    r.domElement.addEventListener("pointercancel", this.#cancel);
+    r.domElement.addEventListener("lostpointercapture", this.#cancel);
     r.domElement.addEventListener("webglcontextlost", this.#lost);
     host.appendChild(r.domElement);
     this.#scene.background = new THREE.Color(0x101e27);
@@ -178,9 +185,60 @@ export class DistrictPreviewScene {
     this.#queueDraw();
   }
 
-  #down = (e: PointerEvent) => { this.#press = [e.clientX, e.clientY]; };
+  #down = (e: PointerEvent) => {
+    this.#press = [e.clientX, e.clientY];
+    if (this.#firstPerson && e.isPrimary && e.button === 0) {
+      this.#drag = this.#press;
+      this.#renderer.domElement.setPointerCapture(e.pointerId);
+    }
+  };
+  #cancel = () => { this.#drag = null; this.#press = null; };
+  #look = (e: PointerEvent) => {
+    if (!this.#firstPerson || !e.isPrimary || !this.#drag) return;
+    this.#yaw = (this.#yaw + (e.clientX - this.#drag[0]) * .005) % (2 * Math.PI);
+    this.#pitch = THREE.MathUtils.clamp(this.#pitch - (e.clientY - this.#drag[1]) * .005, -1.35, 1.35);
+    this.#drag = [e.clientX, e.clientY];
+    this.#orient();
+  };
+  #orient() {
+    const p = this.#camera.position;
+    this.#camera.lookAt(p.x + Math.sin(this.#yaw) * Math.cos(this.#pitch),
+      p.y + Math.sin(this.#pitch), p.z - Math.cos(this.#yaw) * Math.cos(this.#pitch));
+    this.#camera.updateMatrixWorld();
+    this.#queueDraw();
+  }
+  walkVector(forward: number, right: number): XZ {
+    return [forward * Math.sin(this.#yaw) + right * Math.cos(this.#yaw),
+      -forward * Math.cos(this.#yaw) + right * Math.sin(this.#yaw)];
+  }
+  walkAt([x, z]: XZ) {
+    if (!this.#firstPerson) return;
+    this.#camera.position.set(x, 1.7, z);
+    this.#renderer.domElement.dataset.cameraXZ = `${x.toFixed(3)},${z.toFixed(3)}`;
+    this.#orient();
+  }
+  setFirstPerson(position: XZ | null) {
+    this.#firstPerson = position !== null;
+    this.#controls.enabled = !this.#firstPerson;
+    this.#camera.near = this.#firstPerson ? .12 : .5;
+    this.#camera.updateProjectionMatrix();
+    this.#cancel();
+    if (position) {
+      this.#yaw = this.#pitch = 0;
+      this.walkAt(position);
+    } else {
+      delete this.#renderer.domElement.dataset.cameraXZ;
+      const [x,z] = this.#center ?? [0,0];
+      this.#camera.position.set(x+146,220,z+203);
+      this.#controls.target.set(x,0,z);
+      this.#controls.update();
+      this.#queueDraw();
+    }
+  }
   #up = (e: PointerEvent) => {
-    if (!this.#press || Math.hypot(e.clientX - this.#press[0], e.clientY - this.#press[1]) > 5) return;
+    const press = this.#press;
+    this.#cancel();
+    if (!press || Math.hypot(e.clientX - press[0], e.clientY - press[1]) > 5) return;
     const rect = this.#renderer.domElement.getBoundingClientRect();
     const ray = new THREE.Raycaster();
     ray.setFromCamera(new THREE.Vector2(
@@ -243,6 +301,7 @@ export class DistrictPreviewScene {
     const [x,z] = [(w.center_xz[0] + .5) * size, (w.center_xz[1] + .5) * size];
     const previous = this.#center;
     this.#center = [x,z];
+    if (!this.#firstPerson) {
     if (previous) {
       this.#camera.position.x += x - previous[0];
       this.#camera.position.z += z - previous[1];
@@ -251,6 +310,7 @@ export class DistrictPreviewScene {
     }
     this.#controls.target.set(x, 0, z);
     this.#controls.update();
+    }
     this.#queueDraw();
     return {
       buildings: w.buildings.length - [...this.#skipped].filter(k => k.startsWith("b:")).length,
@@ -274,6 +334,7 @@ export class DistrictPreviewScene {
     this.#skipped.clear();
     this.#tiles.clear();
     this.#center = null;
+    if (this.#firstPerson) this.setFirstPerson(null);
     this.#scope = "";
     this.#selected = null;
     this.#queueDraw();
@@ -287,6 +348,9 @@ export class DistrictPreviewScene {
     const r = this.#renderer;
     r.domElement.removeEventListener("pointerdown", this.#down);
     r.domElement.removeEventListener("pointerup", this.#up);
+    r.domElement.removeEventListener("pointermove", this.#look);
+    r.domElement.removeEventListener("pointercancel", this.#cancel);
+    r.domElement.removeEventListener("lostpointercapture", this.#cancel);
     r.domElement.removeEventListener("webglcontextlost", this.#lost);
     this.#tileMesh.dispose();
     this.#tileOutline.dispose();
