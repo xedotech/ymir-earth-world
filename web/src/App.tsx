@@ -1260,7 +1260,7 @@ export const App: React.FC = () => {
     if (sceneId === "euv_foundry") return `Wafer Exposure Scan ${Math.round(timeProgress * 100)}%`;
     if (sceneId === "device_qual") return `Month ${Math.round(timeProgress * 36)} / 36`;
     if (sceneId === "quantum_atoms") return `t = ${(timeProgress * 250).toFixed(1)} µs`;
-    if (sceneId === "wind_tunnel") return `Flow & FDTD Pulse ${(timeProgress * 100).toFixed(0)} ms`;
+    if (sceneId === "wind_tunnel") return `Illustration · ${Math.round(timeProgress * 100)}%`;
     if (sceneId === "bio_health") return `t = ${(timeProgress * 12).toFixed(1)} hr`;
     return `LEO Orbit Phase ${(timeProgress * 360).toFixed(0)}°`;
   }, [sceneId, timeProgress, siteTwin?.lat, siteTwin?.lon, siteTwin?.district_id]);
@@ -2405,11 +2405,14 @@ export const App: React.FC = () => {
                       <button className={`tab-chip ${aeroSub === "aero" ? "active" : ""}`} onClick={() => { setAeroSub("aero"); runCurrentScene("wind_tunnel", selectedLocId, { aero: "aero" }); }}>Aerodynamics</button>
                       <button className={`tab-chip ${aeroSub === "em" ? "active" : ""}`} onClick={() => { setAeroSub("em"); runCurrentScene("wind_tunnel", selectedLocId, { aero: "em" }); }}>Maxwell FDTD EM</button>
                     </div>
+                    <p style={{ fontSize: 12, lineHeight: 1.45, margin: "0 0 10px" }}>
+                      The 3D particles and pulse are illustrations, not solver output. Run the model for numerical results and charts.
+                    </p>
                     {aeroSub === "aero" ? (
                       <>
                         <div className="control-row">
                           <div className="control-label"><span>Angle of Attack (AoA)</span><strong>{aoaDeg}°</strong></div>
-                          <input type="range" min={-4} max={14} step={0.5} value={aoaDeg} onChange={(e) => setAoaDeg(Number(e.target.value))} />
+                          <input type="range" min={-4} max={14} step={0.5} aria-label="Angle of attack" value={aoaDeg} onChange={(e) => setAoaDeg(Number(e.target.value))} />
                         </div>
                         <div className="control-row">
                           <div className="control-label"><span>Airspeed</span><strong>{airspeed} m/s</strong></div>

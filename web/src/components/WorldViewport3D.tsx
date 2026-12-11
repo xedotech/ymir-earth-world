@@ -1274,7 +1274,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         streamDots.push(d);
       }
 
-      // FDTD Maxwell Wave + Translucent Dielectric Slab beneath the wing
+      // Illustrative pulse and dielectric slab; this scene does not read solver field data.
       const slab = new THREE.Mesh(
         new THREE.BoxGeometry(0.9, 1.0, 1.4),
         new THREE.MeshPhysicalMaterial({ color: 0xd48a28, transparent: true, opacity: 0.22, roughness: 0.1 })
@@ -1287,7 +1287,8 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       scene.add(new THREE.Line(emGeo, new THREE.LineBasicMaterial({ color: 0xd48a28 })));
 
       onTick = (t) => {
-        const aoaRad = ((stateRef.current.aoaDeg || 5.5) * Math.PI) / 180;
+        const degrees = stateRef.current.aoaDeg;
+        const aoaRad = ((Number.isFinite(degrees) ? degrees : 5.5) * Math.PI) / 180;
         wing.rotation.z = aoaRad;
         streamDots.forEach((d, i) => {
           const row = (i % 9) - 4;
