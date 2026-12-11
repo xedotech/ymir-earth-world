@@ -372,9 +372,9 @@ def build_quote_underwriting_pdf(audit: dict[str, Any]) -> bytes:
             f"{-phy['life_gap_months']:+.1f} mo ({fin['replacements_in_horizon']} replacement(s))",
         ],
         [
-            "72h Cloudy Blackout Survival",
+            "30-day modeled load served",
             f"{inp['pv_kwp']} kWp PV / {inp['battery_kwh']} kWh {inp['chemistry']}",
-            f"{phy['reliability_72h_blackout_pct']:.1f}% reliability ({phy['solar_fraction_pct']:.1f}% solar)",
+            f"{phy['reliability_72h_blackout_pct']:.1f}% load served\n{phy['solar_fraction_pct']:.1f}% PV + battery",
             f"Diesel: {phy['diesel_liters_per_year']:,.0f} L/yr",
         ],
         [
@@ -405,6 +405,10 @@ def build_quote_underwriting_pdf(audit: dict[str, Any]) -> bytes:
         )
     )
     story.append(ctbl)
+    story.append(Paragraph(
+        "The 30-day dispatch includes a modeled 72-hour cloud/grid stress interval. PV + battery is a combined share of modeled load; the battery opening energy source is unspecified.",
+        body_style,
+    ))
 
     story.append(Paragraph("2. Engineering & Pricing Red Flags", h2_style))
     rf_rows = [["Severity", "Finding", "Quantitative Evidence"]]

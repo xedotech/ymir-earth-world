@@ -2811,9 +2811,9 @@ export const App: React.FC = () => {
                   <div className="kpi-label">Claimed: {quoteResult.physics_audit.installer_claimed_life_months} mo ({quoteResult.physics_audit.peak_cell_temp_C}°C peak)</div>
                 </div>
                 <div className="kpi-tile" style={{ cursor: "default" }}>
-                  <span className="font-mono" style={{ fontSize: 9, color: "var(--ymir-amber)" }}>72H BLACKOUT SURVIVAL</span>
+                  <span className="font-mono" style={{ fontSize: 9, color: "var(--ymir-amber)" }}>30-DAY MODELED LOAD SERVED</span>
                   <div className="kpi-val">{quoteResult.physics_audit.reliability_72h_blackout_pct}%</div>
-                  <div className="kpi-label">Solar {quoteResult.physics_audit.solar_fraction_pct}% · Diesel {quoteResult.physics_audit.diesel_liters_per_year} L/yr</div>
+                  <div className="kpi-label" title="Battery opening energy source is unspecified. This is not the share supplied by new solar generation alone.">PV + battery {quoteResult.physics_audit.solar_fraction_pct}% · Diesel {quoteResult.physics_audit.diesel_liters_per_year} L/yr</div>
                 </div>
                 <div className="kpi-tile" style={{ cursor: "default" }}>
                   <span className="font-mono" style={{ fontSize: 9, color: "var(--ymir-amber)" }}>5-YR TCO (P50 MC)</span>
@@ -2925,7 +2925,7 @@ export const App: React.FC = () => {
 
               {showEnergyWidgets && energyMicro && Array.isArray(energyMicro.series.window_hours) && (
                 <MiniLineChart
-                  title="72h Cloudy Blackout Stress Dispatch (pvlib)"
+                  title="Modeled dispatch window (pvlib)"
                   xData={energyMicro.series.window_hours as number[]}
                   series={[
                     { label: "PV kW", values: energyMicro.series.pv_kw as number[], color: "#d48a28" },
