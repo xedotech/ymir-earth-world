@@ -28,7 +28,8 @@ GHIA_1982_RE100 = {
 }
 
 _POISSON_CACHE: dict[int, Any] = {}
-_CFD_STEADY_CACHE: dict[tuple[float, int], dict[str, Any]] = {}
+_CFD_STEADY_CACHE: dict[tuple[float, int, int], dict[str, Any]] = {}
+_CFD_CACHE_CAPACITY = 64
 
 
 def _get_poisson_lu(n: int, h: float) -> Any:
@@ -58,7 +59,8 @@ def _get_poisson_lu(n: int, h: float) -> Any:
 
 
 def _solve_lid_driven_cavity(reynolds: float, n: int = 25, n_steps: int = 750) -> dict[str, Any]:
-    cache_key = (round(reynolds, 2), n)
+    # Cache the exact numerical problem, including its integration horizon.
+    cache_key = (float(reynolds), int(n), int(n_steps))
     if cache_key in _CFD_STEADY_CACHE:
         return _CFD_STEADY_CACHE[cache_key]
 
@@ -154,6 +156,9 @@ def _solve_lid_driven_cavity(reynolds: float, n: int = 25, n_steps: int = 750) -
         "dt": dt,
         "steps": n_steps,
     }
+    # Bounded FIFO; reset or version the cache if numerical semantics change.
+    if len(_CFD_STEADY_CACHE) >= _CFD_CACHE_CAPACITY:
+        _CFD_STEADY_CACHE.pop(next(iter(_CFD_STEADY_CACHE)), None)
     _CFD_STEADY_CACHE[cache_key] = res
     return res
 
@@ -167,7 +172,7 @@ class CFDNavierStokes2DPack(PhysicsPack):
     world_kind = WorldKind.SETTLED_SCIENCE
     fidelity_rung = FidelityRung.CONTINUUM
     solver_name = "2D Staggered-MAC Chorin Projection (SciPy Sparse LU Poisson)"
-    solver_version = "scipy-lu-ns2d-v1"
+    solver_version = "scipy-lu-ns2d-v2"
     calibration_status = CalibrationStatus.NOT_YET_CALIBRATED
 
     def envelope(self) -> ValidityEnvelope:

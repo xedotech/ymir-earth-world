@@ -1,0 +1,1704 @@
+{
+  "capacity_definition": "Published Capacity field, Ah",
+  "comparison_status": "reference_only_model_and_protocol_match_required",
+  "kind": "public_lab_measurements",
+  "normalization": {
+    "baseline": "first recorded discharge",
+    "capacity_Ah": 1.8564874208181574
+  },
+  "observations": [
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.8564874208181574,
+      "discharge_ordinal": 1,
+      "duration_s": 3690.234,
+      "integral_discharge_only_Ah": 1.8621974714702128,
+      "median_current_A": -2.012427484501588,
+      "minimum_measured_voltage_V": 2.612467347907089,
+      "source_operation_ordinal": 2
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.846327249719927,
+      "discharge_ordinal": 2,
+      "duration_s": 3672.344,
+      "integral_discharge_only_Ah": 1.8520316885698291,
+      "median_current_A": -2.0123677195748773,
+      "minimum_measured_voltage_V": 2.587208728940726,
+      "source_operation_ordinal": 4
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.8353491942234077,
+      "discharge_ordinal": 3,
+      "duration_s": 3651.641,
+      "integral_discharge_only_Ah": 1.841021112032899,
+      "median_current_A": -2.0124219555608507,
+      "minimum_measured_voltage_V": 2.6519168938437794,
+      "source_operation_ordinal": 6
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.8352625275821128,
+      "discharge_ordinal": 4,
+      "duration_s": 3631.563,
+      "integral_discharge_only_Ah": 1.8408965157333614,
+      "median_current_A": -2.0119430206140008,
+      "minimum_measured_voltage_V": 2.592947964776547,
+      "source_operation_ordinal": 8
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.8346455082120419,
+      "discharge_ordinal": 5,
+      "duration_s": 3629.172,
+      "integral_discharge_only_Ah": 1.8403426146119939,
+      "median_current_A": -2.012480691655285,
+      "minimum_measured_voltage_V": 2.547419651124539,
+      "source_operation_ordinal": 10
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.8356616600675495,
+      "discharge_ordinal": 6,
+      "duration_s": 3652.281,
+      "integral_discharge_only_Ah": 1.841278542565161,
+      "median_current_A": -2.0125711470781713,
+      "minimum_measured_voltage_V": 2.5209480504077413,
+      "source_operation_ordinal": 12
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.8351461429226603,
+      "discharge_ordinal": 7,
+      "duration_s": 3650.828,
+      "integral_discharge_only_Ah": 1.8408060000418103,
+      "median_current_A": -2.0126074605530833,
+      "minimum_measured_voltage_V": 2.487927319492314,
+      "source_operation_ordinal": 14
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.8257567905665537,
+      "discharge_ordinal": 8,
+      "duration_s": 3572.453,
+      "integral_discharge_only_Ah": 1.831415661931772,
+      "median_current_A": -2.012705452409922,
+      "minimum_measured_voltage_V": 2.6652049047458775,
+      "source_operation_ordinal": 16
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.8247738529891333,
+      "discharge_ordinal": 9,
+      "duration_s": 3550.594,
+      "integral_discharge_only_Ah": 1.8304311455415347,
+      "median_current_A": -2.0125222354549934,
+      "minimum_measured_voltage_V": 2.6038584726333673,
+      "source_operation_ordinal": 18
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.824613268496936,
+      "discharge_ordinal": 10,
+      "duration_s": 3551.25,
+      "integral_discharge_only_Ah": 1.8302401467277436,
+      "median_current_A": -2.0122842088052764,
+      "minimum_measured_voltage_V": 2.552853984885676,
+      "source_operation_ordinal": 20
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.8246195526864504,
+      "discharge_ordinal": 11,
+      "duration_s": 3530.25,
+      "integral_discharge_only_Ah": 1.8302235207232738,
+      "median_current_A": -2.0122197617260444,
+      "minimum_measured_voltage_V": 2.4724483018527317,
+      "source_operation_ordinal": 22
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.8142019357673917,
+      "discharge_ordinal": 12,
+      "duration_s": 3491.016,
+      "integral_discharge_only_Ah": 1.8198287433547042,
+      "median_current_A": -2.012621614491565,
+      "minimum_measured_voltage_V": 2.64956413267546,
+      "source_operation_ordinal": 25
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.8137521577549054,
+      "discharge_ordinal": 13,
+      "duration_s": 3470.281,
+      "integral_discharge_only_Ah": 1.8193228667676684,
+      "median_current_A": -2.0123282929711634,
+      "minimum_measured_voltage_V": 2.5724981777366227,
+      "source_operation_ordinal": 27
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.8134404914735822,
+      "discharge_ordinal": 14,
+      "duration_s": 3470.0,
+      "integral_discharge_only_Ah": 1.819021260154071,
+      "median_current_A": -2.012175460098934,
+      "minimum_measured_voltage_V": 2.5249886697730286,
+      "source_operation_ordinal": 29
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.8025980036306504,
+      "discharge_ordinal": 15,
+      "duration_s": 3450.297,
+      "integral_discharge_only_Ah": 1.808190601623193,
+      "median_current_A": -2.0122064438853537,
+      "minimum_measured_voltage_V": 2.694621861688723,
+      "source_operation_ordinal": 31
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.80210690024615,
+      "discharge_ordinal": 16,
+      "duration_s": 3429.407,
+      "integral_discharge_only_Ah": 1.8076844892959651,
+      "median_current_A": -2.012275445253597,
+      "minimum_measured_voltage_V": 2.64010141737067,
+      "source_operation_ordinal": 33
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.802579500826209,
+      "discharge_ordinal": 17,
+      "duration_s": 3409.484,
+      "integral_discharge_only_Ah": 1.808214701450353,
+      "median_current_A": -2.0125166861206845,
+      "minimum_measured_voltage_V": 2.5739035098380962,
+      "source_operation_ordinal": 35
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.8030683142834096,
+      "discharge_ordinal": 18,
+      "duration_s": 3390.422,
+      "integral_discharge_only_Ah": 1.808641165126713,
+      "median_current_A": -2.012656060279654,
+      "minimum_measured_voltage_V": 2.4942396831720126,
+      "source_operation_ordinal": 37
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.8027776247196041,
+      "discharge_ordinal": 19,
+      "duration_s": 3390.281,
+      "integral_discharge_only_Ah": 1.8083587800705259,
+      "median_current_A": -2.012586149890976,
+      "minimum_measured_voltage_V": 2.4556793246645583,
+      "source_operation_ordinal": 39
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.8470259949329193,
+      "discharge_ordinal": 20,
+      "duration_s": 3591.734,
+      "integral_discharge_only_Ah": 1.8526221867562747,
+      "median_current_A": -2.0125364093375424,
+      "minimum_measured_voltage_V": 2.632142800798914,
+      "source_operation_ordinal": 42
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.847417311283644,
+      "discharge_ordinal": 21,
+      "duration_s": 3552.297,
+      "integral_discharge_only_Ah": 1.8530033021629042,
+      "median_current_A": -2.0121920079402824,
+      "minimum_measured_voltage_V": 2.5027764692056795,
+      "source_operation_ordinal": 46
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.8361774213478947,
+      "discharge_ordinal": 22,
+      "duration_s": 3531.578,
+      "integral_discharge_only_Ah": 1.8418053253944686,
+      "median_current_A": -2.011967422664478,
+      "minimum_measured_voltage_V": 2.617507742871704,
+      "source_operation_ordinal": 50
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.8257807475776242,
+      "discharge_ordinal": 23,
+      "duration_s": 3492.907,
+      "integral_discharge_only_Ah": 1.8314278954161134,
+      "median_current_A": -2.012086674627559,
+      "minimum_measured_voltage_V": 2.694074478000972,
+      "source_operation_ordinal": 54
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.8251136435078368,
+      "discharge_ordinal": 24,
+      "duration_s": 3511.594,
+      "integral_discharge_only_Ah": 1.8307189914402382,
+      "median_current_A": -2.0122734101879614,
+      "minimum_measured_voltage_V": 2.6237674644021887,
+      "source_operation_ordinal": 58
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.8255815042203762,
+      "discharge_ordinal": 25,
+      "duration_s": 3431.9370000000054,
+      "integral_discharge_only_Ah": 1.831162225044132,
+      "median_current_A": -2.012237256445048,
+      "minimum_measured_voltage_V": 2.5010798299873738,
+      "source_operation_ordinal": 62
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.8140311275083907,
+      "discharge_ordinal": 26,
+      "duration_s": 3431.125,
+      "integral_discharge_only_Ah": 1.8196102045669489,
+      "median_current_A": -2.0124128801241383,
+      "minimum_measured_voltage_V": 2.6849988185249796,
+      "source_operation_ordinal": 66
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.8147691941158939,
+      "discharge_ordinal": 27,
+      "duration_s": 3412.406,
+      "integral_discharge_only_Ah": 1.8204017854996628,
+      "median_current_A": -2.0119923571388307,
+      "minimum_measured_voltage_V": 2.547109116468133,
+      "source_operation_ordinal": 70
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.813969388710352,
+      "discharge_ordinal": 28,
+      "duration_s": 3410.688,
+      "integral_discharge_only_Ah": 1.819557980042869,
+      "median_current_A": -2.012407539828497,
+      "minimum_measured_voltage_V": 2.471314764334132,
+      "source_operation_ordinal": 74
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.802765665167823,
+      "discharge_ordinal": 29,
+      "duration_s": 3410.718,
+      "integral_discharge_only_Ah": 1.8083304854429676,
+      "median_current_A": -2.012221605196371,
+      "minimum_measured_voltage_V": 2.6613903306108773,
+      "source_operation_ordinal": 78
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.804077040117352,
+      "discharge_ordinal": 30,
+      "duration_s": 3392.719,
+      "integral_discharge_only_Ah": 1.809663572394257,
+      "median_current_A": -2.0124990493755295,
+      "minimum_measured_voltage_V": 2.541762355407921,
+      "source_operation_ordinal": 82
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.8518025516704486,
+      "discharge_ordinal": 31,
+      "duration_s": 3470.672,
+      "integral_discharge_only_Ah": 1.8545375041669099,
+      "median_current_A": -2.0126001300364584,
+      "minimum_measured_voltage_V": 2.628919415830567,
+      "source_operation_ordinal": 86
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.8307038456739428,
+      "discharge_ordinal": 32,
+      "duration_s": 3414.109,
+      "integral_discharge_only_Ah": 1.8334070886540081,
+      "median_current_A": -2.0125964170136124,
+      "minimum_measured_voltage_V": 2.6312552691827045,
+      "source_operation_ordinal": 90
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.8199041089501267,
+      "discharge_ordinal": 33,
+      "duration_s": 3395.219,
+      "integral_discharge_only_Ah": 1.8226251343468796,
+      "median_current_A": -2.012367359829717,
+      "minimum_measured_voltage_V": 2.654880745360911,
+      "source_operation_ordinal": 94
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.8093079637028517,
+      "discharge_ordinal": 34,
+      "duration_s": 3386.0,
+      "integral_discharge_only_Ah": 1.812001608650322,
+      "median_current_A": -2.012136880587953,
+      "minimum_measured_voltage_V": 2.6749688422803803,
+      "source_operation_ordinal": 98
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.80460990458052,
+      "discharge_ordinal": 35,
+      "duration_s": 3368.187,
+      "integral_discharge_only_Ah": 1.8073158659016229,
+      "median_current_A": -2.0121464304107914,
+      "minimum_measured_voltage_V": 2.6159705726789904,
+      "source_operation_ordinal": 102
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.7993770651972192,
+      "discharge_ordinal": 36,
+      "duration_s": 3368.266,
+      "integral_discharge_only_Ah": 1.8021004378136756,
+      "median_current_A": -2.0124984794033223,
+      "minimum_measured_voltage_V": 2.658447162110498,
+      "source_operation_ordinal": 106
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.7884432335370462,
+      "discharge_ordinal": 37,
+      "duration_s": 3358.719,
+      "integral_discharge_only_Ah": 1.7911583039972019,
+      "median_current_A": -2.0121932299253253,
+      "minimum_measured_voltage_V": 2.6979426084271156,
+      "source_operation_ordinal": 110
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.7829230484252723,
+      "discharge_ordinal": 38,
+      "duration_s": 3339.5,
+      "integral_discharge_only_Ah": 1.7856437803156087,
+      "median_current_A": -2.0119634383904694,
+      "minimum_measured_voltage_V": 2.6617272246516333,
+      "source_operation_ordinal": 114
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.7730337158018288,
+      "discharge_ordinal": 39,
+      "duration_s": 3331.265,
+      "integral_discharge_only_Ah": 1.7757491137892187,
+      "median_current_A": -2.0122048157931958,
+      "minimum_measured_voltage_V": 2.699288287625812,
+      "source_operation_ordinal": 118
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.773037755078937,
+      "discharge_ordinal": 40,
+      "duration_s": 3321.188,
+      "integral_discharge_only_Ah": 1.7758185028850713,
+      "median_current_A": -2.012634879836354,
+      "minimum_measured_voltage_V": 2.6127932408838532,
+      "source_operation_ordinal": 122
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.7678721106662054,
+      "discharge_ordinal": 41,
+      "duration_s": 3321.844,
+      "integral_discharge_only_Ah": 1.7706131244646208,
+      "median_current_A": -2.012466865075766,
+      "minimum_measured_voltage_V": 2.6637064901468075,
+      "source_operation_ordinal": 126
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.7623150704093087,
+      "discharge_ordinal": 42,
+      "duration_s": 3311.828,
+      "integral_discharge_only_Ah": 1.7650672776492886,
+      "median_current_A": -2.012440282542928,
+      "minimum_measured_voltage_V": 2.6668454289754746,
+      "source_operation_ordinal": 130
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.7676172924938447,
+      "discharge_ordinal": 43,
+      "duration_s": 3327.391,
+      "integral_discharge_only_Ah": 1.7732275720505641,
+      "median_current_A": -2.0124355143660067,
+      "minimum_measured_voltage_V": 2.684431051981017,
+      "source_operation_ordinal": 134
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.762668359743147,
+      "discharge_ordinal": 44,
+      "duration_s": 3312.078,
+      "integral_discharge_only_Ah": 1.7653961099683966,
+      "median_current_A": -2.012259929132635,
+      "minimum_measured_voltage_V": 2.645224362345869,
+      "source_operation_ordinal": 136
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.7517304870664143,
+      "discharge_ordinal": 45,
+      "duration_s": 3293.172,
+      "integral_discharge_only_Ah": 1.7545009915468455,
+      "median_current_A": -2.0120918345450907,
+      "minimum_measured_voltage_V": 2.6603527244917,
+      "source_operation_ordinal": 140
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.7418496047960008,
+      "discharge_ordinal": 46,
+      "duration_s": 3275.328,
+      "integral_discharge_only_Ah": 1.7446197887168982,
+      "median_current_A": -2.012447892515107,
+      "minimum_measured_voltage_V": 2.6926849789916263,
+      "source_operation_ordinal": 144
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.7360913511847138,
+      "discharge_ordinal": 47,
+      "duration_s": 3265.016,
+      "integral_discharge_only_Ah": 1.7388570061004738,
+      "median_current_A": -2.0122983167821515,
+      "minimum_measured_voltage_V": 2.670544734728978,
+      "source_operation_ordinal": 148
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.7936240148573608,
+      "discharge_ordinal": 48,
+      "duration_s": 3328.937,
+      "integral_discharge_only_Ah": 1.7963277617652365,
+      "median_current_A": -2.0122220102988893,
+      "minimum_measured_voltage_V": 2.605158060541757,
+      "source_operation_ordinal": 150
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.7831890223273275,
+      "discharge_ordinal": 49,
+      "duration_s": 3329.266,
+      "integral_discharge_only_Ah": 1.7858823818165082,
+      "median_current_A": -2.012210113915879,
+      "minimum_measured_voltage_V": 2.672012007453096,
+      "source_operation_ordinal": 154
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.7673642076278957,
+      "discharge_ordinal": 50,
+      "duration_s": 3301.579,
+      "integral_discharge_only_Ah": 1.7700706184399535,
+      "median_current_A": -2.0120455482443322,
+      "minimum_measured_voltage_V": 2.674271233724938,
+      "source_operation_ordinal": 158
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.7570177850353066,
+      "discharge_ordinal": 51,
+      "duration_s": 3283.563,
+      "integral_discharge_only_Ah": 1.7597855334935382,
+      "median_current_A": -2.0120526546612765,
+      "minimum_measured_voltage_V": 2.6309416727017187,
+      "source_operation_ordinal": 162
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.7468706179837907,
+      "discharge_ordinal": 52,
+      "duration_s": 3275.125,
+      "integral_discharge_only_Ah": 1.7496352401766493,
+      "median_current_A": -2.012140357308139,
+      "minimum_measured_voltage_V": 2.6629725743154204,
+      "source_operation_ordinal": 166
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.7417172507457144,
+      "discharge_ordinal": 53,
+      "duration_s": 3265.656,
+      "integral_discharge_only_Ah": 1.7444790791131035,
+      "median_current_A": -2.0122511797401406,
+      "minimum_measured_voltage_V": 2.612942119873717,
+      "source_operation_ordinal": 170
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.7364225056478186,
+      "discharge_ordinal": 54,
+      "duration_s": 3266.093,
+      "integral_discharge_only_Ah": 1.7392003964220837,
+      "median_current_A": -2.0121451617100337,
+      "minimum_measured_voltage_V": 2.6157198442661476,
+      "source_operation_ordinal": 174
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.7263217239235826,
+      "discharge_ordinal": 55,
+      "duration_s": 3257.594,
+      "integral_discharge_only_Ah": 1.729101339099195,
+      "median_current_A": -2.0122252480585505,
+      "minimum_measured_voltage_V": 2.6287695472774453,
+      "source_operation_ordinal": 178
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.7158065389330133,
+      "discharge_ordinal": 56,
+      "duration_s": 3248.593,
+      "integral_discharge_only_Ah": 1.7185724159167841,
+      "median_current_A": -2.0123111827004085,
+      "minimum_measured_voltage_V": 2.6655106679421823,
+      "source_operation_ordinal": 182
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.710533351135192,
+      "discharge_ordinal": 57,
+      "duration_s": 3238.766,
+      "integral_discharge_only_Ah": 1.7133124025806983,
+      "median_current_A": -2.0122926155899084,
+      "minimum_measured_voltage_V": 2.650495153350403,
+      "source_operation_ordinal": 186
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.706014499648521,
+      "discharge_ordinal": 58,
+      "duration_s": 3240.14,
+      "integral_discharge_only_Ah": 1.7087749046178768,
+      "median_current_A": -2.01269809494819,
+      "minimum_measured_voltage_V": 2.643236235233877,
+      "source_operation_ordinal": 190
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.7003110272642588,
+      "discharge_ordinal": 59,
+      "duration_s": 3230.109,
+      "integral_discharge_only_Ah": 1.7030820993987874,
+      "median_current_A": -2.012402115801722,
+      "minimum_measured_voltage_V": 2.656450207001938,
+      "source_operation_ordinal": 194
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.6945798601797895,
+      "discharge_ordinal": 60,
+      "duration_s": 3229.7810000000027,
+      "integral_discharge_only_Ah": 1.6973514317919927,
+      "median_current_A": -2.0123178238075816,
+      "minimum_measured_voltage_V": 2.626177688152069,
+      "source_operation_ordinal": 198
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.6849029086609286,
+      "discharge_ordinal": 61,
+      "duration_s": 3212.469,
+      "integral_discharge_only_Ah": 1.6876450616691867,
+      "median_current_A": -2.0121229489166246,
+      "minimum_measured_voltage_V": 2.6582230344240045,
+      "source_operation_ordinal": 202
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.6744741591159717,
+      "discharge_ordinal": 62,
+      "duration_s": 3213.219,
+      "integral_discharge_only_Ah": 1.677275154066137,
+      "median_current_A": -2.0123580719669816,
+      "minimum_measured_voltage_V": 2.695100237338448,
+      "source_operation_ordinal": 206
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.6745692479879102,
+      "discharge_ordinal": 63,
+      "duration_s": 3203.578,
+      "integral_discharge_only_Ah": 1.6773349573992724,
+      "median_current_A": -2.0123736274533752,
+      "minimum_measured_voltage_V": 2.639091813583503,
+      "source_operation_ordinal": 210
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.663716375981405,
+      "discharge_ordinal": 64,
+      "duration_s": 3195.125,
+      "integral_discharge_only_Ah": 1.6664778287572146,
+      "median_current_A": -2.0119322947552423,
+      "minimum_measured_voltage_V": 2.6857210282450983,
+      "source_operation_ordinal": 214
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.659013868748246,
+      "discharge_ordinal": 65,
+      "duration_s": 3195.3129999999946,
+      "integral_discharge_only_Ah": 1.6618011216187263,
+      "median_current_A": -2.012368402720058,
+      "minimum_measured_voltage_V": 2.69017866510873,
+      "source_operation_ordinal": 216
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.6538540573335014,
+      "discharge_ordinal": 66,
+      "duration_s": 3186.297,
+      "integral_discharge_only_Ah": 1.656662997741955,
+      "median_current_A": -2.0123311953203356,
+      "minimum_measured_voltage_V": 2.639895313359579,
+      "source_operation_ordinal": 220
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.642653782130131,
+      "discharge_ordinal": 67,
+      "duration_s": 3176.438,
+      "integral_discharge_only_Ah": 1.6454516783387692,
+      "median_current_A": -2.0121692658526658,
+      "minimum_measured_voltage_V": 2.68991452927918,
+      "source_operation_ordinal": 224
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.6378578430223698,
+      "discharge_ordinal": 68,
+      "duration_s": 3167.593,
+      "integral_discharge_only_Ah": 1.6406580482241344,
+      "median_current_A": -2.012337675041646,
+      "minimum_measured_voltage_V": 2.65935818848874,
+      "source_operation_ordinal": 228
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.6327350407099108,
+      "discharge_ordinal": 69,
+      "duration_s": 3167.719,
+      "integral_discharge_only_Ah": 1.6354990529477456,
+      "median_current_A": -2.0123609432147647,
+      "minimum_measured_voltage_V": 2.6657030585650423,
+      "source_operation_ordinal": 232
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.6277528915533617,
+      "discharge_ordinal": 70,
+      "duration_s": 3159.077999999994,
+      "integral_discharge_only_Ah": 1.6305659169124358,
+      "median_current_A": -2.0122276734020255,
+      "minimum_measured_voltage_V": 2.642986759012803,
+      "source_operation_ordinal": 236
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.622125485521159,
+      "discharge_ordinal": 71,
+      "duration_s": 3148.829,
+      "integral_discharge_only_Ah": 1.624884484657797,
+      "median_current_A": -2.012353030115584,
+      "minimum_measured_voltage_V": 2.6311169118893036,
+      "source_operation_ordinal": 240
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.6113256603765849,
+      "discharge_ordinal": 72,
+      "duration_s": 3149.094,
+      "integral_discharge_only_Ah": 1.614150815617454,
+      "median_current_A": -2.012366910286639,
+      "minimum_measured_voltage_V": 2.696157404617167,
+      "source_operation_ordinal": 244
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.6065631397488385,
+      "discharge_ordinal": 73,
+      "duration_s": 3140.547,
+      "integral_discharge_only_Ah": 1.6093588499535738,
+      "median_current_A": -2.0123415471910557,
+      "minimum_measured_voltage_V": 2.6667596238241567,
+      "source_operation_ordinal": 248
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.6015142233917594,
+      "discharge_ordinal": 74,
+      "duration_s": 3131.625,
+      "integral_discharge_only_Ah": 1.6043257654530259,
+      "median_current_A": -2.0121738610472706,
+      "minimum_measured_voltage_V": 2.6403185448373043,
+      "source_operation_ordinal": 252
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.590369231400328,
+      "discharge_ordinal": 75,
+      "duration_s": 3121.907,
+      "integral_discharge_only_Ah": 1.59318768768148,
+      "median_current_A": -2.0122079164130278,
+      "minimum_measured_voltage_V": 2.69892986372897,
+      "source_operation_ordinal": 256
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.5857889968242211,
+      "discharge_ordinal": 76,
+      "duration_s": 3122.125,
+      "integral_discharge_only_Ah": 1.5886150634571832,
+      "median_current_A": -2.012615976905946,
+      "minimum_measured_voltage_V": 2.6682466504352993,
+      "source_operation_ordinal": 260
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.5849430707374117,
+      "discharge_ordinal": 77,
+      "duration_s": 3121.672,
+      "integral_discharge_only_Ah": 1.5877519309960377,
+      "median_current_A": -2.0121066715348137,
+      "minimum_measured_voltage_V": 2.6479207279724903,
+      "source_operation_ordinal": 264
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.5955263892495937,
+      "discharge_ordinal": 78,
+      "duration_s": 3120.86,
+      "integral_discharge_only_Ah": 1.5982993776884562,
+      "median_current_A": -2.0123372381489535,
+      "minimum_measured_voltage_V": 2.6741633856529066,
+      "source_operation_ordinal": 266
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.5747301747801037,
+      "discharge_ordinal": 79,
+      "duration_s": 3103.828,
+      "integral_discharge_only_Ah": 1.577552875719812,
+      "median_current_A": -2.0119251925962414,
+      "minimum_measured_voltage_V": 2.6892528956736257,
+      "source_operation_ordinal": 270
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.5649019950937946,
+      "discharge_ordinal": 80,
+      "duration_s": 3095.094,
+      "integral_discharge_only_Ah": 1.5676973132922492,
+      "median_current_A": -2.012493310633894,
+      "minimum_measured_voltage_V": 2.688809122993162,
+      "source_operation_ordinal": 274
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.5597659473370362,
+      "discharge_ordinal": 81,
+      "duration_s": 3095.781,
+      "integral_discharge_only_Ah": 1.5626116849839475,
+      "median_current_A": -2.01256953747827,
+      "minimum_measured_voltage_V": 2.6743555987897745,
+      "source_operation_ordinal": 278
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.5594815668184234,
+      "discharge_ordinal": 82,
+      "duration_s": 3094.328,
+      "integral_discharge_only_Ah": 1.562310604866042,
+      "median_current_A": -2.01275829959709,
+      "minimum_measured_voltage_V": 2.6430294964336345,
+      "source_operation_ordinal": 282
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.55468935359061,
+      "discharge_ordinal": 83,
+      "duration_s": 3086.531,
+      "integral_discharge_only_Ah": 1.5575320067764804,
+      "median_current_A": -2.0126227556081173,
+      "minimum_measured_voltage_V": 2.6584858447131823,
+      "source_operation_ordinal": 286
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.5488741079890418,
+      "discharge_ordinal": 84,
+      "duration_s": 3085.625,
+      "integral_discharge_only_Ah": 1.5516906602312637,
+      "median_current_A": -2.012476783328941,
+      "minimum_measured_voltage_V": 2.629782173759164,
+      "source_operation_ordinal": 290
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.538236598942558,
+      "discharge_ordinal": 85,
+      "duration_s": 3067.203,
+      "integral_discharge_only_Ah": 1.5410283195898404,
+      "median_current_A": -2.012211003027612,
+      "minimum_measured_voltage_V": 2.6622967647315545,
+      "source_operation_ordinal": 294
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.527914258251028,
+      "discharge_ordinal": 86,
+      "duration_s": 3058.157,
+      "integral_discharge_only_Ah": 1.5307433056600694,
+      "median_current_A": -2.0123423430143053,
+      "minimum_measured_voltage_V": 2.682380966742509,
+      "source_operation_ordinal": 298
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.5285252629756445,
+      "discharge_ordinal": 87,
+      "duration_s": 3058.812,
+      "integral_discharge_only_Ah": 1.5313658207846053,
+      "median_current_A": -2.0127589874383136,
+      "minimum_measured_voltage_V": 2.6401894768922713,
+      "source_operation_ordinal": 302
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.522647325284378,
+      "discharge_ordinal": 88,
+      "duration_s": 3058.578,
+      "integral_discharge_only_Ah": 1.5255153820657845,
+      "median_current_A": -2.0122524874970793,
+      "minimum_measured_voltage_V": 2.693769409137257,
+      "source_operation_ordinal": 306
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.5174859938489869,
+      "discharge_ordinal": 89,
+      "duration_s": 3049.328,
+      "integral_discharge_only_Ah": 1.5203750308854391,
+      "median_current_A": -2.0123187253143633,
+      "minimum_measured_voltage_V": 2.695787450704935,
+      "source_operation_ordinal": 310
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.605818899130659,
+      "discharge_ordinal": 90,
+      "duration_s": 3177.219,
+      "integral_discharge_only_Ah": 1.6086303561780186,
+      "median_current_A": -2.0125543865761575,
+      "minimum_measured_voltage_V": 2.6920548172137724,
+      "source_operation_ordinal": 313
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.5638491446744425,
+      "discharge_ordinal": 91,
+      "duration_s": 3082.937,
+      "integral_discharge_only_Ah": 1.5666577720968786,
+      "median_current_A": -2.0127202279577823,
+      "minimum_measured_voltage_V": 2.629071246219689,
+      "source_operation_ordinal": 316
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.5480915247767786,
+      "discharge_ordinal": 92,
+      "duration_s": 3074.266,
+      "integral_discharge_only_Ah": 1.550911942595199,
+      "median_current_A": -2.012340093490632,
+      "minimum_measured_voltage_V": 2.631343871050918,
+      "source_operation_ordinal": 320
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.5323755631868592,
+      "discharge_ordinal": 93,
+      "duration_s": 3066.0,
+      "integral_discharge_only_Ah": 1.5352358696910198,
+      "median_current_A": -2.0121915233996575,
+      "minimum_measured_voltage_V": 2.6983970036642315,
+      "source_operation_ordinal": 324
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.5269528268489705,
+      "discharge_ordinal": 94,
+      "duration_s": 3056.437,
+      "integral_discharge_only_Ah": 1.5298029862452727,
+      "median_current_A": -2.0122639160394735,
+      "minimum_measured_voltage_V": 2.6338485871981514,
+      "source_operation_ordinal": 328
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.5169573017136326,
+      "discharge_ordinal": 95,
+      "duration_s": 3048.219,
+      "integral_discharge_only_Ah": 1.5198247159090206,
+      "median_current_A": -2.0121699077143527,
+      "minimum_measured_voltage_V": 2.671566207861818,
+      "source_operation_ordinal": 332
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.5118975960142693,
+      "discharge_ordinal": 96,
+      "duration_s": 3039.218,
+      "integral_discharge_only_Ah": 1.5147584518547625,
+      "median_current_A": -2.0125670581539543,
+      "minimum_measured_voltage_V": 2.6540810507928123,
+      "source_operation_ordinal": 336
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.5065638960681105,
+      "discharge_ordinal": 97,
+      "duration_s": 3039.047,
+      "integral_discharge_only_Ah": 1.5094289311833173,
+      "median_current_A": -2.012428555587304,
+      "minimum_measured_voltage_V": 2.656849703962618,
+      "source_operation_ordinal": 340
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.5015453526671363,
+      "discharge_ordinal": 98,
+      "duration_s": 3030.375,
+      "integral_discharge_only_Ah": 1.5044162875980192,
+      "median_current_A": -2.0122180170167683,
+      "minimum_measured_voltage_V": 2.6363048614501152,
+      "source_operation_ordinal": 344
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.4908444050400238,
+      "discharge_ordinal": 99,
+      "duration_s": 3021.0,
+      "integral_discharge_only_Ah": 1.493711826941372,
+      "median_current_A": -2.0124272446966773,
+      "minimum_measured_voltage_V": 2.69951692300468,
+      "source_operation_ordinal": 348
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.485868384561201,
+      "discharge_ordinal": 100,
+      "duration_s": 3021.75,
+      "integral_discharge_only_Ah": 1.4887787485069601,
+      "median_current_A": -2.012306492041961,
+      "minimum_measured_voltage_V": 2.698216006032282,
+      "source_operation_ordinal": 352
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.480413677976106,
+      "discharge_ordinal": 101,
+      "duration_s": 3012.265,
+      "integral_discharge_only_Ah": 1.483243229580665,
+      "median_current_A": -2.0119913165967023,
+      "minimum_measured_voltage_V": 2.6911707598773864,
+      "source_operation_ordinal": 356
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.4752095869031632,
+      "discharge_ordinal": 102,
+      "duration_s": 3002.641,
+      "integral_discharge_only_Ah": 1.4780354306665564,
+      "median_current_A": -2.0125728839250483,
+      "minimum_measured_voltage_V": 2.690162319231471,
+      "source_operation_ordinal": 360
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.4859035988304024,
+      "discharge_ordinal": 103,
+      "duration_s": 3012.0,
+      "integral_discharge_only_Ah": 1.4887657660792073,
+      "median_current_A": -2.012413391727179,
+      "minimum_measured_voltage_V": 2.6355034454892072,
+      "source_operation_ordinal": 364
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.4960918298136696,
+      "discharge_ordinal": 104,
+      "duration_s": 3020.11,
+      "integral_discharge_only_Ah": 1.4989827534430158,
+      "median_current_A": -2.0126587360752453,
+      "minimum_measured_voltage_V": 2.6594753656507684,
+      "source_operation_ordinal": 367
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.4808005946928984,
+      "discharge_ordinal": 105,
+      "duration_s": 3002.172000000006,
+      "integral_discharge_only_Ah": 1.4836639389657684,
+      "median_current_A": -2.0125196977768933,
+      "minimum_measured_voltage_V": 2.644554999824577,
+      "source_operation_ordinal": 371
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.4697543268466824,
+      "discharge_ordinal": 106,
+      "duration_s": 2992.703,
+      "integral_discharge_only_Ah": 1.4726162598554737,
+      "median_current_A": -2.01245637830021,
+      "minimum_measured_voltage_V": 2.6719601666204564,
+      "source_operation_ordinal": 375
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.4539012274845928,
+      "discharge_ordinal": 107,
+      "duration_s": 2964.468,
+      "integral_discharge_only_Ah": 1.4567718969888797,
+      "median_current_A": -2.0122117053311106,
+      "minimum_measured_voltage_V": 2.6598211033173382,
+      "source_operation_ordinal": 379
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.4541462067235693,
+      "discharge_ordinal": 108,
+      "duration_s": 2983.375,
+      "integral_discharge_only_Ah": 1.4570363581581771,
+      "median_current_A": -2.0128504714963875,
+      "minimum_measured_voltage_V": 2.688360455508818,
+      "source_operation_ordinal": 383
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.455023751906683,
+      "discharge_ordinal": 109,
+      "duration_s": 2975.297,
+      "integral_discharge_only_Ah": 1.4578789391822076,
+      "median_current_A": -2.0127936204619634,
+      "minimum_measured_voltage_V": 2.6376728619288525,
+      "source_operation_ordinal": 387
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.449042163761236,
+      "discharge_ordinal": 110,
+      "duration_s": 2974.9850000000006,
+      "integral_discharge_only_Ah": 1.4519227155073804,
+      "median_current_A": -2.0122547171055465,
+      "minimum_measured_voltage_V": 2.645120521151077,
+      "source_operation_ordinal": 391
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.4386709371480566,
+      "discharge_ordinal": 111,
+      "duration_s": 2966.25,
+      "integral_discharge_only_Ah": 1.441503784126685,
+      "median_current_A": -2.0121174487413835,
+      "minimum_measured_voltage_V": 2.698012437629632,
+      "source_operation_ordinal": 395
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.433445432156979,
+      "discharge_ordinal": 112,
+      "duration_s": 2956.359,
+      "integral_discharge_only_Ah": 1.4363623467461963,
+      "median_current_A": -2.0125240606449752,
+      "minimum_measured_voltage_V": 2.6928942772989077,
+      "source_operation_ordinal": 399
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.4333958900838095,
+      "discharge_ordinal": 113,
+      "duration_s": 2956.344,
+      "integral_discharge_only_Ah": 1.4362881560676715,
+      "median_current_A": -2.012595175943251,
+      "minimum_measured_voltage_V": 2.6483923655058113,
+      "source_operation_ordinal": 403
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.42806487344776,
+      "discharge_ordinal": 114,
+      "duration_s": 2956.406,
+      "integral_discharge_only_Ah": 1.430911095549914,
+      "median_current_A": -2.0124403682018204,
+      "minimum_measured_voltage_V": 2.6832134764261997,
+      "source_operation_ordinal": 407
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.4229203181741186,
+      "discharge_ordinal": 115,
+      "duration_s": 2947.266,
+      "integral_discharge_only_Ah": 1.425770339309487,
+      "median_current_A": -2.012381152743645,
+      "minimum_measured_voltage_V": 2.684960445221862,
+      "source_operation_ordinal": 411
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.417429032731308,
+      "discharge_ordinal": 116,
+      "duration_s": 2937.984,
+      "integral_discharge_only_Ah": 1.4202688243232917,
+      "median_current_A": -2.0120718289765875,
+      "minimum_measured_voltage_V": 2.669922120529456,
+      "source_operation_ordinal": 415
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.412409228794446,
+      "discharge_ordinal": 117,
+      "duration_s": 2929.125,
+      "integral_discharge_only_Ah": 1.415309735022548,
+      "median_current_A": -2.012339727859092,
+      "minimum_measured_voltage_V": 2.664105530655056,
+      "source_operation_ordinal": 419
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.412578792940193,
+      "discharge_ordinal": 118,
+      "duration_s": 2928.454,
+      "integral_discharge_only_Ah": 1.415451731809235,
+      "median_current_A": -2.0125896386308533,
+      "minimum_measured_voltage_V": 2.634098605983684,
+      "source_operation_ordinal": 423
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.4075983731469897,
+      "discharge_ordinal": 119,
+      "duration_s": 2929.375,
+      "integral_discharge_only_Ah": 1.4105092613457857,
+      "median_current_A": -2.012723433226187,
+      "minimum_measured_voltage_V": 2.68378702970616,
+      "source_operation_ordinal": 427
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.4333920485221476,
+      "discharge_ordinal": 120,
+      "duration_s": 2946.031,
+      "integral_discharge_only_Ah": 1.4362698207110018,
+      "median_current_A": -2.012709644759657,
+      "minimum_measured_voltage_V": 2.660031949282934,
+      "source_operation_ordinal": 431
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.4382550176792908,
+      "discharge_ordinal": 121,
+      "duration_s": 2955.438,
+      "integral_discharge_only_Ah": 1.4411430962886738,
+      "median_current_A": -2.0124429194819426,
+      "minimum_measured_voltage_V": 2.650011641082063,
+      "source_operation_ordinal": 433
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.4173547174485526,
+      "discharge_ordinal": 122,
+      "duration_s": 2937.625,
+      "integral_discharge_only_Ah": 1.4202104215395475,
+      "median_current_A": -2.012360469338709,
+      "minimum_measured_voltage_V": 2.6936969083341418,
+      "source_operation_ordinal": 437
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.406981663677643,
+      "discharge_ordinal": 123,
+      "duration_s": 2929.078,
+      "integral_discharge_only_Ah": 1.4098353426296675,
+      "median_current_A": -2.0122084815795533,
+      "minimum_measured_voltage_V": 2.697073130067154,
+      "source_operation_ordinal": 441
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.4012037783587625,
+      "discharge_ordinal": 124,
+      "duration_s": 2918.375,
+      "integral_discharge_only_Ah": 1.404064601670206,
+      "median_current_A": -2.012186782955959,
+      "minimum_measured_voltage_V": 2.6806995515145213,
+      "source_operation_ordinal": 445
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3967008232726328,
+      "discharge_ordinal": 125,
+      "duration_s": 2919.812,
+      "integral_discharge_only_Ah": 1.3995533940322913,
+      "median_current_A": -2.012311564933522,
+      "minimum_measured_voltage_V": 2.6695398084864568,
+      "source_operation_ordinal": 449
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.391284788852726,
+      "discharge_ordinal": 126,
+      "duration_s": 2900.422,
+      "integral_discharge_only_Ah": 1.3941526003982816,
+      "median_current_A": -2.0122422514974048,
+      "minimum_measured_voltage_V": 2.671695307817951,
+      "source_operation_ordinal": 453
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3862287677978349,
+      "discharge_ordinal": 127,
+      "duration_s": 2901.375,
+      "integral_discharge_only_Ah": 1.3890682205913991,
+      "median_current_A": -2.012147649748763,
+      "minimum_measured_voltage_V": 2.661289185949965,
+      "source_operation_ordinal": 457
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3804366761974138,
+      "discharge_ordinal": 128,
+      "duration_s": 2901.187,
+      "integral_discharge_only_Ah": 1.3832819278630677,
+      "median_current_A": -2.012173980593699,
+      "minimum_measured_voltage_V": 2.667817533540102,
+      "source_operation_ordinal": 461
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3752364150256224,
+      "discharge_ordinal": 129,
+      "duration_s": 2891.64,
+      "integral_discharge_only_Ah": 1.3780877745195972,
+      "median_current_A": -2.012122084386797,
+      "minimum_measured_voltage_V": 2.684008069130594,
+      "source_operation_ordinal": 465
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3705128024895008,
+      "discharge_ordinal": 130,
+      "duration_s": 2882.906,
+      "integral_discharge_only_Ah": 1.373352815736587,
+      "median_current_A": -2.012205539209333,
+      "minimum_measured_voltage_V": 2.6585256208771644,
+      "source_operation_ordinal": 469
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3705085566270399,
+      "discharge_ordinal": 131,
+      "duration_s": 2883.265,
+      "integral_discharge_only_Ah": 1.3733590315962987,
+      "median_current_A": -2.012213051256982,
+      "minimum_measured_voltage_V": 2.6372250579822927,
+      "source_operation_ordinal": 473
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3647355108681518,
+      "discharge_ordinal": 132,
+      "duration_s": 2882.969,
+      "integral_discharge_only_Ah": 1.3675710970800876,
+      "median_current_A": -2.012177640077462,
+      "minimum_measured_voltage_V": 2.6514257735606432,
+      "source_operation_ordinal": 477
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.375392016895762,
+      "discharge_ordinal": 133,
+      "duration_s": 2891.656,
+      "integral_discharge_only_Ah": 1.37821858568159,
+      "median_current_A": -2.011962577426471,
+      "minimum_measured_voltage_V": 2.676384659108382,
+      "source_operation_ordinal": 481
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3861115151535393,
+      "discharge_ordinal": 134,
+      "duration_s": 2901.25,
+      "integral_discharge_only_Ah": 1.3889425988231323,
+      "median_current_A": -2.0121272445362735,
+      "minimum_measured_voltage_V": 2.6949138502817815,
+      "source_operation_ordinal": 483
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3698500035838939,
+      "discharge_ordinal": 135,
+      "duration_s": 2891.703,
+      "integral_discharge_only_Ah": 1.3726831892729816,
+      "median_current_A": -2.012160053801402,
+      "minimum_measured_voltage_V": 2.6973343716306273,
+      "source_operation_ordinal": 485
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3647827949260758,
+      "discharge_ordinal": 136,
+      "duration_s": 2883.016,
+      "integral_discharge_only_Ah": 1.3676387404253854,
+      "median_current_A": -2.0120094341712798,
+      "minimum_measured_voltage_V": 2.642540259937964,
+      "source_operation_ordinal": 489
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3543220466259964,
+      "discharge_ordinal": 137,
+      "duration_s": 2873.453,
+      "integral_discharge_only_Ah": 1.3571570551346759,
+      "median_current_A": -2.0120011771526176,
+      "minimum_measured_voltage_V": 2.699226257883075,
+      "source_operation_ordinal": 493
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3546417018378962,
+      "discharge_ordinal": 138,
+      "duration_s": 2874.031,
+      "integral_discharge_only_Ah": 1.3575309897354766,
+      "median_current_A": -2.01207663649836,
+      "minimum_measured_voltage_V": 2.676480329780849,
+      "source_operation_ordinal": 497
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3547039213192407,
+      "discharge_ordinal": 139,
+      "duration_s": 2874.234,
+      "integral_discharge_only_Ah": 1.357558537441041,
+      "median_current_A": -2.0120412499204265,
+      "minimum_measured_voltage_V": 2.642142168479886,
+      "source_operation_ordinal": 501
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.349314997503458,
+      "discharge_ordinal": 140,
+      "duration_s": 2864.984,
+      "integral_discharge_only_Ah": 1.3521501264766065,
+      "median_current_A": -2.011920593995424,
+      "minimum_measured_voltage_V": 2.644725254926797,
+      "source_operation_ordinal": 505
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3441891937970554,
+      "discharge_ordinal": 141,
+      "duration_s": 2855.093,
+      "integral_discharge_only_Ah": 1.3470342982424064,
+      "median_current_A": -2.012090683215444,
+      "minimum_measured_voltage_V": 2.632270655366611,
+      "source_operation_ordinal": 509
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3389913790695755,
+      "discharge_ordinal": 142,
+      "duration_s": 2855.625,
+      "integral_discharge_only_Ah": 1.341891813190383,
+      "median_current_A": -2.0122478132494495,
+      "minimum_measured_voltage_V": 2.6391006118876117,
+      "source_operation_ordinal": 513
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3389145230206971,
+      "discharge_ordinal": 143,
+      "duration_s": 2855.594,
+      "integral_discharge_only_Ah": 1.3417756756435226,
+      "median_current_A": -2.0123257611476237,
+      "minimum_measured_voltage_V": 2.637841830893275,
+      "source_operation_ordinal": 517
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3340066759761655,
+      "discharge_ordinal": 144,
+      "duration_s": 2847.437,
+      "integral_discharge_only_Ah": 1.336854522492188,
+      "median_current_A": -2.012015767762579,
+      "minimum_measured_voltage_V": 2.668286095904868,
+      "source_operation_ordinal": 521
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3286444309174914,
+      "discharge_ordinal": 145,
+      "duration_s": 2847.36,
+      "integral_discharge_only_Ah": 1.3314865317421378,
+      "median_current_A": -2.0119168492889585,
+      "minimum_measured_voltage_V": 2.6490198126838553,
+      "source_operation_ordinal": 525
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3231708992276219,
+      "discharge_ordinal": 146,
+      "duration_s": 2837.328,
+      "integral_discharge_only_Ah": 1.3260552679809179,
+      "median_current_A": -2.012040149493025,
+      "minimum_measured_voltage_V": 2.664058512378051,
+      "source_operation_ordinal": 529
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3181691588445197,
+      "discharge_ordinal": 147,
+      "duration_s": 2837.281,
+      "integral_discharge_only_Ah": 1.3210709948612265,
+      "median_current_A": -2.012112463326549,
+      "minimum_measured_voltage_V": 2.6883611693898826,
+      "source_operation_ordinal": 533
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3184664436640334,
+      "discharge_ordinal": 148,
+      "duration_s": 2838.515,
+      "integral_discharge_only_Ah": 1.3214151914912509,
+      "median_current_A": -2.012646301447612,
+      "minimum_measured_voltage_V": 2.6869753836302124,
+      "source_operation_ordinal": 537
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.318293040102702,
+      "discharge_ordinal": 149,
+      "duration_s": 2828.328,
+      "integral_discharge_only_Ah": 1.321175846961164,
+      "median_current_A": -2.0122572021006766,
+      "minimum_measured_voltage_V": 2.6507536817766586,
+      "source_operation_ordinal": 541
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.323872422244268,
+      "discharge_ordinal": 150,
+      "duration_s": 2838.265,
+      "integral_discharge_only_Ah": 1.326762310702267,
+      "median_current_A": -2.012361620668634,
+      "minimum_measured_voltage_V": 2.6646322789106516,
+      "source_operation_ordinal": 545
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3601216766554785,
+      "discharge_ordinal": 151,
+      "duration_s": 2864.547,
+      "integral_discharge_only_Ah": 1.362936557354909,
+      "median_current_A": -2.0122763834287354,
+      "minimum_measured_voltage_V": 2.6400211837268666,
+      "source_operation_ordinal": 548
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3395306867947354,
+      "discharge_ordinal": 152,
+      "duration_s": 2846.39,
+      "integral_discharge_only_Ah": 1.342429808218893,
+      "median_current_A": -2.0123307892070894,
+      "minimum_measured_voltage_V": 2.674198661305034,
+      "source_operation_ordinal": 552
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3290286565120697,
+      "discharge_ordinal": 153,
+      "duration_s": 2837.969,
+      "integral_discharge_only_Ah": 1.3318634802574576,
+      "median_current_A": -2.0121745458510496,
+      "minimum_measured_voltage_V": 2.696427051131168,
+      "source_operation_ordinal": 556
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3236741274998955,
+      "discharge_ordinal": 154,
+      "duration_s": 2838.156,
+      "integral_discharge_only_Ah": 1.3265524508742343,
+      "median_current_A": -2.0120598554876183,
+      "minimum_measured_voltage_V": 2.6928340297696836,
+      "source_operation_ordinal": 560
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.318633896753293,
+      "discharge_ordinal": 155,
+      "duration_s": 2829.843,
+      "integral_discharge_only_Ah": 1.3215442265501844,
+      "median_current_A": -2.0120799108813503,
+      "minimum_measured_voltage_V": 2.681747855329962,
+      "source_operation_ordinal": 564
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3134751321324272,
+      "discharge_ordinal": 156,
+      "duration_s": 2829.625,
+      "integral_discharge_only_Ah": 1.3164129146404737,
+      "median_current_A": -2.012301863553561,
+      "minimum_measured_voltage_V": 2.696791414385091,
+      "source_operation_ordinal": 568
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3132020634442203,
+      "discharge_ordinal": 157,
+      "duration_s": 2819.437,
+      "integral_discharge_only_Ah": 1.3160428953708267,
+      "median_current_A": -2.012197066422532,
+      "minimum_measured_voltage_V": 2.664695973142795,
+      "source_operation_ordinal": 572
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3077959946944353,
+      "discharge_ordinal": 158,
+      "duration_s": 2819.579,
+      "integral_discharge_only_Ah": 1.3107319922052059,
+      "median_current_A": -2.012139637077194,
+      "minimum_measured_voltage_V": 2.679191623358613,
+      "source_operation_ordinal": 576
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3030329186405918,
+      "discharge_ordinal": 159,
+      "duration_s": 2810.672,
+      "integral_discharge_only_Ah": 1.3059460234289797,
+      "median_current_A": -2.012389150051558,
+      "minimum_measured_voltage_V": 2.699983457940659,
+      "source_operation_ordinal": 580
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3033573559038205,
+      "discharge_ordinal": 160,
+      "duration_s": 2811.485,
+      "integral_discharge_only_Ah": 1.30623548288731,
+      "median_current_A": -2.0123357584231902,
+      "minimum_measured_voltage_V": 2.666300786624286,
+      "source_operation_ordinal": 584
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3034100438655642,
+      "discharge_ordinal": 161,
+      "duration_s": 2802.422,
+      "integral_discharge_only_Ah": 1.3062810983747033,
+      "median_current_A": -2.0120858204873233,
+      "minimum_measured_voltage_V": 2.6308501373847837,
+      "source_operation_ordinal": 588
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.2978870806495706,
+      "discharge_ordinal": 162,
+      "duration_s": 2801.625,
+      "integral_discharge_only_Ah": 1.3008007015888676,
+      "median_current_A": -2.0120893040106145,
+      "minimum_measured_voltage_V": 2.673348140468748,
+      "source_operation_ordinal": 592
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.2980735056918902,
+      "discharge_ordinal": 163,
+      "duration_s": 2802.031,
+      "integral_discharge_only_Ah": 1.3010550579623752,
+      "median_current_A": -2.0123906236660947,
+      "minimum_measured_voltage_V": 2.632763831012711,
+      "source_operation_ordinal": 596
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.293463613844243,
+      "discharge_ordinal": 164,
+      "duration_s": 2793.39,
+      "integral_discharge_only_Ah": 1.296441013007447,
+      "median_current_A": -2.012550519227647,
+      "minimum_measured_voltage_V": 2.6687371180046218,
+      "source_operation_ordinal": 600
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.288003392619118,
+      "discharge_ordinal": 165,
+      "duration_s": 2793.39,
+      "integral_discharge_only_Ah": 1.2909304921251956,
+      "median_current_A": -2.0122775072260373,
+      "minimum_measured_voltage_V": 2.696396337945361,
+      "source_operation_ordinal": 604
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.2874525221379407,
+      "discharge_ordinal": 166,
+      "duration_s": 2792.485,
+      "integral_discharge_only_Ah": 1.2903609787896244,
+      "median_current_A": -2.0123225758994394,
+      "minimum_measured_voltage_V": 2.6794834862925194,
+      "source_operation_ordinal": 608
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3090153642307354,
+      "discharge_ordinal": 167,
+      "duration_s": 2802.016,
+      "integral_discharge_only_Ah": 1.3118874030541798,
+      "median_current_A": -2.0124327537025124,
+      "minimum_measured_voltage_V": 2.6787137407179737,
+      "source_operation_ordinal": 612
+    },
+    {
+      "ambient_C": 24,
+      "capacity_Ah": 1.3250793286429356,
+      "discharge_ordinal": 168,
+      "duration_s": 2820.39,
+      "integral_discharge_only_Ah": 1.327936921726576,
+      "median_current_A": -2.0129799362613565,
+      "minimum_measured_voltage_V": 2.655378369801326,
+      "source_operation_ordinal": 614
+    }
+  ],
+  "official_catalog": "https://www.nasa.gov/intelligent-systems-division/discovery-and-systems-health/pcoe/pcoe-data-set-repository/",
+  "retrieval": {
+    "kind": "identical_public_mirror_bytes",
+    "mirrors": [
+      "https://raw.githubusercontent.com/LucijaZuzic/LI_NASA/HEAD/data/NASA_batteries/B0005.mat",
+      "https://raw.githubusercontent.com/anirudhkhatry/SOH-prediction-using-NASA-Dataset/HEAD/B0005.mat"
+    ],
+    "official_download_verified": false,
+    "sha256": "0eae4585baf3f200c09fe24c5ab884f1889679fc75206ca1aa19da704104f0b0"
+  },
+  "schema": "ymir.reference_observations.v1",
+  "source": "NASA Ames PCoE B0005",
+  "specimen": "B0005"
+}

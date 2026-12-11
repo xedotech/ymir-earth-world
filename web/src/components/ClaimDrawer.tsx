@@ -38,6 +38,24 @@ export const ClaimDrawer: React.FC<ClaimDrawerProps> = ({
   const [csvMsg, setCsvMsg] = useState<string>("");
   const [manifestJson, setManifestJson] = useState<string>("");
 
+  const [comparison, setComparison] = useState<
+    Awaited<ReturnType<typeof api.batteryReferenceComparison>> | null
+  >(null);
+  const [comparisonUnavailable, setComparisonUnavailable] = useState(false);
+
+  useEffect(() => {
+    if (mode !== "gap") return;
+    let active = true;
+    setComparison(null);
+    setComparisonUnavailable(false);
+    api.batteryReferenceComparison().then((result) => {
+      if (active) setComparison(result);
+    }).catch(() => {
+      if (active) setComparisonUnavailable(true);
+    });
+    return () => { active = false; };
+  }, [mode]);
+
   // Cloud & API Key Manager States
   const [keysData, setKeysData] = useState<{
     require_auth: boolean;
@@ -275,12 +293,31 @@ export const ClaimDrawer: React.FC<ClaimDrawerProps> = ({
                 {csvMsg && <div className="font-mono" style={{ marginTop: 8, fontSize: 11, color: "var(--ymir-cyan)" }}>{csvMsg}</div>}
               </div>
 
-              {realityGaps.map((g) => (
+              <div className="card">
+                <div className="card-title">NASA B0005 measured capacity</div>
+                <p>Full battery model: not comparable. Cell parameters and full test conditions aren’t matched.</p>
+                {comparison && (
+                  <p>
+                    Across {comparison.all_after_baseline.count} discharges after baseline, the standalone curve’s
+                    mean error was {comparison.all_after_baseline.quadratic.mae_percentage_points.toFixed(2)}
+                    {" percentage points (no-fade baseline: "}
+                    {comparison.all_after_baseline.no_fade.mae_percentage_points.toFixed(2)}
+                    {"). This check does not calibrate the battery model."}
+                  </p>
+                )}
+                {comparisonUnavailable && <p>Measured comparison unavailable. No bundled result was substituted.</p>}
+              </div>
+
+              {realityGaps.map((g) => {
+                const legacyBattery = g.pack_id === "battery_electrochem" &&
+                  g.anchor_name === "NASA PCoE B0005 18650 Capacity Fade (168 cycles)";
+                return (
                 <div key={g.gap_id} className="card">
                   <div className="card-title">
                     <span>{g.pack_id}</span>
-                    <span className={`badge ${g.calibrated ? "badge-calibrated" : "badge-warn"}`}>
-                      {g.calibrated ? `CALIBRATED · MAE ${g.mae_pct}%` : `GAP ${g.mae_pct}%`}
+                    <span className={`badge ${g.calibrated && !legacyBattery ? "badge-calibrated" : "badge-warn"}`}>
+                      {legacyBattery ? "LEGACY BUNDLED CHECK" :
+                        g.calibrated ? `CALIBRATED · MAE ${g.mae_pct}%` : `GAP ${g.mae_pct}%`}
                     </span>
                   </div>
                   <div style={{ fontSize: 13, fontWeight: 600 }}>{g.anchor_name}</div>
@@ -289,7 +326,8 @@ export const ClaimDrawer: React.FC<ClaimDrawerProps> = ({
                     MAE: {g.mae_pct}% · Max Error: {g.max_error_pct}% · RMSE: {g.rmse}
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </>
           )}
 

@@ -99,6 +99,78 @@ export function buildOccluderGrid(
   return { cellSize, cells, occluders };
 }
 
+// Scratch lives only for a geometry bake. Bound both cells and references so
+// a wide or unusually dense imported district cannot grow the cache indefinitely.
+const MAX_NEIGHBOR_CELLS = 256;
+const MAX_NEIGHBOR_REFS = 8192;
+interface RadiosityScratch {
+  seenStamp: Int32Array;
+  stamp: number;
+  neighbors: Map<string, OccluderEntry[]>;
+  neighborRefs: number;
+  buffer: OccluderEntry[];
+  lastX: number;
+  lastZ: number;
+  last: OccluderEntry[];
+}
+
+function occludersNearCell(grid: OccluderGrid, gx: number, gz: number, scratch?: RadiosityScratch): OccluderEntry[] {
+  if (scratch && gx === scratch.lastX && gz === scratch.lastZ) return scratch.last;
+  const cellKey = `${gx},${gz}`;
+  const cached = scratch?.neighbors.get(cellKey);
+  if (cached) {
+    scratch!.lastX = gx;
+    scratch!.lastZ = gz;
+    scratch!.last = cached;
+    return cached;
+  }
+
+  const entries = scratch ? scratch.buffer : [];
+  entries.length = 0;
+  const seen = scratch ? null : new Set<number>();
+  if (scratch) {
+    // Advance once per uncached cell, not once per vertex.
+    if (scratch.stamp === 0x7fffffff) {
+      scratch.seenStamp.fill(0);
+      scratch.stamp = 0;
+    }
+    scratch.stamp++;
+  }
+
+  // Preserve the original nested-cell and first-seen entry order: changing
+  // accumulation order could change float32 colors of otherwise identical vertices.
+  for (let ox = -1; ox <= 1; ox++) {
+    for (let oz = -1; oz <= 1; oz++) {
+      const bucket = grid.cells.get(`${gx + ox},${gz + oz}`);
+      if (!bucket) continue;
+      for (const occ of bucket) {
+        if (scratch) {
+          if (scratch.seenStamp[occ.id] === scratch.stamp) continue;
+          scratch.seenStamp[occ.id] = scratch.stamp;
+        } else {
+          if (seen!.has(occ.id)) continue;
+          seen!.add(occ.id);
+        }
+        entries.push(occ);
+      }
+    }
+  }
+
+  if (!scratch) return entries;
+  scratch.lastX = gx;
+  scratch.lastZ = gz;
+  if (scratch.neighbors.size < MAX_NEIGHBOR_CELLS &&
+      scratch.neighborRefs + entries.length <= MAX_NEIGHBOR_REFS) {
+    const snapshot = entries.slice();
+    scratch.neighbors.set(cellKey, snapshot);
+    scratch.neighborRefs += snapshot.length;
+    scratch.last = snapshot;
+  } else {
+    scratch.last = entries;
+  }
+  return scratch.last;
+}
+
 /**
  * Pure CPU Sky-View Factor (SVF), street-level Ground-Contact AO, upward sky lift,
  * and subtle warm canyon bounce light evaluated per vertex.
@@ -112,7 +184,7 @@ export function computeVertexRadiosityRgb(
   nz: number,
   groundY: number,
   grid: OccluderGrid,
-  scratch?: { seenStamp: Int32Array; stamp: number }
+  scratch?: RadiosityScratch
 ): [number, number, number] {
   const gx = Math.floor(wx / grid.cellSize);
   const gz = Math.floor(wz / grid.cellSize);
@@ -122,53 +194,38 @@ export function computeVertexRadiosityRgb(
 
   let occAccum = 0;
   let warmBounceAccum = 0;
-  const fallbackSeen = scratch ? null : new Set<number>();
 
-  for (let ox = -1; ox <= 1; ox++) {
-    for (let oz = -1; oz <= 1; oz++) {
-      const bucket = grid.cells.get(`${gx + ox},${gz + oz}`);
-      if (!bucket) continue;
-      for (let k = 0; k < bucket.length; k++) {
-        const occ = bucket[k];
-        if (scratch) {
-          if (scratch.seenStamp[occ.id] === scratch.stamp) continue;
-          scratch.seenStamp[occ.id] = scratch.stamp;
-        } else if (fallbackSeen) {
-          if (fallbackSeen.has(occ.id)) continue;
-          fallbackSeen.add(occ.id);
-        }
+  for (const occ of occludersNearCell(grid, gx, gz, scratch)) {
+    const dAbove = occ.topY - wy;
+    if (dAbove <= 0.4) continue;
 
-        const dx = occ.cx - wx;
-        const dz = occ.cz - wz;
-        const dist = Math.hypot(dx, dz);
-        if (dist < 1e-3 || dist > 86) continue;
+    const dx = occ.cx - wx;
+    const dz = occ.cz - wz;
+    if (Math.abs(dx) > 86 || Math.abs(dz) > 86) continue;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 1e-3 || dist > 86) continue;
 
-        // Skip self-interior occluder inside the building's own core
-        if (dist < occ.radius * 0.88 && wy < occ.topY + 0.5) continue;
+    // Skip self-interior occluder inside the building's own core
+    if (dist < occ.radius * 0.88 && wy < occ.topY + 0.5) continue;
 
-        const dAbove = occ.topY - wy;
-        if (dAbove <= 0.4) continue;
+    let dirWeight = 0;
+    if (isRoofOrUp) {
+      dirWeight = 0.55;
+    } else if (horizNormalLen > 1e-3) {
+      const dot2D = (dx * nx + dz * nz) / (dist * horizNormalLen);
+      if (dot2D <= 0.12) continue;
+      dirWeight = dot2D;
+    }
 
-        let dirWeight = 0;
-        if (isRoofOrUp) {
-          dirWeight = 0.55;
-        } else if (horizNormalLen > 1e-3) {
-          const dot2D = (dx * nx + dz * nz) / (dist * horizNormalLen);
-          if (dot2D <= 0.12) continue;
-          dirWeight = dot2D;
-        }
+    const effDist = Math.max(2.2, dist - occ.radius * 0.55);
+    const elevAngle = Math.atan2(dAbove, effDist);
+    const angleNorm = Math.min(1, Math.max(0, elevAngle / (Math.PI * 0.5)));
+    const falloff = 1.0 - Math.min(1, effDist / 86);
+    const contrib = angleNorm * dirWeight * (0.45 + 0.55 * falloff);
+    occAccum += contrib;
 
-        const effDist = Math.max(2.2, dist - occ.radius * 0.55);
-        const elevAngle = Math.atan2(dAbove, effDist);
-        const angleNorm = Math.min(1, Math.max(0, elevAngle / (Math.PI * 0.5)));
-        const falloff = 1.0 - Math.min(1, effDist / 86);
-        const contrib = angleNorm * dirWeight * (0.45 + 0.55 * falloff);
-        occAccum += contrib;
-
-        if (!isRoofOrUp && dAbove > 2.5 && effDist < 54) {
-          warmBounceAccum += contrib * 0.36;
-        }
-      }
+    if (!isRoofOrUp && dAbove > 2.5 && effDist < 54) {
+      warmBounceAccum += contrib * 0.36;
     }
   }
 
@@ -233,11 +290,18 @@ export function bakeUrbanRadiosityVertexColors(
   const rotY = worldTransform?.rotY ?? 0;
   const cosY = Math.cos(rotY);
   const sinY = Math.sin(rotY);
-  const seenStamp = new Int32Array(grid.occluders.length);
-  const scratch = { seenStamp, stamp: 1 };
+  const scratch: RadiosityScratch = {
+    seenStamp: new Int32Array(grid.occluders.length),
+    stamp: 0,
+    neighbors: new Map(),
+    neighborRefs: 0,
+    buffer: [],
+    lastX: NaN,
+    lastZ: NaN,
+    last: [],
+  };
 
   for (let i = 0; i < count; i++) {
-    scratch.stamp = i + 1;
     const lx = pos.getX(i);
     const ly = pos.getY(i);
     const lz = pos.getZ(i);

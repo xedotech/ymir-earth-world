@@ -174,7 +174,7 @@ class AerodynamicsThermoPack(PhysicsPack):
         claims = [
             {
                 "statement": f"Aerodynamic lift force at {solver_input['airspeed_m_s']:.1f} m/s, {solver_input['altitude_m']:.0f} m altitude",
-                "quantity": PhysicalQuantity(value=round(raw_output["lift_N"], 2), unit="N", uncertainty=round(raw_output["lift_N"] * 0.05, 2)),
+                "quantity": PhysicalQuantity(value=round(raw_output["lift_N"], 2), unit="N", uncertainty=round(abs(raw_output["lift_N"]) * 0.05, 2)),
             },
             {
                 "statement": "Aerodynamic lift-to-drag ratio (L/D)",

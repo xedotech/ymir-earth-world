@@ -26,6 +26,8 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from ymir.api.district_tiles import router as district_tiles_router
+from ymir.api.public_references import router as public_reference_router
 from ymir.engines.agent_crew import AGENTS, run_multi_agent_mission
 from ymir.engines.cesium_local import (
     get_local_cesium_status,
@@ -53,7 +55,7 @@ from ymir.engines.environment import (
     get_location,
     isa_atmosphere,
 )
-from ymir.engines.iot_stream import IoTTelemetryHub
+from ymir.engines.iot_stream import IoTTelemetryHub, StreamSelector
 from ymir.engines.matter import CONSTANTS, MATERIALS
 from ymir.engines.quote_audit import (
     CURRENCY_FX_PER_USD,
@@ -65,10 +67,11 @@ from ymir.engines.scientist import (
     run_energy_counterfactual_campaign,
 )
 from ymir.kernel.auth import AuthManager
+from ymir.kernel.chain_context import ChainContext
 from ymir.kernel.gap import RealityGapMeter
-from ymir.kernel.ledger import ClaimLedger
+from ymir.kernel.ledger import ChainContextPersistenceError, ClaimLedger
 from ymir.kernel.runtime import ComputeFabric
-from ymir.kernel.spec import AccessTier
+from ymir.kernel.spec import AccessTier, PackRunResult
 from ymir.packs import PACK_REGISTRY, get_pack
 from ymir.packs.battery import NASA_B0005_ANCHOR, run_nasa_b0005_anchor_prediction
 from ymir.packs.cfd_navier_stokes_2d import GHIA_1982_RE100, run_ghia_1982_anchor_prediction
@@ -77,6 +80,7 @@ from ymir.packs.molecular_quantum_chem import SZABO_OSTLUND_ANCHOR, run_szabo_os
 from ymir.packs.psychology_cognitive import RATCLIFF_DDM_ANCHOR, run_ratcliff_prospect_anchor
 from ymir.packs.structural_fea_2d import run_timoshenko_beam_anchor
 from ymir.proofpack.builder import (
+    ancestry_manifest,
     build_proof_pack_json,
     build_proof_pack_pdf,
     build_quote_underwriting_pdf,
@@ -394,6 +398,9 @@ app = FastAPI(
     description="Physics-first virtual R&D operating system with Claim Ledger, real solvers, Virtual Company, and Proof Packs.",
     lifespan=lifespan,
 )
+
+app.include_router(public_reference_router)
+app.include_router(district_tiles_router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -861,8 +868,29 @@ def execute_coupled_chain(req: CoupledChainRequest, request: Request) -> dict[st
             spec_overrides=req.spec_overrides,
             ledger=LEDGER,
         )
+    except ChainContextPersistenceError as exc:
+        raise HTTPException(status_code=503, detail="Chain ancestry was not recorded.") from exc
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _load_chain_contexts(context_id: str) -> list[ChainContext]:
+    try:
+        return LEDGER.get_chain_contexts(context_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Chain context was not found.") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail="Chain evidence is incomplete or inconsistent.") from exc
+
+
+@app.get("/api/world/coupled-context/{context_id}")
+def get_coupled_context(context_id: str) -> dict[str, Any]:
+    contexts = _load_chain_contexts(context_id)
+    return {
+        "context_id": context_id,
+        "context": contexts[-1].model_dump(mode="json"),
+        "ancestry": ancestry_manifest(contexts),
+    }
 
 
 @app.post("/api/iot/ingest")
@@ -878,8 +906,8 @@ def iot_ingest(req: IoTIngestRequest) -> dict[str, Any]:
 
 
 @app.get("/api/iot/stream/{site_id}")
-def iot_stream(site_id: str) -> dict[str, Any]:
-    return IOT_HUB.get_stream(site_id)
+def iot_stream(site_id: str, source: StreamSelector = "latest") -> dict[str, Any]:
+    return IOT_HUB.get_stream(site_id, source)
 
 
 @app.post("/api/iot/simulate-pulse/{site_id}")
@@ -887,12 +915,24 @@ def iot_simulate_pulse(site_id: str, location_id: str = "lagos") -> dict[str, An
     return IOT_HUB.simulate_hil_pulse(site_id=site_id, location_id=location_id)
 
 
-@app.post("/api/iot/calibrate/{site_id}")
-def iot_calibrate(site_id: str) -> dict[str, Any]:
+@app.get("/api/iot/preview/{site_id}")
+def iot_preview(site_id: str, source: StreamSelector = "latest") -> dict[str, Any]:
+    """Compare values without persisting or asserting a field calibration."""
     try:
-        return IOT_HUB.commit_to_reality_gap(site_id=site_id, ledger=LEDGER)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return IOT_HUB.preview(site_id, source)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/iot/calibrate/{site_id}", deprecated=True)
+def iot_calibrate(site_id: str) -> None:
+    """Legacy clients must not turn demo or unverified samples into validation evidence."""
+    if not IOT_HUB.get_stream(site_id)["points_count"]:
+        raise HTTPException(status_code=404, detail="No telemetry points recorded for this site.")
+    raise HTTPException(
+        status_code=409,
+        detail="Use the comparison preview. This stream has no independently verified field observations.",
+    )
 
 
 @app.get("/api/quote/currencies")
@@ -965,13 +1005,22 @@ def count_claims() -> dict[str, int]:
 
 
 @app.get("/api/ledger/claims/{claim_id}")
-def get_claim_detail(claim_id: str) -> dict[str, Any]:
+def get_claim_detail(claim_id: str, context_id: str | None = None) -> dict[str, Any]:
     claim = LEDGER.get_claim(claim_id)
     if claim is None:
         raise HTTPException(status_code=404, detail=f"Claim '{claim_id}' not found.")
-    run = LEDGER.get_run(claim.run_id)
+    if context_id is not None:
+        run, contexts = _proofpack_source(claim.run_id, context_id)
+        claim = next((c for c in contexts[-1].apply_to_result(run).claims if c.claim_id == claim_id), None)
+        if claim is None:
+            raise HTTPException(status_code=404, detail="Claim not recorded in this chain context.")
+    else:
+        run = LEDGER.get_run(claim.run_id)
+        claim = claim.model_copy(update={"parent_claim_ids": []})
     return {
         "claim": claim.model_dump(),
+        "ancestry_status": "recorded" if context_id is not None else "not_recorded",
+        "context_id": context_id,
         "run_inputs": run.inputs if run else {},
         "run_summary": run.summary if run else "",
         "run_checks": [ch.model_dump() for ch in run.checks] if run else [],
@@ -1018,28 +1067,38 @@ async def calibrate_field_csv(
     return report.model_dump()
 
 
-@app.get("/api/proofpack/{run_id}/json")
-def export_proofpack_json(run_id: str) -> JSONResponse:
+def _proofpack_source(run_id: str, context_id: str | None) -> tuple[PackRunResult, list[ChainContext]]:
     run = LEDGER.get_run(run_id)
     if run is None:
         raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
-    bundle = build_proof_pack_json(run)
+    contexts = _load_chain_contexts(context_id) if context_id is not None else []
+    if contexts and contexts[-1].run_id != run_id:
+        raise HTTPException(status_code=404, detail="Chain context does not identify this run.")
+    if contexts and not contexts[-1].matches_result(run):
+        raise HTTPException(status_code=409, detail="Recorded chain context does not match the numerical run.")
+    return run, contexts
+
+
+@app.get("/api/proofpack/{run_id}/json")
+def export_proofpack_json(run_id: str, context_id: str | None = None) -> JSONResponse:
+    run, contexts = _proofpack_source(run_id, context_id)
+    bundle = build_proof_pack_json(run, contexts)
+    stem = f"{run_id}_{context_id}" if contexts else run_id
     return JSONResponse(
         content=bundle,
-        headers={"Content-Disposition": f'attachment; filename="{run_id}_proofpack.json"'},
+        headers={"Content-Disposition": f'attachment; filename="{stem}_proofpack.json"'},
     )
 
 
 @app.get("/api/proofpack/{run_id}/pdf")
-def export_proofpack_pdf(run_id: str) -> Response:
-    run = LEDGER.get_run(run_id)
-    if run is None:
-        raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
-    pdf_bytes = build_proof_pack_pdf(run)
+def export_proofpack_pdf(run_id: str, context_id: str | None = None) -> Response:
+    run, contexts = _proofpack_source(run_id, context_id)
+    pdf_bytes = build_proof_pack_pdf(run, contexts)
+    stem = f"{run_id}_{context_id}" if contexts else run_id
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename="{run_id}_proofpack.pdf"'},
+        headers={"Content-Disposition": f'attachment; filename="{stem}_proofpack.pdf"'},
     )
 
 

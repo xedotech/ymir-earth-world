@@ -305,13 +305,17 @@ def test_api_real_district_embarcadero_stations_coupled_dags_and_iot() -> None:
     assert crun.status_code == 200
     assert crun.json()["nodes_executed"] == 3
 
-    # Live HIL/IoT telemetry pulse & calibration
-    pulse = client.post("/api/iot/simulate-pulse/sf-embarcadero-01", params={"location_id": "london"})
+    # Generated demo points remain useful, but cannot calibrate a real pack.
+    site = "sf-embarcadero-01"
+    pulse = client.post(f"/api/iot/simulate-pulse/{site}", params={"location_id": "london"})
     assert pulse.status_code == 200
     assert pulse.json()["points_count"] == 6
-    cal = client.post("/api/iot/calibrate/sf-embarcadero-01")
-    assert cal.status_code == 200
-    assert cal.json()["calibrated"] is True
+    preview = client.get(f"/api/iot/preview/{site}")
+    assert preview.status_code == 200
+    assert preview.json()["field_validated"] is False
+    assert preview.json()["persisted"] is False
+    cal = client.post(f"/api/iot/calibrate/{site}")
+    assert cal.status_code == 409
 
 
 

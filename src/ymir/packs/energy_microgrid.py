@@ -311,9 +311,9 @@ class EnergyMicrogridPack(PhysicsPack):
         }
 
         summary = (
-            f"pvlib 30-day hourly dispatch in {solver_input['location_name']} "
+            f"pvlib {solver_input['days']}-day hourly dispatch in {solver_input['location_name']} "
             f"({solver_input['pv_kwp']} kWp PV / {solver_input['battery_kwh']} kWh {solver_input['chemistry']}): "
-            f"reliability {raw_output['reliability_pct']:.1f}%, solar fraction {raw_output['solar_fraction_pct']:.1f}%, "
+            f"reliability {raw_output['reliability_pct']:.1f}%, PV + battery contribution {raw_output['solar_fraction_pct']:.1f}% of load (battery opening energy source unspecified), "
             f"diesel burn {raw_output['diesel_liters_per_year']:.0f} L/yr, "
             f"peak PV cell temp {raw_output['peak_pv_cell_temp_C']:.1f}°C."
         )
@@ -337,6 +337,6 @@ class EnergyMicrogridPack(PhysicsPack):
             CheckResult(
                 name="solar_fraction_bounds",
                 passed=0.0 <= raw_output["solar_fraction_pct"] <= 100.01,
-                detail=f"Solar fraction {raw_output['solar_fraction_pct']:.2f}% within [0%, 100%]",
+                detail=f"PV + battery contribution {raw_output['solar_fraction_pct']:.2f}% within [0%, 100%]",
             ),
         ]
