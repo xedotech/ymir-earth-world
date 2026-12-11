@@ -1,0 +1,59 @@
+.yp-shell {
+  height: 100%; overflow: auto; color: #e6f0f2; background: #101a21;
+  font-family: Inter, system-ui, sans-serif; padding-bottom: 24px;
+}
+.yp-header, .yp-intro, .yp-work { width: min(1500px, 100%); margin-inline: auto; padding-inline: clamp(14px, 3vw, 44px); }
+.yp-header { height: 66px; display: flex; gap: 16px; align-items: center; border-bottom: 1px solid #293b45; }
+.yp-back { color: #d6e5e9; display: flex; gap: 7px; align-items: center; text-decoration: none; font-size: 13px; padding: 7px 0; }
+.yp-brand { margin-left: auto; color: #f4e4cd; display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: 13px; letter-spacing: .14em; }
+.yp-badge { color: #9cc9c3; border: 1px solid #456865; padding: 5px 8px; font-size: 9px; border-radius: 4px; letter-spacing: .12em; white-space: nowrap; }
+.yp-intro { display: flex; justify-content: space-between; align-items: end; gap: 14px; padding-block: 24px 20px; }
+.yp-kicker, .yp-panel-label { color: #90c5c0; letter-spacing: .13em; font-weight: 700; font-size: 10px; display: flex; align-items: center; gap: 7px; }
+.yp-intro h1 { font-size: clamp(26px, 4vw, 48px); line-height: 1.08; letter-spacing: -.035em; margin: 8px 0; font-weight: 650; color: #eff7f8; }
+.yp-intro p { color: #b5c6cc; font-size: 13px; margin: 0; }
+.yp-picker { white-space: nowrap; color: #b5c6cc; font-size: 11px; display: grid; gap: 6px; }
+.yp-shell select, .yp-nav button, .yp-error button {
+  padding: 8px 11px; border: 1px solid #4b6068; background: #1e2c34; border-radius: 5px;
+  color: #e6f0f2; font-family: inherit; min-height: 40px; font-size: 12px; max-width: 100%;
+}
+.yp-shell select:focus-visible, .yp-shell button:focus-visible, .yp-shell a:focus-visible,
+.yp-viewport:focus-visible { outline: 2px solid #b7f0db; outline-offset: 2px; }
+.yp-work { display: grid; grid-template-columns: minmax(0, 1fr) minmax(235px, 286px); align-items: start; gap: 14px; }
+.yp-stage { height: clamp(400px, calc(100dvh - 225px), 1050px); position: relative; overflow: hidden; border: 1px solid #3c545e; border-radius: 11px; background: #101e27; }
+.yp-viewport { position: absolute; inset: 0; }
+.yp-viewport canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+.yp-overlay { position: absolute; bottom: 12px; left: 12px; right: 12px; display: flex; justify-content: space-between; gap: 8px; pointer-events: none; font-size: 11px; color: #dce8ea; }
+.yp-overlay div { padding: 6px 8px; background: #101a21df; border: 1px solid #4b6068; border-radius: 5px; }
+.yp-overlay .yp-mobile-help { display: none; }
+.yp-dot { width: 7px; height: 7px; background: #8fccc8; border-radius: 50%; display: inline-block; margin-right: 5px; }
+.yp-panel { background: #17242d; border: 1px solid #3c545e; border-radius: 10px; min-width: 0; }
+.yp-panel-section { padding: 13px; border-bottom: 1px solid #30434e; display: grid; gap: 8px; }
+.yp-panel-section:last-child { border: 0; }
+.yp-nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+.yp-nav button { display: grid; place-items: center; }
+.yp-nav button:hover:enabled, .yp-error button:hover { background: #34545a; cursor: pointer; }
+.yp-nav button:disabled { opacity: .46; }
+.yp-status { font-size: 12px; color: #cedde0; }
+.yp-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.yp-grid span { border-radius: 4px; min-height: 30px; display: grid; place-items: center; padding: 3px; text-align: center; font-size: 9px; line-height: 1.15; border: 1px solid #3d505a; color: #bccbd1; }
+.yp-grid [data-coverage="partial_curated_snapshot"] { background: #284742; color: #d2e9df; }
+.yp-grid [data-coverage="outside_snapshot_extent"] { background: #141b21; color: #b6bbc3; }
+.yp-grid [data-center="true"] { border-color: #d8af79; }
+.yp-picked { display: grid; gap: 4px; overflow-wrap: anywhere; background: #273034; border-left: 2px solid #ffb668; padding: 8px; font-size: 12px; }
+.yp-picked small { color: #b5c6cc; }
+.yp-limit { color: #dce9ed; font-size: 12px; line-height: 1.5; }
+.yp-limit p { margin: 0; color: #b5c6cc; }
+.yp-source { font-size: 10px; overflow-wrap: anywhere; }
+.yp-error { color: #ffc39e; font-size: 12px; }
+.yp-graphics-error { position: absolute; inset: 15% 10% auto; background: #1e2c34; border: 1px solid #b9a58c; border-radius: 8px; padding: 14px; }
+@media (max-width: 740px) {
+  .yp-header { height: 53px; gap: 9px; }
+  .yp-brand { letter-spacing: .08em; font-size: 10px; }
+  .yp-badge { font-size: 8px; }
+  .yp-intro { align-items: stretch; flex-direction: column; padding-block: 17px 14px; }
+  .yp-work { grid-template-columns: minmax(0, 1fr); }
+  .yp-stage { height: max(285px, 40dvh); }
+  .yp-panel { margin-bottom: 2px; }
+  .yp-overlay .yp-mobile-help { display: block; }
+  .yp-overlay .yp-desktop-help { display: none; }
+}

@@ -1932,6 +1932,12 @@ export const App: React.FC = () => {
                           São Paulo
                         </button>
                       </div>
+                      {siteTwin?.geometry_source === "curated_osm" && siteTwin.district_id && (
+                        <a className="pill-btn" style={{ marginTop: 7, textDecoration: "none" }}
+                          href={`/lab?previewDistrict=${encodeURIComponent(siteTwin.district_id)}`}>
+                          <Building2 size={12} /> Open streamed geometry preview
+                        </a>
+                      )}
                     </div>
 
                     {/* Optional Localhost-Only Photorealistic 3D Tiles View (Cesium ion + Google Photorealistic 3D Tiles) */}

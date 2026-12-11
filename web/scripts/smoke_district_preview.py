@@ -1,0 +1,224 @@
+"""Loopback Chromium acceptance for the opt-in real-geometry preview."""
+import argparse
+import json
+import re
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
+from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.request import ProxyHandler, build_opener
+
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import expect, sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+LONDON = "london_southbank"
+LAGOS = "lagos_victoria_island"
+
+
+class Static(SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if urlsplit(self.path).path in ("/", "/lab"):
+            self.path = "/index.html"
+        super().do_GET()
+
+    def log_message(self, *args):
+        pass
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--api", required=True)
+    p.add_argument("--chromium", required=True)
+    p.add_argument("--desktop", type=Path)
+    p.add_argument("--mobile", type=Path)
+    args = p.parse_args()
+    target = urlsplit(args.api)
+    assert target.scheme == "http" and target.hostname == "127.0.0.1" and target.port
+    op = build_opener(ProxyHandler({}))
+
+    def oracle(d, x, z):
+        root = args.api + f"/api/earth/district-tiles/{d}"
+        m = json.load(op.open(root + "/manifest", timeout=12))
+        q = urlencode({"version": m["version"], "x": x, "z": z, "ring": 1})
+        return json.load(op.open(root + "/window?" + q, timeout=12))
+
+    w0 = oracle(LONDON, 0, 0)
+    w1 = oracle(LONDON, 1, 0)
+    lagos = oracle(LAGOS, 0, 0)
+    overlap = {f["id"] for f in w0["buildings"]} & {f["id"] for f in w1["buildings"]}
+    static = ThreadingHTTPServer(("127.0.0.1", 0), partial(Static, directory=ROOT / "dist"))
+    Thread(target=static.serve_forever, daemon=True).start()
+    origin = f"http://127.0.0.1:{static.server_port}"
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=args.chromium, args=[
+            "--no-sandbox", "--use-angle=swiftshader", "--enable-unsafe-swiftshader",
+            "--disable-dev-shm-usage", "--disable-background-networking",
+        ])
+        requests, errors = [], []
+        state = {"fail": False, "hold": False, "held": []}
+
+        def relay(route):
+            if not route.request.url.startswith(origin + "/"):
+                return route.abort()
+            dest = urlsplit(route.request.url)
+            if not dest.path.startswith("/api/"):
+                return route.continue_()
+            q = parse_qs(dest.query)
+            geometry = dest.path.startswith("/api/earth/district-tiles/")
+            if geometry and q.get("x") == ["2"] and state["fail"]:
+                return route.fulfill(status=503, json={"detail": "test fixture unavailable"})
+            if not geometry and dest.path not in (
+                "/api/world/bootstrap", "/api/earth/site-twin", "/api/earth/geocode",
+            ):
+                return route.fulfill(status=404, json={"detail": "not in loopback fixture"})
+            response = route.fetch(
+                url=args.api + dest.path + ("?" + dest.query if dest.query else ""),
+                timeout=45000, max_redirects=0,
+            )
+            if geometry:
+                assert response.ok
+                obj = response.json()
+                requests.append({
+                    "path": dest.path, "x": q.get("x", [None])[0], "changed": "changes" in obj,
+                    "bytes": len(response.body()),
+                })
+                if state["hold"] and q.get("x") == ["3"] and "london" in dest.path:
+                    state["held"].append((route, response))
+                    return
+            return route.fulfill(response=response)
+
+        def setup(viewport, mobile=False):
+            page = browser.new_page(viewport=viewport, is_mobile=mobile, has_touch=mobile,
+                                    device_scale_factor=1, service_workers="block")
+            page.route("**/*", relay)
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.set_default_timeout(25000)
+            return page
+
+        def loaded(page, district, cell):
+            shell = page.get_by_test_id("district-preview")
+            expect(shell).to_have_attribute("data-snapshot", district)
+            expect(shell).to_have_attribute("data-window", f"{cell[0]},{cell[1]}")
+            expect(page.get_by_test_id("preview-status")).to_contain_text("roads loaded")
+            return shell
+
+        def counts(page, w):
+            host = page.get_by_test_id("preview-viewport")
+            b = int(host.get_attribute("data-buildings"))
+            r = int(host.get_attribute("data-roads"))
+            assert 0 < b <= len(w["buildings"]) and 0 < r <= len(w["roads_typed"])
+            return b, r
+
+        desktop = setup({"width": 1290, "height": 840})
+        desktop.goto(origin + "/lab?district=london", wait_until="domcontentloaded")
+        expect(desktop.get_by_test_id("district-preview")).to_have_count(0)
+        desktop.get_by_role("link", name="Open streamed geometry preview").click()
+        shell = loaded(desktop, LONDON, (0,0))
+        assert shell.get_attribute("data-membership") == w0["membership_sha256"]
+        counts0 = counts(desktop, w0)
+        canvas = desktop.locator(".yp-viewport canvas")
+        expect(canvas).to_have_count(1)
+        expect(canvas).to_have_attribute("data-triangles", re.compile(r"^[1-9]\d*$"))
+        assert canvas.evaluate("c => c.getContext('webgl2') !== null && !c.getContext('webgl2').isContextLost()")
+        canvas.evaluate("c => { c.dataset.originalPreviewCanvas='yes'; }")
+        picker = desktop.get_by_test_id("preview-building")
+        pick = desktop.get_by_test_id("preview-selected")
+        pickable = picker.locator("option").evaluate_all("o => o.map(v=>v.value)")
+        stable = next(f["id"] for f in w0["buildings"] if f["id"] in overlap and f["id"] in pickable)
+        picked_from_canvas = None
+        for rx, rz in ((.51,.45),(.56,.48),(.40,.57),(.60,.55),(.45,.51),(.34,.43),(.61,.39),(.54,.30),
+                       (.55,.59),(.38,.34),(.45,.61),(.59,.63)):
+            box = canvas.bounding_box()
+            canvas.click(position={"x": box["width"]*rx, "y": box["height"]*rz})
+            if pick.count():
+                picked_from_canvas = pick.get_attribute("data-id")
+                break
+        assert picked_from_canvas in pickable, picked_from_canvas
+        picker.select_option(stable)
+        expect(pick).to_have_attribute("data-id",stable)
+        instance = pick.get_attribute("data-instance")
+        desktop.get_by_test_id("preview-viewport").press("ArrowRight")
+        loaded(desktop,LONDON,(1,0))
+        counts1 = counts(desktop,w1)
+        assert shell.get_attribute("data-membership") == w1["membership_sha256"]
+        expect(pick).to_have_attribute("data-id",stable)
+        expect(pick).to_have_attribute("data-instance",instance)
+        expect(canvas).to_have_attribute("data-original-preview-canvas", "yes")
+        assert any(r["changed"] for r in requests if r["x"]=="1")
+        if args.desktop:
+            desktop.screenshot(path=str(args.desktop), timeout=20000, animations="disabled")
+
+        state["fail"] = True
+        desktop.get_by_role("button", name="Move east").click()
+        expect(shell.get_by_role("alert")).to_contain_text("last confirmed geometry stays visible")
+        expect(shell).to_have_attribute("data-window","1,0")
+        expect(pick).to_have_attribute("data-instance",instance)
+        state["fail"] = False
+        desktop.get_by_role("button", name="Retry").click()
+        loaded(desktop,LONDON,(2,0))
+        state["hold"] = True
+        desktop.get_by_role("button", name="Move east").click()
+        # Keep the old response pending. Change district before releasing the client request.
+        expect(desktop.get_by_test_id("preview-status")).to_contain_text("3, 0")
+        for _ in range(35):
+            if state["held"]:
+                break
+            desktop.wait_for_timeout(40)
+        assert state["held"], "expected a genuinely pending London response"
+        desktop.get_by_label("Curated district").select_option(LAGOS)
+        loaded(desktop,LAGOS,(0,0))
+        expect(pick).to_have_count(0)
+        expect(canvas).to_have_attribute("data-original-preview-canvas", "yes")
+        late_results = []
+        for held, deferred in state["held"]:
+            try:
+                held.fulfill(response=deferred)
+                late_results.append("released")
+            except PlaywrightError as exc:
+                # A cancelled browser request may already have been removed.
+                if not any(term in str(exc).lower() for term in
+                           ("aborted", "cancelled", "canceled", "already handled", "invalid interception")):
+                    raise
+                late_results.append("cancelled")
+        assert shell.get_attribute("data-membership")==lagos["membership_sha256"]
+        counts_lagos = counts(desktop,lagos)
+        lagos_manifest = json.load(op.open(args.api + f"/api/earth/district-tiles/{LAGOS}/manifest"))
+        east = lagos_manifest["tile_extent_inclusive_xz"][2]
+        for n in range(1,east+1):
+            desktop.get_by_role("button", name="Move east").click()
+            loaded(desktop,LAGOS,(n,0))
+        expect(desktop.get_by_role("button", name="Move east")).to_be_disabled()
+        expect(desktop.locator('[data-coverage="outside_snapshot_extent"]').first).to_be_visible()
+
+        mobile = setup({"width":390, "height":844}, True)
+        mobile.goto(origin + "/lab?previewDistrict=" + LAGOS, wait_until="domcontentloaded")
+        loaded(mobile,LAGOS,(0,0))
+        assert mobile.evaluate("()=>document.querySelector('.yp-shell').scrollWidth===document.querySelector('.yp-shell').clientWidth")
+        mobile.get_by_role("button", name="Move north").click()
+        loaded(mobile,LAGOS,(0,-1))
+        expect(mobile.locator(".yp-viewport canvas")).to_have_count(1)
+        if args.mobile:
+            mobile.screenshot(path=str(args.mobile), timeout=20000, full_page=False, animations="disabled")
+        desktop.get_by_role("link", name="Full lab").click()
+        expect(desktop.get_by_test_id("district-preview")).to_have_count(0)
+        expect(desktop.get_by_test_id("btn-district-london")).to_have_class(re.compile("primary"))
+        assert not errors, errors
+        browser.close()
+    static.shutdown()
+    print(json.dumps({
+        "default_lab_entry_unchanged": True, "london_origin_drawn_counts":counts0,
+        "london_east_drawn_counts":counts1,"lagos_origin_drawn_counts":counts_lagos,
+        "retained_selected_feature":stable,"actual_canvas_picked_feature":picked_from_canvas,
+        "retained_mesh_instance_and_canvas":True,"failed_move_kept_confirmed_geometry":True,
+        "exact_failed_coordinate_retry":True, "district_switch_cleared_selection":True,
+        "mobile_controls_and_no_horizontal_overflow":True,
+        "full_lab_return":True,"outside_extent_labeled_and_blocked":True,
+         "held_london_request_did_not_overwrite_lagos":bool(state["held"]),
+        "late_delivery_outcomes":late_results, "requests":requests,
+    },indent=2))
+
+
+if __name__ == "__main__":
+    main()
