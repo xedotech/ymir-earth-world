@@ -20,6 +20,7 @@ import type {
   WorldSceneId,
 } from "../types";
 import { createCoastalCampus } from "./coastalCampus";
+import { createCivilBeam, type CivilBeamState } from "./civilBeam";
 import {
   createRealDistrictScene,
   resolveEffectiveWeather,
@@ -62,6 +63,8 @@ interface WorldViewport3DProps {
   exportGlbRef?: React.MutableRefObject<(() => void) | null>;
   onStudioToast?: (msg: string) => void;
   siteTwin?: RealEarthSiteTwin | null;
+  civilBeam?: CivilBeamState | null;
+  focusCivilBeamRef?: React.MutableRefObject<(() => void) | null>;
   onPickGlobeCoords?: (lat: number, lon: number) => void;
   onInspectBuilding?: (building: BuildingFootprint) => void;
   enterBuildingRef?: React.MutableRefObject<((b: BuildingFootprint | null) => void) | null>;
@@ -420,6 +423,8 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
   exportGlbRef,
   onStudioToast,
   siteTwin = null,
+  civilBeam = null,
+  focusCivilBeamRef,
   onPickGlobeCoords,
   onInspectBuilding,
   enterBuildingRef,
@@ -429,6 +434,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const customGroupRef = useRef<THREE.Group | null>(null);
   const districtRef = useRef<DistrictSceneController | null>(null);
+  const applyCivilBeamRef = useRef<((state: CivilBeamState | null) => void) | null>(null);
   const wasDrivingRef = useRef<boolean>(false);
   const camControlsRef = useRef<{
     camera: THREE.PerspectiveCamera;
@@ -554,6 +560,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     let disposed = false;
     let disposeCampus: (() => void) | undefined;
     let districtCtrl: DistrictSceneController | null = null;
+    let civilBeamScene: ReturnType<typeof createCivilBeam> | null = null;
     if (outdoorCampus) {
       scene.background = new THREE.Color(0xacc2c8);
       scene.backgroundIntensity = 0.94;
@@ -726,6 +733,22 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         Math.min(4, renderer.capabilities.getMaxAnisotropy())
       );
       districtRef.current = districtCtrl;
+      applyCivilBeamRef.current = (next) => {
+        if (!next) {
+          civilBeamScene?.dispose();
+          civilBeamScene = null;
+          return;
+        }
+        if (!districtCtrl) return;
+        civilBeamScene ??= createCivilBeam(scene, districtCtrl, el);
+        civilBeamScene.apply(next);
+      };
+      if (focusCivilBeamRef) focusCivilBeamRef.current = () => {
+        if (!civilBeamScene || !districtCtrl || stateRef.current.driveMode) return;
+        camera.position.copy(districtCtrl.getDefaultWalkStart().pos);
+        controls.target.copy(civilBeamScene.target);
+        controls.update();
+      };
       districtCtrl.setAudioEnabled(Boolean(stateRef.current.audioEnabled));
 
       // Disable the small generic lab weather cloud because realDistrictScene renders a camera-following 1:1 meter weather volume
@@ -1991,6 +2014,9 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       camControlsRef.current = null;
       customGroupRef.current = null;
       districtRef.current = null;
+      applyCivilBeamRef.current = null;
+      if (focusCivilBeamRef) focusCivilBeamRef.current = null;
+      civilBeamScene?.dispose();
       if (exportGlbRef) exportGlbRef.current = null;
       if (jumpWaypointRef) jumpWaypointRef.current = null;
       if (enterBuildingRef) enterBuildingRef.current = null;
@@ -2010,6 +2036,8 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       renderer.domElement.remove();
     };
   }, [sceneRebuildKey]);
+
+  useEffect(() => { applyCivilBeamRef.current?.(civilBeam); }, [civilBeam, sceneRebuildKey]);
 
   // Sync live 3D HRTF Spatial Audio enabled state cleanly without rebuilding scene
   useEffect(() => {

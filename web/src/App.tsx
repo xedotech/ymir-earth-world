@@ -21,7 +21,6 @@ import {
   Globe,
   Info,
   KeyRound,
-  Layers,
   Loader2,
   MapPin,
   Pause,
@@ -44,8 +43,10 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { api } from "./api";
+import { api, originOf, derivedResult, requireRun, BackendOfflineError } from "./api";
 import { ClaimDrawer } from "./components/ClaimDrawer";
+import { CoupledCivilDemo } from "./components/CoupledCivilDemo";
+import type { CivilBeamState } from "./components/civilBeam";
 import { FieldHeatmap2D, MiniLineChart, WaferDieMap } from "./components/MiniChart";
 import {
   DEFAULT_GOOGLE_3D_TILES_ASSET_ID,
@@ -58,12 +59,11 @@ import type {
   BootstrapData,
   BuildingFootprint,
   Claim,
-  CoupledChainMeta,
-  CoupledRunResult,
   DistrictRenderMode,
   EarthLocation,
   InspectableStation,
   IoTStreamStatus,
+  IoTDemoPreview,
   LocalCesiumStatus,
   PackRunResult,
   PerfMetrics,
@@ -114,6 +114,8 @@ export const App: React.FC = () => {
   const [sceneId, setSceneId] = useState<WorldSceneId>("real_earth");
   const [leftTab, setLeftTab] = useState<"lab" | "quote" | "crew" | "discover" | "all">("lab");
   const [selectedLocId, setSelectedLocId] = useState<string>("london");
+  const [civilBeam, setCivilBeam] = useState<CivilBeamState | null>(null);
+  const focusCivilBeamRef = useRef<(() => void) | null>(null);
   const [liveLoc, setLiveLoc] = useState<EarthLocation | null>(null);
   const [hudVisible, setHudVisible] = useState<boolean>(true);
 
@@ -258,9 +260,8 @@ export const App: React.FC = () => {
     synthetic_preview: "Generated preview geometry",
   }[districtGeometry];
   const [siteLabel, setSiteLabel] = useState<string>("San Francisco — Embarcadero & Ferry Building");
-  const [coupledChains, setCoupledChains] = useState<CoupledChainMeta[]>([]);
-  const [selectedChain, setSelectedChain] = useState<string>("atomic_to_grid_economics");
-  const [coupledResult, setCoupledResult] = useState<CoupledRunResult | null>(null);
+  const [iotPreview, setIotPreview] = useState<IoTDemoPreview | null>(null);
+  const [iotError, setIotError] = useState("");
   const [iotStatus, setIotStatus] = useState<IoTStreamStatus | null>(null);
 
   // Claim Ledger & Drawers
@@ -394,18 +395,18 @@ export const App: React.FC = () => {
       const def = d.locations.find((l) => l.location_id === "london") || d.locations[0];
       if (def) setLiveLoc(def);
       // Launch directly into flagship playable ground-level Real District (SF Embarcadero & Ferry Building)
-      api
-        .siteTwin(37.7953, -122.3942, 340)
+      const londonPilot = new URLSearchParams(window.location.search).get("district") === "london";
+      const initialTwin = londonPilot ? api.siteTwin(51.5033, -0.1195, 200) : api.siteTwin(37.7953, -122.3942, 340);
+      initialTwin
         .then((twin) => {
           setSiteTwin(twin);
-          setSiteLabel(twin.name || "San Francisco — Embarcadero & Ferry Building");
+          setSiteLabel(twin.name || (londonPilot ? "London — South Bank" : "San Francisco — Embarcadero & Ferry Building"));
           runCurrentScene("real_earth", def?.location_id || "london", undefined, twin);
         })
         .catch(() => {
           runCurrentScene("real_earth", def?.location_id || "london");
         });
     });
-    api.coupledChains().then((c) => setCoupledChains(c.chains)).catch(() => {});
     api
       .photorealisticStatus()
       .then((st) => {
@@ -444,6 +445,9 @@ export const App: React.FC = () => {
     const mySeq = ++reqSeqRef.current;
     setBusy(true);
     setErrorMsg("");
+    setActiveResult(null);
+    setEnergyCamp(null);
+    setDeviceCamp(null);
     try {
       if (sc === "microgrid") {
         const camp = await api.runEnergyCampaign({
@@ -456,7 +460,7 @@ export const App: React.FC = () => {
         if (mySeq !== reqSeqRef.current) return;
         setEnergyCamp(camp);
         const base = camp.baseline as Record<string, unknown>;
-        setActiveResult(base.battery as PackRunResult);
+        setActiveResult(derivedResult(requireRun(base.battery as PackRunResult), camp));
       } else if (sc === "device_qual") {
         const camp = await api.runDeviceCampaign({
           location_id: lid,
@@ -466,7 +470,7 @@ export const App: React.FC = () => {
         if (mySeq !== reqSeqRef.current) return;
         setDeviceCamp(camp);
         const base = camp.baseline as Record<string, unknown>;
-        setActiveResult(base.result as PackRunResult);
+        setActiveResult(derivedResult(requireRun(base.result as PackRunResult), camp));
       } else if (sc === "ev_lab") {
         const res = await api.runPack("ev_vehicle", {
           location_id: lid,
@@ -515,10 +519,10 @@ export const App: React.FC = () => {
             api.runPack("chemistry_kinetics_md", { temperature_K: chemTempK, n_atoms: 25 }),
           ]);
           if (mySeq !== reqSeqRef.current) return;
-          setActiveResult({
+          setActiveResult(derivedResult({
             ...res,
             series: { ...res.series, md_frames: chemRes.series.md_frames, box_L: chemRes.series.box_L },
-          });
+          }, res, chemRes));
         }
       } else if (sc === "wind_tunnel") {
         if (aSub === "em") {
@@ -550,7 +554,7 @@ export const App: React.FC = () => {
       }
       refreshClaims();
     } catch (e) {
-      if (mySeq === reqSeqRef.current) setErrorMsg(String(e));
+      if (mySeq === reqSeqRef.current) setErrorMsg(e instanceof BackendOfflineError ? "These inputs have no matching recorded run, and the live solver is unavailable. No result was produced." : String(e));
     } finally {
       if (mySeq === reqSeqRef.current) setBusy(false);
     }
@@ -582,6 +586,9 @@ export const App: React.FC = () => {
   const handleSelectLocation = async (locId: string, fetchLive = false) => {
     const mySeq = ++reqSeqRef.current;
     setSelectedLocId(locId);
+    setIotStatus(null);
+    setIotPreview(null);
+    setIotError("");
     setBusy(true);
     setErrorMsg("");
     try {
@@ -629,40 +636,36 @@ export const App: React.FC = () => {
     await handleLoadEarthPlace(coordStr);
   };
 
-  const handleRunCoupledChain = async () => {
-    setBusy(true);
-    setErrorMsg("");
-    try {
-      const out = await api.runCoupledChain(selectedChain, selectedLocId);
-      setCoupledResult(out);
-      refreshClaims();
-    } catch (e) {
-      setErrorMsg(String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
+  const demoSite = `${selectedLocId}-site-01`;
   const handleIotPulse = async () => {
     setBusy(true);
+    setIotPreview(null);
+    setIotStatus(null);
+    setIotError("");
     try {
-      const st = await api.iotSimulatePulse(`${selectedLocId}-site-01`, selectedLocId);
+      const st = await api.iotSimulatePulse(demoSite, selectedLocId);
+      if (st.site_id !== demoSite || st.evidence_kind !== "synthetic_replay" || st.field_validated !== false)
+        throw new Error("The backend did not identify this pulse as a synthetic demo. No field evidence was recorded by this action.");
       setIotStatus(st);
     } catch (e) {
-      setErrorMsg(String(e));
+      setIotError(e instanceof BackendOfflineError ? "A live backend with demo support is needed for this action." : String(e));
     } finally {
       setBusy(false);
     }
   };
 
-  const handleIotCalibrate = async () => {
+  const handleIotPreview = async () => {
     setBusy(true);
+    setIotPreview(null);
+    setIotError("");
     try {
-      await api.iotCalibrate(`${selectedLocId}-site-01`);
-      api.realityGaps().then(setRealityGaps).catch(() => {});
-      showStudioToast("Live IoT stream calibrated against PyBaMM & committed to Reality-Gap Meter");
+      const preview = await api.iotPreview(demoSite);
+      if (preview.site_id !== demoSite || preview.evidence_kind !== "synthetic_replay" || preview.field_validated !== false ||
+          preview.persisted !== false || !Number.isFinite(preview.mae_pct) || !Number.isFinite(preview.n_points))
+        throw new Error("The backend did not confirm a non-persisted synthetic preview.");
+      setIotPreview(preview);
     } catch (e) {
-      setErrorMsg(String(e));
+      setIotError(e instanceof BackendOfflineError ? "A live backend with preview support is needed for this action." : String(e));
     } finally {
       setBusy(false);
     }
@@ -952,7 +955,7 @@ export const App: React.FC = () => {
         const res = await api.runPack(station.pack_id, spec);
         setActiveResult(res);
         refreshClaims();
-        showStudioToast(`Inspected ${station.short_label} · Solved ${station.pack_id} (${res.wall_time_ms} ms)`);
+        showStudioToast(`${originOf(res) === "snapshot" ? "Replayed" : "Returned"} ${station.pack_id} · ${station.short_label} (${res.wall_time_ms} ms)`);
       } catch (e) {
         setErrorMsg(String(e));
       } finally {
@@ -1026,7 +1029,7 @@ export const App: React.FC = () => {
       });
       setActiveResult(res);
       refreshClaims();
-      showStudioToast(`EV Trip verified by ev_vehicle RK45 solver (${speedKmh} km/h · ${res.wall_time_ms} ms)`);
+      showStudioToast(`EV trip model result from ev_vehicle RK45 (${speedKmh} km/h · ${res.wall_time_ms} ms)`);
     } catch (e) {
       setErrorMsg(String(e));
     } finally {
@@ -1307,6 +1310,7 @@ export const App: React.FC = () => {
   }, [perfMetrics?.nearbyStationId, siteTwin?.inspectable_stations]);
 
   const showEnergyWidgets = sceneId === "microgrid" && activeResult?.pack_id === "battery_electrochem";
+  const resultOrigin = originOf(activeResult);
   const showQuotePanel = leftTab === "quote" && quoteResult !== null;
   const energyBaseline = energyCamp?.baseline as Record<string, unknown> | undefined;
   const energyEcon = energyBaseline?.economics as PackRunResult | undefined;
@@ -1402,6 +1406,8 @@ export const App: React.FC = () => {
           exportGlbRef={exportGlbRef}
           onStudioToast={showStudioToast}
           siteTwin={siteTwin}
+          civilBeam={siteTwin?.district_id === "london_southbank" && civilBeam?.locationId === "london" ? civilBeam : null}
+          focusCivilBeamRef={focusCivilBeamRef}
           onPickGlobeCoords={handlePickGlobeCoords}
           onInspectBuilding={handleInspectBuilding}
           enterBuildingRef={enterBuildingRef}
@@ -1848,7 +1854,7 @@ export const App: React.FC = () => {
               <div className="card">
                 <div className="card-title">
                   <span>{sceneId === "real_earth" ? "Real-World District Twin" : "Real Solver Parameters"}</span>
-                  {sceneId !== "real_earth" && <span className="badge badge-verified">NO MOCKS</span>}
+                  {sceneId !== "real_earth" && <span className="badge badge-verified">SOLVER MODEL</span>}
                 </div>
 
                 {sceneId === "real_earth" && (
@@ -2469,7 +2475,7 @@ export const App: React.FC = () => {
                   disabled={busy || (sceneId === "real_earth" && !districtHasSolverStation)}
                   onClick={() => runCurrentScene()}
                 >
-                  <Activity size={14} /> {busy ? "Working..." : sceneId === "real_earth" && !districtHasSolverStation ? "No Site Solver Station" : "Run Real Solver & Commit Ledger"}
+                  <Activity size={14} /> {busy ? "Working..." : sceneId === "real_earth" && !districtHasSolverStation ? "No Site Solver Station" : "Get solver result"}
                 </button>
               </div>
 
@@ -2635,51 +2641,27 @@ export const App: React.FC = () => {
 
           {leftTab === "discover" && (
             <>
-              <div className="card">
-                <div className="card-title">
-                  <span><Layers size={12} /> Multi-Scale Coupled World DAGs</span>
-                </div>
-                <select value={selectedChain} onChange={(e) => setSelectedChain(e.target.value)} style={{ marginBottom: 8 }}>
-                  {(coupledChains.length
-                    ? coupledChains
-                    : [{ chain_id: "atomic_to_grid_economics", name: "Quantum -> Battery -> Microgrid -> Economics & City Grid" }]
-                  ).map((c) => (
-                    <option key={c.chain_id} value={c.chain_id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-                <button className="pill-btn primary" style={{ width: "100%", justifyContent: "center" }} disabled={busy} onClick={handleRunCoupledChain}>
-                  Execute Coupled Multi-Physics DAG
-                </button>
-                {coupledResult && (
-                  <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 5 }}>
-                    {coupledResult.steps.map((st, idx) => (
-                      <div key={idx} style={{ padding: "5px 7px", background: "rgba(255,255,255,0.03)", borderRadius: 6, fontSize: 10.5 }}>
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                          <strong style={{ color: "var(--ymir-cyan)" }}>{st.pack_id}</strong>
-                          <span className="badge badge-verified">{st.claims_count} claims</span>
-                        </div>
-                        <div style={{ color: "var(--ymir-cream-dim)", marginTop: 2 }}>{st.summary}</div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+              <CoupledCivilDemo key={selectedLocId} locationId={selectedLocId} disabled={busy} onRun={refreshClaims}
+                onBeamChange={setCivilBeam}
+                canViewBeam={Boolean(siteTwin?.district_id === "london_southbank" && selectedLocId === "london" && sceneId === "real_earth" && !isPhotorealisticCanvasActive && !driveMode)}
+                onViewBeam={() => focusCivilBeamRef.current?.()} />
 
               <div className="card">
                 <div className="card-title">
-                  <span><Radio size={12} /> Live HIL / IoT Telemetry Stream</span>
+                  <span><Radio size={12} /> Battery sensor demo</span>
                 </div>
                 <div style={{ display: "flex", gap: 6 }}>
                   <button className="pill-btn" style={{ flex: 1, justifyContent: "center", fontSize: 11 }} disabled={busy} onClick={handleIotPulse}>
-                    Stream HIL Sensor Pulse
+                    Generate demo samples
                   </button>
-                  <button className="pill-btn primary" style={{ flex: 1, justifyContent: "center", fontSize: 11 }} disabled={busy || !iotStatus} onClick={handleIotCalibrate}>
-                    Calibrate Gap
+                  <button className="pill-btn primary" style={{ flex: 1, justifyContent: "center", fontSize: 11 }} disabled={busy || iotStatus?.site_id !== demoSite} onClick={handleIotPreview}>
+                    Preview agreement
                   </button>
                 </div>
-                {iotStatus && (
+                <p className="evidence-note">These samples come from the model, not a physical battery. Previewing them is not field validation.</p>
+                {iotError && <p role="alert" className="evidence-note">{iotError}</p>}
+                {iotPreview?.site_id === demoSite && <p role="status" className="evidence-note">Model-to-demo error: {iotPreview.mae_pct}% across {iotPreview.n_points} samples. Preview only; no calibration was saved.</p>}
+                {iotStatus?.site_id === demoSite && (
                   <div className="font-mono" style={{ marginTop: 8, fontSize: 10.5, color: "var(--ymir-cyan)" }}>
                     Site: {iotStatus.site_id} · Points: {iotStatus.points_count} · Mean Drift: {iotStatus.mean_drift_pct}% · Anomalies: {iotStatus.anomalies_count}
                   </div>
@@ -2761,7 +2743,7 @@ export const App: React.FC = () => {
               {showQuotePanel ? `QUOTE AUDIT · ${quoteResult.audit_id}` : activeResult ? activeResult.pack_id.toUpperCase() : "WORLD TELEMETRY"}
             </div>
             <div style={{ fontSize: 10, color: "var(--ymir-cream-dim)" }}>
-              {showQuotePanel ? "pvlib + PyBaMM + 1,000-Trial Monte Carlo Underwriting" : "Click any metric to Zoom to Source · Proof Pack ready"}
+              {showQuotePanel ? "pvlib + PyBaMM + 1,000-Trial Monte Carlo Underwriting" : "Select a metric to inspect its source"}
             </div>
           </div>
           {showQuotePanel ? (
@@ -2774,7 +2756,7 @@ export const App: React.FC = () => {
               </a>
             </div>
           ) : (
-            activeResult && (
+            activeResult && resultOrigin === "live" && (
               <div style={{ display: "flex", gap: 5 }}>
                 <a className="pill-btn primary" style={{ padding: "4px 8px", fontSize: 11 }} href={api.proofPackPdfUrl(activeResult.run_id)} target="_blank" rel="noreferrer">
                   <Download size={12} /> PDF
@@ -2891,11 +2873,17 @@ export const App: React.FC = () => {
 
           {!showQuotePanel && activeResult && (
             <>
+              <section className="run-evidence" aria-label="Run evidence">
+                <strong>{resultOrigin === "snapshot" ? "Recorded solver result" : resultOrigin === "live" ? "Live solver result" : resultOrigin === "mixed" ? "Combined solver results" : "Solver result · source unknown"}</strong>
+                <span>{resultOrigin === "snapshot" ? "Replayed for these exact inputs; no new calculation was run." : resultOrigin === "live" ? "Returned by the solver API for this request." : resultOrigin === "mixed" ? "The component results did not share a single source." : "The source of this result could not be established."}</span>
+                <span>Independent field validation is not established by this run.</span>
+                <code>Run: {activeResult.run_id}</code>
+              </section>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                 <span className={`badge ${activeResult.world_kind === "HYPOTHESIS" ? "badge-hypothesis" : "badge-verified"}`}>
                   {activeResult.world_kind}
                 </span>
-                <span className="badge badge-calibrated">{activeResult.calibration_status}</span>
+                <span className="badge badge-calibrated">Pack: {activeResult.calibration_status}</span>
                 <span className="badge badge-speculative">{activeResult.fidelity_rung}</span>
               </div>
 

@@ -847,3 +847,19 @@ input[type="number"] {
     gap: 4px;
   }
 }
+/* Execution evidence belongs to the displayed result, not general transport status. */
+.run-evidence { display: grid; gap: 4px; margin: 0 0 12px; padding: 9px 11px; border-left: 2px solid var(--ymir-amber); background: var(--ymir-panel-bg); font-size: 12px; line-height: 1.45; }
+.run-evidence > strong { color: var(--ymir-cream); }
+.run-evidence > code, .evidence-note { color: var(--ymir-cream-dim); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+
+.coupled-demo p { margin: 6px 0 9px; }
+.coupled-demo > button { width: 100%; justify-content: center; }
+.coupled-controls { display: grid; gap: 6px; margin-bottom: 8px; }
+.coupled-controls label { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 6px; font-size: 11px; }
+.coupled-controls label > select { min-width: 0; }
+.coupled-evidence, .coupled-node { display: grid; gap: 5px; overflow-wrap: anywhere; font-size: 11px; line-height: 1.45; }
+.coupled-evidence { margin-top: 10px; }
+.coupled-node { padding: 7px; border: 1px solid rgba(255,255,255,0.12); border-radius: 7px; }
+.coupled-node code { display: block; }
+.coupled-binding { border-color: rgba(79,209,224,0.32); }
+.coupled-binding .pill-btn { white-space: normal; text-align: left; }

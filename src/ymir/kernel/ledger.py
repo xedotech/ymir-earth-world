@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from ymir.kernel.chain_context import ChainContext, validate_context_record
 from ymir.kernel.spec import Claim, PackRunResult, sha256_of
 
 try:
@@ -18,6 +19,10 @@ try:
 except ImportError:  # pragma: no cover
     psycopg = None  # type: ignore[assignment]
     dict_row = None  # type: ignore[assignment]
+
+
+class ChainContextPersistenceError(RuntimeError):
+    """The numerical run may exist, but chain evidence did not commit."""
 
 
 class ClaimLedger:
@@ -100,6 +105,11 @@ class ClaimLedger:
                         claim_json TEXT NOT NULL,
                         created_at TEXT NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS chain_contexts (
+                        context_id TEXT PRIMARY KEY,
+                        run_id TEXT NOT NULL REFERENCES runs(run_id),
+                        payload_json TEXT NOT NULL
+                    );
                     CREATE TABLE IF NOT EXISTS reality_gaps (
                         gap_id TEXT PRIMARY KEY,
                         pack_id TEXT NOT NULL,
@@ -125,9 +135,13 @@ class ClaimLedger:
                     );
                     CREATE OR REPLACE FUNCTION ymir_prevent_claim_mutation() RETURNS trigger AS $$
                     BEGIN
-                        RAISE EXCEPTION 'ClaimLedger is append-only: claims cannot be modified or deleted';
+                        RAISE EXCEPTION 'ClaimLedger is append-only: % cannot be modified or deleted', TG_TABLE_NAME;
                     END;
                     $$ LANGUAGE plpgsql;
+                    DROP TRIGGER IF EXISTS prevent_chain_context_mutation ON chain_contexts;
+                    CREATE TRIGGER prevent_chain_context_mutation
+                    BEFORE UPDATE OR DELETE ON chain_contexts
+                    FOR EACH ROW EXECUTE FUNCTION ymir_prevent_claim_mutation();
                     DROP TRIGGER IF EXISTS prevent_claim_mutation ON claims;
                     CREATE TRIGGER prevent_claim_mutation
                     BEFORE UPDATE OR DELETE ON claims
@@ -171,6 +185,11 @@ class ClaimLedger:
                         created_at TEXT NOT NULL,
                         FOREIGN KEY (run_id) REFERENCES runs(run_id)
                     );
+                    CREATE TABLE IF NOT EXISTS chain_contexts (
+                        context_id TEXT PRIMARY KEY,
+                        run_id TEXT NOT NULL REFERENCES runs(run_id),
+                        payload_json TEXT NOT NULL
+                    );
                     CREATE TABLE IF NOT EXISTS reality_gaps (
                         gap_id TEXT PRIMARY KEY,
                         pack_id TEXT NOT NULL,
@@ -194,6 +213,16 @@ class ClaimLedger:
                         reason TEXT NOT NULL,
                         created_at TEXT NOT NULL
                     );
+                    CREATE TRIGGER IF NOT EXISTS prevent_chain_context_update
+                    BEFORE UPDATE ON chain_contexts
+                    BEGIN
+                        SELECT RAISE(ABORT, 'ClaimLedger is append-only: chain contexts cannot be updated');
+                    END;
+                    CREATE TRIGGER IF NOT EXISTS prevent_chain_context_delete
+                    BEFORE DELETE ON chain_contexts
+                    BEGIN
+                        SELECT RAISE(ABORT, 'ClaimLedger is append-only: chain contexts cannot be deleted');
+                    END;
                     CREATE TRIGGER IF NOT EXISTS prevent_claim_update
                     BEFORE UPDATE ON claims
                     BEGIN
@@ -276,6 +305,66 @@ class ClaimLedger:
                     ),
                 )
         return result.run_id
+
+    def record_chain_contexts(self, contexts: list[ChainContext]) -> None:
+        """Commit complete context graph atomically; never update numerical or historical rows."""
+        available: dict[str, ChainContext] = {}
+        try:
+            with self._conn() as conn:
+                for context in contexts:
+                    validate_context_record(context, available)
+                    row = conn.execute(
+                        self._p("SELECT result_json FROM runs WHERE run_id = ?"), (context.run_id,)
+                    ).fetchone()
+                    if row is None or not context.matches_result(PackRunResult.model_validate_json(row["result_json"])):
+                        raise ValueError("Chain context does not match the stored numerical result.")
+                    context_id = context.context_id
+                    payload = context.canonical_payload()
+                    conn.execute(
+                        self._p(
+                            "INSERT INTO chain_contexts (context_id, run_id, payload_json) VALUES (?, ?, ?) "
+                            "ON CONFLICT (context_id) DO NOTHING"
+                        ),
+                        (context_id, context.run_id, payload),
+                    )
+                    saved = conn.execute(
+                        self._p("SELECT payload_json FROM chain_contexts WHERE context_id = ?"), (context_id,)
+                    ).fetchone()
+                    if saved is None or saved["payload_json"] != payload:
+                        raise ValueError("Chain context identity conflicts with its stored payload.")
+                    available[context_id] = context
+        except Exception as exc:
+            raise ChainContextPersistenceError("Complete chain evidence could not be recorded.") from exc
+
+    def get_chain_contexts(self, context_id: str) -> list[ChainContext]:
+        """Return only the requested context and its exact ancestor closure in dependency order."""
+        available: dict[str, ChainContext] = {}
+        pending: set[str] = set()
+        with self._conn() as conn:
+            def collect(cid: str) -> None:
+                if cid in available:
+                    return
+                if cid in pending:
+                    raise ValueError("Chain context contains a cycle.")
+                pending.add(cid)
+                row = conn.execute(
+                    self._p("SELECT payload_json FROM chain_contexts WHERE context_id = ?"), (cid,)
+                ).fetchone()
+                if row is None and cid == context_id:
+                    raise KeyError("Chain context was not found.")
+                if row is None:
+                    raise ValueError("Chain context is missing a recorded ancestor.")
+                context = ChainContext.model_validate_json(row["payload_json"])
+                if context.context_id != cid:
+                    raise ValueError("Stored chain context identity does not match its payload.")
+                for binding in context.bindings:
+                    collect(binding.source_context_id)
+                validate_context_record(context, available)
+                available[cid] = context
+                pending.remove(cid)
+
+            collect(context_id)
+        return list(available.values())
 
     def get_claim(self, claim_id: str) -> Claim | None:
         with self._conn() as conn:

@@ -159,7 +159,16 @@ def run_coupled_world_chain(
                 "cavity_size_m": float(ov.get("cavity_size_m", 1.5)),
             },
         )
-        g.add_node("fea", get_pack("structural_fea_2d"), {"material_id": str(ov.get("material_id", "al6061_frame"))})
+        # The B03 district test beam edits its section depth. Keep a bounded
+        # study range; the rest of the existing cantilever case is untouched.
+        beam_height_m = float(ov.get("beam_height_m", 0.12))
+        if not 0.08 <= beam_height_m <= 0.24:
+            raise ValueError("beam_height_m must be between 0.08 and 0.24 m for this study.")
+        g.add_node(
+            "fea",
+            get_pack("structural_fea_2d"),
+            {"material_id": str(ov.get("material_id", "al6061_frame")), "height_m": beam_height_m},
+        )
         g.add_node(
             "rel",
             get_pack("reliability_mechanics"),
@@ -284,14 +293,14 @@ def run_coupled_world_chain(
     else:  # pragma: no cover - defensive guard
         raise KeyError(f"Unsupported coupled chain '{chain_id}'")
 
-    # Note: for cfd->fea avoid unit mismatch if units differ; validate explicitly!
-    results = g.run_all(ledger=ledger)
+    results = g.run_all(ledger=ledger, context_scope=(chain_id, loc.location_id))
     steps = [
         {
             "node_id": nid,
             "pack_id": r.pack_id,
             "domain": r.domain.value,
             "run_id": r.run_id,
+            "context_id": g.contexts[nid].context_id if nid in g.contexts else None,
             "summary": r.summary,
             "top_claim": r.claims[0].model_dump() if r.claims else None,
             "claims_count": len(r.claims),
@@ -305,6 +314,7 @@ def run_coupled_world_chain(
         "chain_name": COUPLED_CHAINS[chain_id]["name"],
         "location": loc.name,
         "nodes_executed": len(steps),
+        "ancestry_status": "recorded" if g.contexts else "not_recorded",
         "steps": steps,
         "results": {nid: r.model_dump() for nid, r in results.items()},
     }

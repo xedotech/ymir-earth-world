@@ -29,9 +29,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("anchors", help="Run blind Reality-Gap Meter anchor suite")
 
     args = parser.parse_args(argv)
-    ledger = ClaimLedger()
 
     if args.command == "run":
+        ledger = ClaimLedger()
         spec = json.loads(args.spec)
         pack = get_pack(args.pack_id)
         res = pack.execute(spec, ledger=ledger)
@@ -46,9 +46,10 @@ def main(argv: list[str] | None = None) -> int:
         bundle = json.loads(args.bundle_path.read_text(encoding="utf-8"))
         report = verify_proof_pack_bundle(bundle)
         print(json.dumps(report, indent=2))
-        return 0 if report["verified"] else 1
+        return 0 if report["verified"] and report["ancestry_status"] != "invalid" else 1
 
     if args.command == "anchors":
+        ledger = ClaimLedger()
         meter = RealityGapMeter()
         pred, meas = run_nasa_b0005_anchor_prediction()
         rep = meter.evaluate(

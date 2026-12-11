@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Any
 
 import numpy as np
@@ -20,6 +21,40 @@ from ymir.kernel.spec import (
     ValidityEnvelope,
     WorldKind,
 )
+
+
+@lru_cache(maxsize=8)
+def _q4_assembly_pattern(nx: int, ny: int) -> tuple[np.ndarray, ...]:
+    """Cache only rectangular grid topology, never material-dependent values."""
+    n = 2 * (nx + 1) * (ny + 1)
+    base = (
+        np.arange(ny, dtype=np.int32)[:, None] * (nx + 1)
+        + np.arange(nx, dtype=np.int32)[None, :]
+    ).ravel()
+    nodes = np.stack((base, base + 1, base + nx + 2, base + nx + 1), axis=1)
+    dofs = (2 * nodes[:, :, None] + np.arange(2, dtype=np.int32)).reshape(-1, 8)
+    # Column-major global keys; flattened contribution order stays element, a, b.
+    keys = dofs[:, None, :].astype(np.int64) * n + dofs[:, :, None]
+    unique, slots = np.unique(keys.ravel(), return_inverse=True)
+    indices = (unique % n).astype(np.int32)
+    indptr = np.r_[0, np.cumsum(np.bincount(unique // n, minlength=n))].astype(np.int32)
+    pattern = dofs, slots.ravel().astype(np.int32), indices, indptr
+    for array in pattern:
+        array.setflags(write=False)
+    return pattern
+
+
+def _assemble_q4_csc(
+    nx: int, ny: int, element_stiffness: np.ndarray
+) -> tuple[np.ndarray, sparse.csc_matrix]:
+    """Add each local contribution in the same order as scalar LIL assembly."""
+    dofs, slots, indices, indptr = _q4_assembly_pattern(nx, ny)
+    data = np.zeros(indices.size, dtype=float)
+    np.add.at(data, slots, np.tile(element_stiffness.ravel(), len(dofs)))
+    n = 2 * (nx + 1) * (ny + 1)
+    matrix = sparse.csc_matrix((data, indices.copy(), indptr.copy()), shape=(n, n))
+    matrix.eliminate_zeros()
+    return dofs, matrix
 
 
 def _solve_cantilever_q4_fem(
@@ -77,24 +112,10 @@ def _solve_cantilever_q4_fem(
         Ke += (B.T @ D_norm @ B) * thickness_m * detJ
     Ke += (B_center.T @ D_shear @ B_center) * thickness_m * (4.0 * detJ_center)
 
-    K = sparse.lil_matrix((n_dof, n_dof), dtype=float)
-    elem_dofs: list[list[int]] = []
+    elem_dofs, K_csc = _assemble_q4_csc(nx, ny, Ke)
 
     def nid(ix: int, iy: int) -> int:
         return iy * n_nodes_x + ix
-
-    for ey in range(ny):
-        for ex in range(nx):
-            n0 = nid(ex, ey)
-            n1 = nid(ex + 1, ey)
-            n2 = nid(ex + 1, ey + 1)
-            n3 = nid(ex, ey + 1)
-            dofs = [2 * n0, 2 * n0 + 1, 2 * n1, 2 * n1 + 1, 2 * n2, 2 * n2 + 1, 2 * n3, 2 * n3 + 1]
-            elem_dofs.append(dofs)
-            for a in range(8):
-                da = dofs[a]
-                for b in range(8):
-                    K[da, dofs[b]] += Ke[a, b]
 
     F = np.zeros(n_dof, dtype=float)
     # Apply downward parabolic-consistent shear load at right boundary x = L
@@ -109,7 +130,6 @@ def _solve_cantilever_q4_fem(
         fixed_dofs.extend([2 * n, 2 * n + 1])
     free_dofs = np.array([d for d in range(n_dof) if d not in set(fixed_dofs)], dtype=int)
 
-    K_csc = K.tocsc()
     K_ff = K_csc[free_dofs, :][:, free_dofs]
     u_free = spsolve(K_ff, F[free_dofs])
     u = np.zeros(n_dof, dtype=float)

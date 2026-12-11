@@ -7,7 +7,9 @@ from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
 from typing import Any
+from xml.sax.saxutils import escape
 
+from pint.errors import PintError
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
@@ -15,7 +17,8 @@ from reportlab.lib.units import inch
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from ymir.engines.economics import VirtualCompanyPack
-from ymir.kernel.spec import PackRunResult, sha256_of
+from ymir.kernel.chain_context import ChainContext, validate_context_record
+from ymir.kernel.spec import Claim, PackRunResult, sha256_of
 from ymir.packs import PACK_REGISTRY, get_pack
 
 YMIR_BROWN = colors.HexColor("#55270E")
@@ -25,8 +28,22 @@ YMIR_ORANGE = colors.HexColor("#C75B17")
 YMIR_DARK = colors.HexColor("#1A0F08")
 
 
-def build_proof_pack_json(result: PackRunResult) -> dict[str, Any]:
-    """Create a self-contained, tamper-evident Proof Pack bundle anyone can independently rerun."""
+def ancestry_manifest(contexts: list[ChainContext] | None) -> dict[str, Any]:
+    if not contexts:
+        return {"status": "not_recorded", "context_id": None, "records": []}
+    records = [
+        {"context_id": context.context_id, "context": context.model_dump(mode="json")}
+        for context in contexts
+    ]
+    return {"status": "recorded", "context_id": records[-1]["context_id"], "records": records}
+
+
+def build_proof_pack_json(
+    result: PackRunResult, contexts: list[ChainContext] | None = None
+) -> dict[str, Any]:
+    """Export numerical replay and, when explicitly requested, recorded coupling context."""
+    if contexts:
+        result = contexts[-1].apply_to_result(result)
     payload = {
         "schema_version": "ymir.proofpack.v1",
         "exported_at_utc": datetime.now(UTC).isoformat(),
@@ -40,7 +57,11 @@ def build_proof_pack_json(result: PackRunResult) -> dict[str, Any]:
         "envelope_inside": result.envelope_inside,
         "envelope_violations": result.envelope_violations,
         "inputs": result.inputs,
-        "claims": [c.model_dump() for c in result.claims],
+        "claims": [
+            c.model_dump() if contexts else c.model_copy(update={"parent_claim_ids": []}).model_dump()
+            for c in result.claims
+        ],
+        "ancestry": ancestry_manifest(contexts),
         "checks": [ch.model_dump() for ch in result.checks],
         "summary": result.summary,
         "hashes": {
@@ -51,6 +72,48 @@ def build_proof_pack_json(result: PackRunResult) -> dict[str, Any]:
     }
     payload["bundle_sha256"] = sha256_of(payload)
     return payload
+
+
+def _ancestry_status(
+    bundle: dict[str, Any], rerun: PackRunResult | None, manifest_intact: bool
+) -> str:
+    if "ancestry" not in bundle or bundle["ancestry"] == ancestry_manifest(None):
+        return "not_recorded"
+    if not manifest_intact or rerun is None:
+        return "invalid"
+    try:
+        ancestry = bundle["ancestry"]
+        if ancestry["status"] != "recorded" or not isinstance(ancestry["records"], list):
+            return "invalid"
+        available: dict[str, ChainContext] = {}
+        for record in ancestry["records"]:
+            context = ChainContext.model_validate(record["context"])
+            cid = record["context_id"]
+            if cid != context.context_id or cid in available:
+                return "invalid"
+            validate_context_record(context, available)
+            available[cid] = context
+
+        root_id = ancestry["context_id"]
+        if not available or next(reversed(available)) != root_id:
+            return "invalid"
+        root = available[root_id]
+        if not root.matches_result(rerun) or root.run_id != bundle["run_id"]:
+            return "invalid"
+        exported = rerun.model_copy(update={"claims": [Claim.model_validate(c) for c in bundle["claims"]]})
+        if not root.matches_result(exported) or any(
+            claim.parent_claim_ids != [binding.source_claim_id for binding in root.bindings]
+            for claim in exported.claims
+        ):
+            return "invalid"
+        # Exclude unrelated records even if separately self-consistent.
+        required = {root_id}
+        for cid, context in reversed(available.items()):
+            if cid in required:
+                required.update(binding.source_context_id for binding in context.bindings)
+        return "record_consistent" if required == available.keys() else "invalid"
+    except (KeyError, TypeError, ValueError, AttributeError, ArithmeticError, PintError):
+        return "invalid"
 
 
 def verify_proof_pack_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
@@ -69,6 +132,8 @@ def verify_proof_pack_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
         return {
             "verified": False,
             "manifest_intact": manifest_intact,
+            "verification_scope": "numerical_replay",
+            "ancestry_status": _ancestry_status(bundle, None, manifest_intact),
             "rerun_match": False,
             "reason": f"Unknown pack_id '{pack_id}'.",
         }
@@ -91,6 +156,8 @@ def verify_proof_pack_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "verified": verified,
+        "verification_scope": "numerical_replay",
+        "ancestry_status": _ancestry_status(bundle, rerun_result, manifest_intact),
         "manifest_intact": manifest_intact,
         "inputs_match": inputs_match,
         "outputs_match": outputs_match,
@@ -100,8 +167,11 @@ def verify_proof_pack_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def build_proof_pack_pdf(result: PackRunResult) -> bytes:
-    """Render a clean, Ymir-branded publication PDF Proof Pack with trust stamps and hashes."""
+def build_proof_pack_pdf(result: PackRunResult, contexts: list[ChainContext] | None = None) -> bytes:
+    """Render a Proof Pack whose numerical and lineage scope are visibly distinct."""
+    context = contexts[-1] if contexts else None
+    if context is not None:
+        result = context.apply_to_result(result)
     buf = BytesIO()
     doc = SimpleDocTemplate(
         buf,
@@ -190,6 +260,24 @@ def build_proof_pack_pdf(result: PackRunResult) -> bytes:
         )
     )
 
+    story.append(Paragraph("Chain Ancestry Scope", h2_style))
+    if context is None:
+        story.append(Paragraph("Not recorded in this export. A numerical solver replay does not establish ancestry.", body_style))
+    else:
+        story.append(Paragraph(
+            f"Recorded: {escape(context.chain_id)} / {escape(context.node_id)}. "
+            "This is a record of the coupling, not a replay of upstream solvers or field validation.",
+            body_style,
+        ))
+        story.append(Paragraph(context.context_id, mono_style))
+        for binding in context.bindings:
+            story.append(Paragraph(
+                f"{escape(binding.source_node)} / {escape(binding.source_claim_id)} "
+                f"[{binding.source_trust.value}] to {escape(binding.target_param)}: "
+                f"{binding.transferred_value:.12g} {escape(binding.target_unit)}",
+                body_style,
+            ))
+            story.append(Paragraph(binding.source_context_id, mono_style))
     doc.build(story)
     return buf.getvalue()
 

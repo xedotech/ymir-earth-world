@@ -438,10 +438,13 @@ export interface CoupledRunResult {
   chain_name: string;
   location: string;
   nodes_executed: number;
+  ancestry_status?: string;
+  results: Record<string, PackRunResult>;
   steps: Array<{
     node_id: string;
     pack_id: string;
     domain: string;
+    context_id?: string;
     run_id: string;
     summary: string;
     claims_count: number;
@@ -450,7 +453,44 @@ export interface CoupledRunResult {
   }>;
 }
 
+export interface CoupledBinding {
+  source_node: string;
+  source_claim_id: string;
+  source_context_id: string;
+  source_unit: string;
+  source_trust: string;
+  target_node: string;
+  target_param: string;
+  target_unit: string;
+  transferred_value: number;
+}
+
+export interface CoupledContextResponse {
+  context_id: string;
+  context: {
+    chain_id: string;
+    node_id: string;
+    run_id: string;
+    bindings: CoupledBinding[];
+  };
+  ancestry: { status: string };
+}
+
+export interface IoTDemoPreview {
+  site_id: string;
+  evidence_kind: string;
+  field_validated: boolean;
+  persisted: boolean;
+  n_points: number;
+  mae_pct: number;
+  max_error_pct: number;
+  within_tolerance: boolean;
+  tolerance_pct: number;
+}
+
 export interface IoTStreamStatus {
+  evidence_kind?: string;
+  field_validated?: boolean;
   site_id: string;
   points_count: number;
   anomalies_count: number;
