@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
@@ -15,7 +16,7 @@ from reportlab.lib.units import inch
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from ymir.engines.economics import VirtualCompanyPack
-from ymir.kernel.spec import PackRunResult, sha256_of
+from ymir.kernel.spec import Claim, PackRunResult, sha256_of
 from ymir.packs import PACK_REGISTRY, get_pack
 
 YMIR_BROWN = colors.HexColor("#55270E")
@@ -53,6 +54,28 @@ def build_proof_pack_json(result: PackRunResult) -> dict[str, Any]:
     return payload
 
 
+def _exported_claims_match(exported: Any, rerun_claims: list[Claim]) -> bool:
+    if not isinstance(exported, list) or len(exported) != len(rerun_claims):
+        return False
+    for row, claim in zip(exported, rerun_claims, strict=True):
+        if not isinstance(row, dict) or row.get("statement") != claim.statement:
+            return False
+        quantity = row.get("quantity")
+        if not isinstance(quantity, dict) or quantity.get("unit") != claim.quantity.unit:
+            return False
+        value = quantity.get("value")
+        if type(value) not in (int, float):
+            return False
+        try:
+            numeric_value = float(value)
+        except OverflowError:
+            return False
+        # Use the same precision as the canonical solver output hash.
+        if not math.isfinite(numeric_value) or round(numeric_value, 10) != round(claim.quantity.value, 10):
+            return False
+    return True
+
+
 def verify_proof_pack_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
     """Independently verify bundle integrity AND rerun the actual physics solver from scratch."""
     bundle_copy = dict(bundle)
@@ -70,16 +93,31 @@ def verify_proof_pack_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
             "verified": False,
             "manifest_intact": manifest_intact,
             "rerun_match": False,
+            "claims_match": False,
             "reason": f"Unknown pack_id '{pack_id}'.",
         }
 
-    rerun_result = pack.execute(bundle["inputs"], ledger=None)
+    try:
+        inputs = bundle["inputs"]
+        if not isinstance(inputs, dict):
+            raise TypeError("Proof Pack inputs must be an object")
+        rerun_result = pack.execute(inputs, ledger=None)
+    except (KeyError, PermissionError, TypeError, ValueError):
+        return {
+            "verified": False,
+            "manifest_intact": manifest_intact,
+            "inputs_match": False,
+            "outputs_match": False,
+            "claims_match": False,
+            "reason": "The exported inputs could not be accepted by the current solver.",
+        }
     claimed_in = bundle.get("hashes", {}).get("inputs_sha256")
     claimed_out = bundle.get("hashes", {}).get("outputs_sha256")
 
     inputs_match = (rerun_result.inputs_sha256 == claimed_in)
     outputs_match = (rerun_result.outputs_sha256 == claimed_out)
-    verified = bool(manifest_intact and inputs_match and outputs_match)
+    claims_match = _exported_claims_match(bundle.get("claims"), rerun_result.claims)
+    verified = bool(manifest_intact and inputs_match and outputs_match and claims_match)
 
     reasons: list[str] = []
     if not manifest_intact:
@@ -88,15 +126,18 @@ def verify_proof_pack_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
         reasons.append("Input hash mismatch against canonical solver inputs.")
     if not outputs_match:
         reasons.append("Independent solver rerun produced different claims/hashes.")
+    if not claims_match:
+        reasons.append("Exported claim statements or quantities differ from the solver rerun.")
 
     return {
         "verified": verified,
         "manifest_intact": manifest_intact,
         "inputs_match": inputs_match,
         "outputs_match": outputs_match,
+        "claims_match": claims_match,
         "recomputed_outputs_sha256": rerun_result.outputs_sha256,
         "claimed_outputs_sha256": claimed_out,
-        "reason": "Independent solver rerun matched bit-for-bit." if verified else " ".join(reasons),
+        "reason": "Exported claims and solver hashes match the independent rerun." if verified else " ".join(reasons),
     }
 
 
@@ -122,7 +163,7 @@ def build_proof_pack_pdf(result: PackRunResult) -> bytes:
         Paragraph("YMIR LABS · EARTH WORLD — PROOF PACK", title_style),
         Paragraph(
             f"Run ID: {result.run_id} &nbsp;|&nbsp; Pack: {result.pack_id} &nbsp;|&nbsp; "
-            f"World: {result.world_kind.value} &nbsp;|&nbsp; Calibration: {result.calibration_status.value}",
+            f"World: {result.world_kind.value} &nbsp;|&nbsp; Recorded calibration: {result.calibration_status.value}",
             sub_style,
         ),
         Paragraph(f"<b>Summary:</b> {result.summary}", body_style),
@@ -183,8 +224,9 @@ def build_proof_pack_pdf(result: PackRunResult) -> bytes:
     story.append(Paragraph(f"outputs_sha256: {result.outputs_sha256}", mono_style))
     story.append(
         Paragraph(
-            "Honesty Notice: 'VERIFIED' means computationally consistent inside the declared solver envelope; "
-            "'CALIBRATED' means reproduced against real measurements within a published gap. "
+            "'VERIFIED' means computationally consistent inside the declared solver envelope. "
+            "Run calibration requires measurements matched to the run conditions. "
+            "Benchmark gaps describe the conditions of their own benchmark. "
             "Always perform final physical confirmation before volume deployment.",
             body_style,
         )

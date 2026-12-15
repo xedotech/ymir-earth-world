@@ -630,6 +630,18 @@ input[type="number"] {
   gap: 6px;
 }
 
+.tide-replay-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.tide-replay-links a {
+  color: var(--ymir-cyan);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .photo-dock-row {
   display: flex;
   align-items: center;
@@ -847,3 +859,39 @@ input[type="number"] {
     gap: 4px;
   }
 }
+.shoreline-survey { margin-top: 8px; }
+.shoreline-survey summary { color: var(--ymir-cyan); cursor: pointer; }
+.shoreline-content { display: grid; gap: 6px; margin-top: 7px; container-type: inline-size; }
+.shoreline-sampling, .shoreline-sample { display: grid; gap: 5px; align-content: start; }
+@container (min-width: 290px) {
+  .shoreline-sampling { grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 8px; }
+}
+.shoreline-map { position: relative; background: #12212a; overflow: hidden; border-radius: 6px; }
+.shoreline-map canvas { display: block; width: 100%; height: 100%; cursor: crosshair; image-rendering: pixelated; }
+.shoreline-map canvas:focus-visible { outline: 2px solid #f5e2b5; outline-offset: -3px; }
+.shoreline-north, .shoreline-transect, .shoreline-cursor { position: absolute; pointer-events: none; }
+.shoreline-north { top: 6px; right: 7px; padding: 1px 5px; background: #0d1c28; color: #eff5ed; border-radius: 3px; }
+.shoreline-transect { left: 0; right: 0; border-top: 1px dashed #e9f6efb3; }
+.shoreline-cursor { width: 10px; height: 10px; border: 1.5px solid #f5e2b5; border-radius: 50%; box-shadow: 0 0 0 1px #0d1c28; transform: translate(-50%, -50%); }
+.shoreline-reading { display: grid; gap: 2px; font-variant-numeric: tabular-nums; }
+.shoreline-reading strong { color: var(--ymir-cream); font-size: 12px; }
+.shoreline-source, .shoreline-profile-labels { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 8px; }
+.shoreline-source a { color: var(--ymir-cyan); }
+.shoreline-scale { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 6px; }
+.shoreline-gradient { width: clamp(20px, 15%, 56px); height: 6px; background: linear-gradient(90deg, #106f69, #fad885); border-radius: 2px; }
+.shoreline-water::before { display: inline-block; content: ""; width: 8px; height: 8px; margin-right: 4px; background: #25507e; }
+.shoreline-profile { display: block; width: 100%; height: 48px; background: #132229; border-radius: 4px; }
+
+.microgrid-plans { margin-top: 8px; }
+.microgrid-plans summary, .microgrid-plans a { color: var(--ymir-cyan); }
+.microgrid-plans summary { cursor: pointer; }
+.microgrid-plans-body, .microgrid-plan-exchange, .microgrid-plan-result { display: grid; gap: 7px; margin-top: 7px; }
+.microgrid-plans fieldset { display: grid; grid-template-columns: repeat(auto-fit, minmax(105px, 1fr)); gap: 6px; margin: 0; min-width: 0; padding: 6px; border: 1px solid var(--ymir-panel-border); border-radius: 5px; }
+.microgrid-plans legend { color: var(--ymir-cream); }
+.microgrid-plans label { display: grid; gap: 3px; }
+.microgrid-plans input, .microgrid-plans textarea { width: 100%; min-width: 0; font: inherit; }
+.microgrid-plan-actions { display: flex; flex-wrap: wrap; gap: 5px; }
+.microgrid-plan-result table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.microgrid-plan-result caption, .microgrid-plan-result th[scope="row"] { text-align: left; }
+.microgrid-plan-result th, .microgrid-plan-result td { padding: 3px 4px; border-bottom: 1px solid var(--ymir-panel-border); }
+.microgrid-plan-result td, .microgrid-plan-result th[scope="col"]:not(:first-child) { text-align: right; }

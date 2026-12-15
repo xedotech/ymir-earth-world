@@ -169,14 +169,19 @@ export const ClaimDrawer: React.FC<ClaimDrawerProps> = ({
               <div className="card">
                 <div className="card-title">
                   <span>{selectedClaim.claim_id}</span>
-                  <span className={`badge badge-${selectedClaim.trust.toLowerCase()}`}>{selectedClaim.trust}</span>
+                  <span className={`badge badge-${selectedClaim.trust.toLowerCase()}`}>
+                    {selectedClaim.trust === "VERIFIED" ? "Solver checks passed" : selectedClaim.trust}
+                  </span>
                 </div>
                 <div style={{ fontSize: 14, marginBottom: 8 }}>{selectedClaim.statement}</div>
                 <div className="font-mono" style={{ fontSize: 22, fontWeight: 700, color: "var(--ymir-cyan)" }}>
                   {selectedClaim.quantity.value} ± {selectedClaim.quantity.uncertainty} {selectedClaim.quantity.unit}
                 </div>
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
-                  <span className="badge badge-calibrated">{selectedClaim.calibration}</span>
+                  <span className="badge badge-warn">
+                    {selectedClaim.calibration === "CALIBRATED" ? "Historical benchmark label" :
+                      selectedClaim.calibration === "NOT_YET_CALIBRATED" ? "Field calibration pending" : "Hypothesis only"}
+                  </span>
                   <span className="badge badge-speculative">{selectedClaim.provenance.fidelity_rung}</span>
                   {selectedClaim.world_kind === "HYPOTHESIS" && <span className="badge badge-hypothesis">HYPOTHESIS WORLD</span>}
                 </div>
@@ -245,7 +250,7 @@ export const ClaimDrawer: React.FC<ClaimDrawerProps> = ({
                   <span className="font-mono" style={{ fontSize: 10, color: "var(--ymir-amber)" }}>
                     {c.claim_id} · {c.provenance.pack_id}
                   </span>
-                  <span className={`badge badge-${c.trust.toLowerCase()}`}>{c.trust}</span>
+                  <span className={`badge badge-${c.trust.toLowerCase()}`}>{c.trust === "VERIFIED" ? "Checked" : c.trust}</span>
                 </div>
                 <div style={{ fontSize: 12, marginTop: 4 }}>{c.statement}</div>
                 <div className="font-mono" style={{ fontSize: 13, color: "var(--ymir-cyan)", marginTop: 3 }}>

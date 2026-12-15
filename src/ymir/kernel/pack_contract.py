@@ -36,6 +36,7 @@ class PhysicsPack(ABC):
     fidelity_rung: FidelityRung
     solver_name: str
     solver_version: str
+    # Pack-level benchmark metadata used by the bootstrap catalogue.
     calibration_status: CalibrationStatus = CalibrationStatus.NOT_YET_CALIBRATED
     reality_gap_pct: float | None = None
 
@@ -137,13 +138,12 @@ class PhysicsPack(ABC):
         run_id = f"run_{self.pack_id[:8]}_{inputs_sha256[:10]}"
         all_non_env_passed = all(ch.passed for ch in check_results if ch.name != "validity_envelope")
 
-        # Hypothesis worlds can NEVER receive a CALIBRATED status
+        # Pack benchmarks describe the pack. Individual calibration requires measurements matched to this run.
         cal_status = (
             CalibrationStatus.HYPOTHESIS_ONLY
             if self.world_kind == WorldKind.HYPOTHESIS
-            else self.calibration_status
+            else CalibrationStatus.NOT_YET_CALIBRATED
         )
-        gap_pct = None if self.world_kind == WorldKind.HYPOTHESIS else self.reality_gap_pct
 
         claims: list[Claim] = []
         for idx, desc in enumerate(claim_descriptors):
@@ -185,7 +185,6 @@ class PhysicsPack(ABC):
                     quantity=qty,
                     trust=trust,
                     calibration=cal_status,
-                    reality_gap_pct=gap_pct,
                     envelope_status="inside" if env_inside else "outside",
                     envelope_violations=env_violations,
                     checks=check_results,
@@ -213,7 +212,6 @@ class PhysicsPack(ABC):
             outputs_sha256=outputs_sha256,
             wall_time_ms=wall_ms,
             calibration_status=cal_status,
-            reality_gap_pct=gap_pct,
         )
 
         if ledger is not None:

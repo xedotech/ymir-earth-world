@@ -86,6 +86,80 @@ def test_partial_weather_does_not_present_blended_data_as_live(
     weather = earth_twin._fetch_live_weather(loc.latitude, loc.longitude, loc)
     assert weather["weather_live"] is False
     assert weather["ambient_temp_C"] == loc.ambient_temp_mean_C
+    assert weather["weather_model_time_utc"] is None
+
+
+def test_current_weather_keeps_provider_valid_time_and_aggregation_interval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loc = custom_location(6.4281, 3.4219)
+
+    def response(*_args: object, **kwargs: object) -> httpx.Response:
+        assert kwargs["params"]["timezone"] == "UTC"
+        return httpx.Response(200, json={
+            "elevation": 8, "utc_offset_seconds": 0,
+            "current": {
+                "time": "2026-12-06T08:15", "interval": 900, "temperature_2m": 29,
+                "relative_humidity_2m": 68, "wind_speed_10m": 18,
+                "shortwave_radiation": 360, "surface_pressure": 1010,
+                "precipitation": 0, "cloud_cover": 46,
+            },
+        })
+
+    monkeypatch.setattr(earth_twin.httpx, "get", response)
+    weather = earth_twin._fetch_live_weather(loc.latitude, loc.longitude, loc)
+    assert weather["weather_live"] is True
+    assert weather["weather_model_time_utc"] == "2026-12-06T08:15:00Z"
+    assert weather["weather_model_interval_s"] == 900
+
+
+def test_curated_site_weather_refreshes_after_provider_recovers(
+    isolated_district_sources: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    current = [0.0]
+    calls = []
+
+    def fetch_weather(*_args: object) -> dict[str, object]:
+        calls.append(current[0])
+        return {
+            "elevation_m": 10,
+            "weather_live": len(calls) > 1,
+            "weather_model_time_utc": "2026-12-06T08:15:00Z" if len(calls) > 1 else None,
+        }
+
+    monkeypatch.setattr(earth_twin, "monotonic", lambda: current[0])
+    monkeypatch.setattr(earth_twin, "_fetch_live_weather", fetch_weather)
+    fetch = earth_twin.fetch_real_earth_site_twin
+    assert fetch(37.7953, -122.3942)["weather_live"] is False
+    current[0] = 29
+    assert fetch(37.7953, -122.3942)["weather_live"] is False
+    current[0] = 30
+    recovered = fetch(37.7953, -122.3942)
+    assert recovered["weather_live"] is True
+    assert recovered["weather_model_time_utc"] == "2026-12-06T08:15:00Z"
+    current[0] = 329
+    assert fetch(37.7953, -122.3942) is recovered
+    current[0] = 330
+    assert fetch(37.7953, -122.3942) is not recovered
+    assert calls == [0, 30, 330]
+
+
+def test_overpass_replication_time_is_distinct_from_site_assembly(
+    isolated_district_sources: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        earth_twin.httpx, "post",
+        lambda *args, **kwargs: httpx.Response(200, json={
+            "osm3s": {"timestamp_osm_base": "2026-11-28T12:30:05Z"}, "elements": [],
+        }),
+    )
+    twin = earth_twin.fetch_real_earth_site_twin(48.8566, 2.3522, radius_m=310)
+    assert twin["geometry_source"] == "no_mapped_features"
+    assert twin["osm_query_half_span_m"] == 310
+    assert twin["osm_data_base_utc"] == "2026-11-28T12:30:05Z"
+    assert twin["fetched_at_utc"] != twin["osm_data_base_utc"]
+    terrain = next(note for note in twin["approximations"] if note["layer"] == "Terrain")
+    assert terrain["source"] == "Flat fallback"
 
 
 def test_nearby_place_transitions_never_bleed_curated_districts(
@@ -271,6 +345,9 @@ def test_osm_v06_map_json_fallback_when_overpass_times_out(
     twin = earth_twin.fetch_real_earth_site_twin(48.8566, 2.3522, radius_m=340)
     assert twin["geometry_source"] == "live_osm"
     assert "v0.6" in twin["osm_attribution"]
+    assert twin["radius_m"] == 340
+    assert twin["osm_query_half_span_m"] == 200
+    assert twin["osm_data_base_utc"] is None
     assert twin["building_count"] == 1
     assert twin["road_count"] == 1
     assert len(twin["inspectable_stations"]) == 5

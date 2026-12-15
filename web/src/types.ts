@@ -395,9 +395,13 @@ export interface RealEarthSiteTwin {
   precipitation_mm?: number;
   cloud_cover_pct?: number;
   weather_live: boolean;
+  weather_model_time_utc?: string | null;
+  weather_model_interval_s?: number | null;
   osm_live: boolean;
   geometry_source?: "curated_osm" | "live_osm" | "no_mapped_features" | "synthetic_preview";
   osm_snapshot_utc?: string;
+  osm_data_base_utc?: string | null;
+  osm_query_half_span_m?: number | null;
   osm_attribution?: string;
   dem_attribution?: string;
   imagery_attribution?: string;
@@ -489,6 +493,8 @@ export type PhotorealisticTileState =
   | "loading"
   | "provider_error"
   | "tiles_visible_no_attribution"
+  | "refining_tiles"
+  | "live_tiles_with_errors"
   | "live_tiles";
 
 export interface LocalCesiumStatus {
@@ -521,6 +527,9 @@ export interface PhotorealisticDiagnostics {
   failedTilesCount: number;
   googleAttributionVisible: boolean;
   attributionSummary: string;
+  viewpoint?: { latitude: number; longitude: number; ellipsoidHeightM: number };
+  walkLimit?: "mapped_building" | "visible_depth";
+  walkDepthDetail?: string;
   tokenSource: "masked_input" | "local_config_file" | "env" | "none";
   assetId: number;
   lastUpdatedUtc: string;

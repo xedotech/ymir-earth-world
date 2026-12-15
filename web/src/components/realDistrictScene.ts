@@ -19,6 +19,8 @@ import {
 } from "./cpuComputeGraphics";
 import { DistrictSoundscape } from "./spatialAudio";
 
+export type BuildingInteriorLevel = "ground" | "sky";
+
 // Properly licensed CC0 1.0 Poly Haven PBR textures (diffuse + normal maps)
 const DISTRICT_ASSETS = {
   asphaltColor: new URL("../assets/coastal/asphalt-color.jpg", import.meta.url).href,
@@ -38,11 +40,15 @@ export interface DistrictSceneController {
   sampleWalkFloorY: (x: number, z: number) => number;
   resolveWalkCollision: (x: number, z: number, prevX: number, prevZ: number) => [number, number];
   isInsideBuilding: (pos: THREE.Vector3) => string | null;
-  pickInteriorEquipmentAtRay: (raycaster: THREE.Raycaster) => "pv" | "fea" | "hvac" | null;
+  pickInteriorEquipmentAtRay: (raycaster: THREE.Raycaster) => "pv" | "fea" | "hvac" | "elevator" | null;
   pickBuildingAtRay: (raycaster: THREE.Raycaster) => BuildingFootprint | null;
   enterBuildingInterior: (
-    b: BuildingFootprint
-  ) => { pos: THREE.Vector3; look: THREE.Vector3; label: string } | null;
+    b: BuildingFootprint,
+    level?: BuildingInteriorLevel
+  ) => { pos: THREE.Vector3; look: THREE.Vector3; label: string; level: BuildingInteriorLevel } | null;
+  getActiveBuildingInteriorLevel: () => BuildingInteriorLevel | null;
+  setShaderDetailMode: (lowGpuFast: boolean) => void;
+  isLowGpuFastMode: () => boolean;
   exitBuildingInterior: () => { pos: THREE.Vector3; look: THREE.Vector3 } | null;
   getActiveBuildingInterior: () => BuildingFootprint | null;
   getDefaultWalkStart: () => { pos: THREE.Vector3; look: THREE.Vector3 };
@@ -432,6 +438,30 @@ function pointInPolygon2D(x: number, z: number, poly: number[][]): boolean {
   return inside;
 }
 
+/** Minimum inscribed perpendicular half-extent inside an OSM footprint polygon. */
+function computeInscribedHalfExtent(poly: number[][], cx: number, cz: number, areaM2: number): number {
+  if (!poly || poly.length < 3) {
+    return Math.sqrt(Math.max(48, areaM2)) * 0.42;
+  }
+  let minEdgeDist = Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const [x0, z0] = poly[i];
+    const [x1, z1] = poly[(i + 1) % poly.length];
+    const vx = x1 - x0;
+    const vz = z1 - z0;
+    const segLen = Math.hypot(vx, vz);
+    if (segLen < 0.25) continue;
+    const t = THREE.MathUtils.clamp(((cx - x0) * vx + (cz - z0) * vz) / (segLen * segLen), 0, 1);
+    const px = x0 + vx * t;
+    const pz = z0 + vz * t;
+    const d = Math.hypot(cx - px, cz - pz);
+    if (d < minEdgeDist) minEdgeDist = d;
+  }
+  return Number.isFinite(minEdgeDist) && minEdgeDist > 1.2
+    ? minEdgeDist
+    : Math.sqrt(Math.max(48, areaM2)) * 0.42;
+}
+
 /**
  * Create the complete 1:1 meter Real-World District Twin scene (default: San Francisco Embarcadero & Ferry Building).
  * Works seamlessly both for our flagship real-OSM+DEM district AND for any searched GPS coordinates on Earth.
@@ -439,7 +469,8 @@ function pointInPolygon2D(x: number, z: number, poly: number[][]): boolean {
 export function createRealDistrictScene(
   scene: THREE.Scene,
   twin: RealEarthSiteTwin,
-  anisotropy: number
+  anisotropy: number,
+  initialLowGpuFast = false
 ): DistrictSceneController {
   const isSF = twin.district_id === "sf_embarcadero";
   const isLondon = twin.district_id === "london_southbank";
@@ -493,6 +524,24 @@ export function createRealDistrictScene(
     textures.push(t);
     return t;
   };
+  const pbrToggleMats: Array<{
+    mat: THREE.MeshStandardMaterial;
+    fullNormal: THREE.Texture | null;
+    fullRough: THREE.Texture | null;
+    fullRoughness: number;
+    fastRoughness: number;
+  }> = [];
+  const registerPbrToggleMat = (mat: THREE.MeshStandardMaterial, fastRoughness: number): void => {
+    pbrToggleMats.push({
+      mat,
+      fullNormal: mat.normalMap,
+      fullRough: mat.roughnessMap,
+      fullRoughness: mat.roughness,
+      fastRoughness,
+    });
+  };
+  let lowGpuFastActive = Boolean(initialLowGpuFast);
+  let lampPoleArmMesh: THREE.InstancedMesh | null = null;
 
   // --- 1. Real Copernicus DEM Terrain Height Sampler ---
   // In SF Embarcadero, the seawall/plaza sits cleanly at 0.0m local datum, gently rising west into Financial District
@@ -648,6 +697,7 @@ export function createRealDistrictScene(
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
   terrainMesh.receiveShadow = true;
   root.add(terrainMesh);
+  registerPbrToggleMat(terrainMat, 0.88);
 
   // Exact Web-Mercator-aligned ESRI World Imagery aerial tile blended subtly across the ground context
   let disposed = false;
@@ -713,6 +763,7 @@ export function createRealDistrictScene(
         metalness: 0.58,
       })
     );
+    registerPbrToggleMat(bayWaterMat, 0.22);
   }
 
   if (hasMappedWater && bayWaterMat) {
@@ -835,6 +886,7 @@ export function createRealDistrictScene(
       pierMesh.receiveShadow = true;
       pierMesh.castShadow = true;
       root.add(pierMesh);
+      registerPbrToggleMat(pierMat, 0.85);
     }
 
     // Harry Bridges Plaza Checkered Paver Apron + Embarcadero Promenade (Herb Caen Way)
@@ -849,6 +901,7 @@ export function createRealDistrictScene(
         metalness: 0.04,
       })
     );
+    registerPbrToggleMat(plazaMat, 0.82);
     // Main checkered Harry Bridges Plaza apron sitting cleanly at y=0.045 so Embarcadero asphalt lanes (y=0.075) & zebra crosswalk (y=0.135) cut crisply across the boulevard!
     const hbPlaza = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(92, 74)), plazaMat);
     hbPlaza.rotation.order = "YXZ";
@@ -954,30 +1007,49 @@ export function createRealDistrictScene(
     bridgeGroup.add(lightStrip);
     root.add(bridgeGroup);
 
-    // Gliding San Francisco Bay Passenger Ferry Boat
+    // Gliding San Francisco Bay Passenger Ferry Boat (merged hull/cabin/bridge 1 DC + wake 1 DC = 2 DC)
     ferryBoatGroup = new THREE.Group();
-    const hull = new THREE.Mesh(
-      trackGeo(new THREE.BoxGeometry(28, 3.2, 9.2)),
-      trackMat(new THREE.MeshStandardMaterial({ color: 0x1d4e78, roughness: 0.35, metalness: 0.25 }))
+    const boatParts: THREE.BufferGeometry[] = [];
+    const pushBoatBox = (
+      w: number,
+      h: number,
+      d: number,
+      x: number,
+      y: number,
+      z: number,
+      hex: number
+    ) => {
+      const box = new THREE.BoxGeometry(w, h, d);
+      box.translate(x, y, z);
+      const norm = normalizeForMerge(box);
+      box.dispose();
+      const vCount = norm.attributes.position.count;
+      const cols = new Float32Array(vCount * 3);
+      const c = new THREE.Color(hex);
+      for (let i = 0; i < vCount; i++) {
+        cols[i * 3] = c.r;
+        cols[i * 3 + 1] = c.g;
+        cols[i * 3 + 2] = c.b;
+      }
+      norm.setAttribute("color", new THREE.BufferAttribute(cols, 3));
+      boatParts.push(norm);
+    };
+    pushBoatBox(28, 3.2, 9.2, 0, 1.1, 0, 0x1d4e78);
+    pushBoatBox(21, 3.6, 7.6, -1.0, 4.3, 0, 0xf2f4f7);
+    pushBoatBox(9.5, 2.2, 6.2, 2.5, 6.8, 0, 0xdbeafe);
+    const mergedBoatGeo = trackGeo(mergeGeometries(boatParts, false));
+    boatParts.forEach((g) => g.dispose());
+    const boatMesh = new THREE.Mesh(
+      mergedBoatGeo,
+      trackMat(new THREE.MeshStandardMaterial({ roughness: 0.32, metalness: 0.18, vertexColors: true }))
     );
-    hull.position.y = 1.1;
-    const cabin = new THREE.Mesh(
-      trackGeo(new THREE.BoxGeometry(21, 3.6, 7.6)),
-      trackMat(new THREE.MeshStandardMaterial({ color: 0xf2f4f7, roughness: 0.3 }))
-    );
-    cabin.position.set(-1.0, 4.3, 0);
-    const bridgeTop = new THREE.Mesh(
-      trackGeo(new THREE.BoxGeometry(9.5, 2.2, 6.2)),
-      trackMat(new THREE.MeshStandardMaterial({ color: 0xdbeafe, roughness: 0.22 }))
-    );
-    bridgeTop.position.set(2.5, 6.8, 0);
     const wake = new THREE.Mesh(
       trackGeo(new THREE.PlaneGeometry(24, 7.5)),
       trackMat(new THREE.MeshBasicMaterial({ color: 0xeef8ff, transparent: true, opacity: 0.32, side: THREE.DoubleSide }))
     );
     wake.rotation.x = -Math.PI / 2;
     wake.position.set(-24, 0.08, 0);
-    ferryBoatGroup.add(hull, cabin, bridgeTop, wake);
+    ferryBoatGroup.add(boatMesh, wake);
     ferryBoatGroup.position.set(225, -1.5, -120);
     root.add(ferryBoatGroup);
   }
@@ -1018,26 +1090,26 @@ export function createRealDistrictScene(
     const roadMesh = new THREE.Mesh(mergedRoads, asphaltMat);
     roadMesh.receiveShadow = true;
     root.add(roadMesh);
+    registerPbrToggleMat(asphaltMat, 0.86);
   }
 
   if (pedestrianGeos.length > 0) {
     const mergedPed = trackGeo(mergeGeometries(pedestrianGeos, false));
     pedestrianGeos.forEach((g) => g.dispose());
-    const pedMesh = new THREE.Mesh(
-      mergedPed,
-      trackMat(
-        new THREE.MeshStandardMaterial({
-          color: 0xc8c1b4,
-          map: paversColor,
-          normalMap: paversNormal,
-          normalScale: new THREE.Vector2(0.55, 0.55),
-          roughness: 0.84,
-          metalness: 0.04,
-        })
-      )
+    const pedMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xc8c1b4,
+        map: paversColor,
+        normalMap: paversNormal,
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        roughness: 0.84,
+        metalness: 0.04,
+      })
     );
+    const pedMesh = new THREE.Mesh(mergedPed, pedMat);
     pedMesh.receiveShadow = true;
     root.add(pedMesh);
+    registerPbrToggleMat(pedMat, 0.84);
   }
 
   if (laneMarkGeos.length > 0) {
@@ -1248,7 +1320,18 @@ export function createRealDistrictScene(
     ),
   };
 
+  const archFastRoughness: Record<string, number> = {
+    ferry_nave: 0.66,
+    ferry_tower: 0.68,
+    hyatt_stepped: 0.64,
+    modern_grid_tower: 0.48,
+    glass_tower: 0.24,
+    historic_brick: 0.74,
+    waterfront_pier: 0.74,
+    civic_midrise: 0.62,
+  };
   Object.entries(archetypeMats).forEach(([k, mat]) => {
+    registerPbrToggleMat(mat, archFastRoughness[k] ?? 0.64);
     if (k !== "ferry_tower" && k !== "waterfront_pier") {
       nightEmissiveMats.push({ mat, base: 0.03, nightPeak: 1.05 });
     }
@@ -1491,6 +1574,7 @@ export function createRealDistrictScene(
       })
     );
     nightEmissiveMats.push({ mat: storefrontMat, base: 0.09, nightPeak: 1.45 });
+    registerPbrToggleMat(storefrontMat, 0.34);
     const storefrontMesh = new THREE.Mesh(mergedStorefronts, storefrontMat);
     storefrontMesh.receiveShadow = true;
     root.add(storefrontMesh);
@@ -2411,9 +2495,9 @@ export function createRealDistrictScene(
   plazaNightLight.position.set(54, 8.5, 22);
   root.add(plazaNightLight);
 
-  // --- 10. Inspectable Solver-Connected Infrastructure Stations Along the Route (Batched Geometry) ---
+  // --- 10. Inspectable Solver-Connected Infrastructure Stations Along the Route (Batched Geometry + 1-DC Instanced Beacons) ---
   const stationClickables: Array<{ mesh: THREE.Object3D; station: InspectableStation }> = [];
-  const stationBeacons: Array<{ ring: THREE.Mesh; station: InspectableStation; pos: THREE.Vector3 }> = [];
+  const stationBeacons: Array<{ idx: number; station: InspectableStation; pos: THREE.Vector3; groundY: number }> = [];
   const bessLedMats: THREE.MeshStandardMaterial[] = [];
   let anemometerRotor: THREE.Group | null = null;
   const solarStationTex = createDistrictSolarTexture();
@@ -2502,15 +2586,8 @@ export function createRealDistrictScene(
     stGroup.add(hitbox);
     stationClickables.push({ mesh: hitbox, station: st });
 
-    // Diegetic subtle cyan-amber telemetry plinth ring on the plaza ground
-    const ring = new THREE.Mesh(
-      trackGeo(new THREE.RingGeometry(3.4, 3.85, 24)),
-      trackMat(new THREE.MeshBasicMaterial({ color: 0x4fd1e0, side: THREE.DoubleSide, transparent: true, opacity: 0.65 }))
-    );
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.y = 0.05;
-    stGroup.add(ring);
-    stationBeacons.push({ ring, station: st, pos: new THREE.Vector3(sx, sy + 1.4, sz) });
+    // Track diegetic cyan-amber telemetry plinth ring for single-draw-call InstancedMesh batching
+    stationBeacons.push({ idx: stationBeacons.length, station: st, pos: new THREE.Vector3(sx, sy + 1.4, sz), groundY: sy + 0.05 });
 
     if (st.pack_id === "energy_microgrid") {
       const pvMat = trackMat(new THREE.MeshStandardMaterial({ map: solarStationTex, roughness: 0.24, metalness: 0.35 }));
@@ -2661,6 +2738,30 @@ export function createRealDistrictScene(
   emitStationBatch(stAmberGeos, stAmberMat, true);
   emitStationBatch(stScreenGeos, stScreenMat, false);
   emitStationBatch(stLedGeos, stLedMat, false);
+
+  let stationBeaconInstMesh: THREE.InstancedMesh | null = null;
+  const beaconBaseColor = new THREE.Color(0x4fd1e0);
+  const beaconSelColor = new THREE.Color(0xd48a28);
+  if (stationBeacons.length > 0) {
+    const ringGeo = trackGeo(new THREE.RingGeometry(3.4, 3.85, 24));
+    ringGeo.rotateX(-Math.PI / 2);
+    const ringMat = trackMat(
+      new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide, transparent: true, opacity: 0.65 })
+    );
+    stationBeaconInstMesh = new THREE.InstancedMesh(ringGeo, ringMat, stationBeacons.length);
+    stationBeacons.forEach((b) => {
+      dummy.position.set(b.pos.x, b.groundY, b.pos.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.setScalar(1);
+      dummy.updateMatrix();
+      stationBeaconInstMesh!.setMatrixAt(b.idx, dummy.matrix);
+      stationBeaconInstMesh!.setColorAt(b.idx, beaconBaseColor);
+    });
+    stationBeaconInstMesh.instanceMatrix.needsUpdate = true;
+    if (stationBeaconInstMesh.instanceColor) stationBeaconInstMesh.instanceColor.needsUpdate = true;
+    root.add(stationBeaconInstMesh);
+    instancedMeshes.push(stationBeaconInstMesh);
+  }
 
   // --- 11. Believable Live Street Activity (Embarcadero Traffic + Historic F-Market PCC Streetcars + Pedestrians!) ---
   interface LaneAgent {
@@ -3370,6 +3471,7 @@ export function createRealDistrictScene(
 
   let activeBuildingInterior: {
     building: BuildingFootprint;
+    level: BuildingInteriorLevel;
     cx: number;
     cz: number;
     floorY: number;
@@ -3379,7 +3481,7 @@ export function createRealDistrictScene(
     group: THREE.Group;
     geos: THREE.BufferGeometry[];
     mats: THREE.Material[];
-    equipClickables: Array<{ mesh: THREE.Object3D; kind: "pv" | "fea" | "hvac" }>;
+    equipClickables: Array<{ mesh: THREE.Object3D; kind: "pv" | "fea" | "hvac" | "elevator" }>;
     fanRotor: THREE.Group | null;
   } | null = null;
 
@@ -3391,17 +3493,61 @@ export function createRealDistrictScene(
     activeBuildingInterior = null;
   };
 
+  const findNearestStreetPoint = (cx: number, cz: number): [number, number] => {
+    let bestDistSq = Infinity;
+    let bestX = 0;
+    let bestZ = 0;
+    let found = false;
+    for (const rd of twin.roads_typed || []) {
+      const pts = rd.points_m || [];
+      for (let i = 0; i < pts.length - 1; i++) {
+        const [x0, z0] = pts[i];
+        const [x1, z1] = pts[i + 1];
+        const vx = x1 - x0;
+        const vz = z1 - z0;
+        const lenSq = vx * vx + vz * vz;
+        const t =
+          lenSq > 1e-4 ? THREE.MathUtils.clamp(((cx - x0) * vx + (cz - z0) * vz) / lenSq, 0, 1) : 0;
+        const rx = x0 + vx * t;
+        const rz = z0 + vz * t;
+        const d2 = (rx - cx) * (rx - cx) + (rz - cz) * (rz - cz);
+        if (d2 >= 9.0 && d2 < bestDistSq) {
+          bestDistSq = d2;
+          bestX = rx;
+          bestZ = rz;
+          found = true;
+        }
+      }
+    }
+    return found && bestDistSq <= 75 * 75 ? [bestX, bestZ] : [0, 0];
+  };
+
   const enterBuildingInteriorFn = (
-    b: BuildingFootprint
-  ): { pos: THREE.Vector3; look: THREE.Vector3; label: string } | null => {
+    b: BuildingFootprint,
+    level: BuildingInteriorLevel = "ground"
+  ): { pos: THREE.Vector3; look: THREE.Vector3; label: string; level: BuildingInteriorLevel } | null => {
     disposeActiveBuildingInterior();
     const cx = b.center_m[0];
     const cz = b.center_m[1];
-    const floorY = sampleTerrainY(cx, cz) + Math.max(3.5, b.height_m) + 0.25;
-    const span = THREE.MathUtils.clamp(Math.sqrt(Math.max(60, b.footprint_m2)) * 0.55, 8.8, 16.0);
-    const halfW = span * 0.5;
-    const halfD = Math.max(4.0, span * 0.42);
-    const roomH = 4.2;
+    const isGround = level === "ground";
+    const baseTerrainY = sampleTerrainY(cx, cz);
+    const roofClearance =
+      b.roof_shape === "mansard"
+        ? 5.0
+        : b.roof_shape === "gabled" || b.roof_shape === "hipped" || b.roof_shape === "pyramidal"
+        ? 3.7
+        : b.footprint_m2 > 140
+        ? 2.6
+        : 0.4;
+    const floorY = isGround
+      ? baseTerrainY + 0.16
+      : baseTerrainY + Math.max(3.5, b.height_m) + roofClearance;
+    const minInscribed = computeInscribedHalfExtent(b.polygon_m || [], cx, cz, b.footprint_m2);
+    const spanSky = THREE.MathUtils.clamp(Math.sqrt(Math.max(60, b.footprint_m2)) * 0.55, 8.8, 16.0);
+    const halfW = isGround ? THREE.MathUtils.clamp(minInscribed * 0.90, 3.2, 8.2) : spanSky * 0.5;
+    const halfD = isGround ? THREE.MathUtils.clamp(minInscribed * 0.84, 2.8, 6.6) : Math.max(4.0, spanSky * 0.42);
+    const span = halfW * 2;
+    const roomH = isGround ? 4.4 : 4.2;
 
     const grp = new THREE.Group();
     grp.position.set(cx, floorY, cz);
@@ -3438,7 +3584,7 @@ export function createRealDistrictScene(
     const curtainGlassMat = new THREE.MeshPhysicalMaterial({
       color: 0xa4d7e6,
       transparent: true,
-      opacity: 0.18,
+      opacity: isGround ? 0.13 : 0.18,
       roughness: 0.08,
       metalness: 0.15,
       side: THREE.DoubleSide,
@@ -3462,7 +3608,7 @@ export function createRealDistrictScene(
 
     // Panoramic veined marble terrazzo floor + acoustic slatted oak ceiling
     addMesh(new THREE.BoxGeometry(span, 0.22, halfD * 2), floorMat, 0, -0.11, 0);
-    addMesh(new THREE.BoxGeometry(span + 0.4, 0.24, halfD * 2 + 0.4), ceilingMat, 0, roomH + 0.12, 0);
+    addMesh(new THREE.BoxGeometry(span + 0.3, 0.24, halfD * 2 + 0.3), ceilingMat, 0, roomH + 0.12, 0);
 
     // Merged structural mullions + linear ceiling LED pendant fixtures (2 draw calls total)
     const structGeos: THREE.BufferGeometry[] = [];
@@ -3474,15 +3620,17 @@ export function createRealDistrictScene(
       [0, -halfD + 0.18],
       [0, halfD - 0.18],
     ].forEach(([mx, mz]) => {
-      const col = new THREE.BoxGeometry(0.32, roomH, 0.32);
+      const col = new THREE.BoxGeometry(0.28, roomH, 0.28);
       col.translate(mx, roomH * 0.5, mz);
       structGeos.push(normalizeForMerge(col));
       col.dispose();
     });
-    // Conference & engineering workstation tables pedestals
-    [-1.4, 1.4].forEach((tx) => {
-      const ped = new THREE.BoxGeometry(0.22, 0.72, 0.95);
-      ped.translate(-1.2 + tx, 0.36, 0.2);
+    const deskW = Math.min(3.4, halfW * 0.62);
+    const deskX = -halfW * 0.28;
+    const deskZ = halfD * 0.12;
+    [-deskW * 0.38, deskW * 0.38].forEach((tx) => {
+      const ped = new THREE.BoxGeometry(0.2, 0.72, 0.88);
+      ped.translate(deskX + tx, 0.36, deskZ);
       structGeos.push(normalizeForMerge(ped));
       ped.dispose();
     });
@@ -3494,8 +3642,8 @@ export function createRealDistrictScene(
 
     const pendantGeos: THREE.BufferGeometry[] = [];
     [-halfD * 0.36, halfD * 0.36].forEach((pz) => {
-      const bar = new THREE.BoxGeometry(span * 0.58, 0.08, 0.14);
-      bar.translate(-0.6, roomH - 0.18, pz);
+      const bar = new THREE.BoxGeometry(span * 0.54, 0.08, 0.14);
+      bar.translate(-0.3, roomH - 0.18, pz);
       pendantGeos.push(normalizeForMerge(bar));
       bar.dispose();
     });
@@ -3504,13 +3652,13 @@ export function createRealDistrictScene(
     geos.push(mergedPendantGeo);
     grp.add(new THREE.Mesh(mergedPendantGeo, ceilingLedMat));
 
-    // Architectural walnut conference desk + workstation console
+    // Architectural walnut reception / engineering console desk
     addMesh(
-      new THREE.BoxGeometry(3.6, 0.08, 1.35),
+      new THREE.BoxGeometry(deskW, 0.08, Math.min(1.28, halfD * 0.34)),
       new THREE.MeshStandardMaterial({ color: 0x5c3e28, roughness: 0.44, metalness: 0.06 }),
-      -1.2,
+      deskX,
       0.76,
-      0.2
+      deskZ
     );
 
     const wallNSGeo = new THREE.BoxGeometry(span, roomH, 0.08);
@@ -3527,28 +3675,65 @@ export function createRealDistrictScene(
       grp.add(w);
     });
 
-    // MEP & Structural Equipment Bay along +X wall (directly raycast-interactive for PV / FEA / HVAC!)
-    const equipClickables: Array<{ mesh: THREE.Object3D; kind: "pv" | "fea" | "hvac" }> = [];
-    const equipX = halfW - 1.95;
+    // MEP, Structural FEA & Express Elevator Core (directly raycast-interactive inside both 1F Lobby & Sky-Lobby!)
+    const equipClickables: Array<{ mesh: THREE.Object3D; kind: "pv" | "fea" | "hvac" | "elevator" }> = [];
+    const equipX = Math.max(1.25, halfW - 1.35);
+    const equipZSpan = Math.max(1.05, halfD * 0.52);
+
+    // Brushed-Titanium Express Elevator Core on -Z core wall
+    const elevX = -halfW * 0.32;
+    const elevZ = -halfD + 0.36;
+    const elevHousingMesh = addMesh(
+      new THREE.BoxGeometry(Math.min(1.75, halfW * 0.52), roomH - 0.16, 0.46),
+      new THREE.MeshStandardMaterial({ color: 0x26313d, metalness: 0.72, roughness: 0.32 }),
+      elevX,
+      (roomH - 0.16) * 0.5,
+      elevZ
+    );
+    const elevDoorMesh = addMesh(
+      new THREE.BoxGeometry(Math.min(1.28, halfW * 0.38), 2.36, 0.10),
+      new THREE.MeshStandardMaterial({ color: 0x9fb0be, metalness: 0.88, roughness: 0.22 }),
+      elevX,
+      1.18,
+      elevZ + 0.24
+    );
+    const elevIndicatorMesh = addMesh(
+      new THREE.BoxGeometry(Math.min(0.95, halfW * 0.28), 0.24, 0.06),
+      new THREE.MeshStandardMaterial({
+        color: 0x4fd1e0,
+        emissive: 0x4fd1e0,
+        emissiveIntensity: 1.5,
+        roughness: 0.2,
+      }),
+      elevX,
+      2.62,
+      elevZ + 0.26
+    );
+    equipClickables.push(
+      { mesh: elevHousingMesh, kind: "elevator" },
+      { mesh: elevDoorMesh, kind: "elevator" },
+      { mesh: elevIndicatorMesh, kind: "elevator" }
+    );
+
     const steelColMesh = addMesh(
-      new THREE.BoxGeometry(0.48, roomH, 0.48),
+      new THREE.BoxGeometry(0.44, roomH, 0.44),
       new THREE.MeshStandardMaterial({ color: 0x73818d, metalness: 0.8, roughness: 0.26 }),
       equipX,
       roomH * 0.5,
-      -halfD * 0.55
+      -equipZSpan
     );
     const strainMonMesh = addMesh(
-      new THREE.BoxGeometry(0.10, 0.62, 1.15),
+      new THREE.BoxGeometry(0.10, 0.58, 1.05),
       scadaDisplayMat,
-      equipX - 0.28,
+      equipX - 0.26,
       1.7,
-      -halfD * 0.55
+      -equipZSpan
     );
     equipClickables.push({ mesh: steelColMesh, kind: "fea" }, { mesh: strainMonMesh, kind: "fea" });
 
     // Building LFP Microgrid Cabinet + merged LED rack bars + Amber PCS inverter
     const bessCabMesh = addMesh(
-      new THREE.BoxGeometry(1.15, 2.0, 2.15),
+      new THREE.BoxGeometry(0.95, 2.0, Math.min(1.85, halfD * 0.54)),
       new THREE.MeshStandardMaterial({ color: 0x1e2936, metalness: 0.65, roughness: 0.34 }),
       equipX,
       1.0,
@@ -3557,8 +3742,8 @@ export function createRealDistrictScene(
     equipClickables.push({ mesh: bessCabMesh, kind: "pv" });
     const barGeos: THREE.BufferGeometry[] = [];
     for (let i = 0; i < 4; i++) {
-      const barG = new THREE.BoxGeometry(0.06, 0.62, 0.14);
-      barG.translate(equipX - 0.6, 1.1, -0.66 + i * 0.44);
+      const barG = new THREE.BoxGeometry(0.06, 0.58, 0.12);
+      barG.translate(equipX - 0.50, 1.1, -0.54 + i * 0.36);
       barGeos.push(normalizeForMerge(barG));
       barG.dispose();
     }
@@ -3574,37 +3759,45 @@ export function createRealDistrictScene(
     equipClickables.push({ mesh: barMesh, kind: "pv" });
 
     const pcsInvMesh = addMesh(
-      new THREE.BoxGeometry(0.95, 1.55, 0.95),
+      new THREE.BoxGeometry(0.84, 1.5, 0.84),
       new THREE.MeshStandardMaterial({ color: 0xd48a28, metalness: 0.65, roughness: 0.28 }),
       equipX,
-      0.78,
-      halfD * 0.48
+      0.75,
+      equipZSpan
     );
-    const invScreenMesh = addMesh(new THREE.BoxGeometry(0.08, 0.48, 0.76), scadaDisplayMat, equipX - 0.5, 1.18, halfD * 0.48);
+    const invScreenMesh = addMesh(
+      new THREE.BoxGeometry(0.08, 0.44, 0.68),
+      scadaDisplayMat,
+      equipX - 0.44,
+      1.16,
+      equipZSpan
+    );
     equipClickables.push({ mesh: pcsInvMesh, kind: "pv" }, { mesh: invScreenMesh, kind: "pv" });
 
     // Brushed-aluminum HVAC Chiller / AHU unit + live spinning intake turbine fan rotor
+    const chillerX = Math.max(0.25, equipX - 1.28);
+    const chillerZ = -equipZSpan * 0.82;
     const chillerMesh = addMesh(
-      new THREE.BoxGeometry(1.05, 1.75, 1.15),
+      new THREE.BoxGeometry(0.92, 1.7, 0.96),
       new THREE.MeshStandardMaterial({ color: 0xc2cbd2, metalness: 0.72, roughness: 0.28 }),
-      equipX - 1.55,
-      0.88,
-      -halfD * 0.45
+      chillerX,
+      0.85,
+      chillerZ
     );
     const grilleMesh = addMesh(
-      new THREE.BoxGeometry(0.1, 0.56, 0.68),
+      new THREE.BoxGeometry(0.09, 0.52, 0.62),
       new THREE.MeshStandardMaterial({ color: 0x1c2126, roughness: 0.75 }),
-      equipX - 2.1,
+      chillerX - 0.48,
       1.15,
-      -halfD * 0.45
+      chillerZ
     );
     const fanRotor = new THREE.Group();
-    fanRotor.position.set(equipX - 2.16, 1.15, -halfD * 0.45);
+    fanRotor.position.set(chillerX - 0.54, 1.15, chillerZ);
     const bladeGeos: THREE.BufferGeometry[] = [];
     const bladeMat = new THREE.MeshStandardMaterial({ color: 0x4fd1e0, metalness: 0.68, roughness: 0.26 });
     mats.push(bladeMat);
     for (let bi = 0; bi < 4; bi++) {
-      const bl = new THREE.BoxGeometry(0.03, 0.46, 0.08);
+      const bl = new THREE.BoxGeometry(0.03, 0.42, 0.08);
       bl.rotateX((bi * Math.PI) / 4);
       bladeGeos.push(normalizeForMerge(bl));
       bl.dispose();
@@ -3621,13 +3814,16 @@ export function createRealDistrictScene(
       { mesh: fanMesh, kind: "hvac" }
     );
 
-    const interiorLight = new THREE.PointLight(0xffe9c8, 16.0, 26, 1.4);
-    interiorLight.position.set(0, roomH - 0.5, 0);
+    const interiorLight = new THREE.PointLight(0xffe9c8, isGround ? 18.0 : 16.0, 26, 1.4);
+    interiorLight.position.set(0, roomH - 0.45, 0);
     grp.add(interiorLight);
 
-    const label = `${b.name || "OSM Building"} · Sky-Lobby & MEP Floor (${b.height_m.toFixed(0)} m)`;
+    const label = isGround
+      ? `${b.name || "OSM Building"} · 1F Ground Lobby (Street Level)`
+      : `${b.name || "OSM Building"} · Sky-Lobby & MEP Floor (${b.height_m.toFixed(0)} m)`;
     activeBuildingInterior = {
       building: b,
+      level,
       cx,
       cz,
       floorY,
@@ -3641,10 +3837,26 @@ export function createRealDistrictScene(
       fanRotor,
     };
 
+    if (isGround) {
+      const [sx, sz] = findNearestStreetPoint(cx, cz);
+      const dx = sx - cx;
+      const dz = sz - cz;
+      const len = Math.hypot(dx, dz) || 1;
+      const outX = dx / len;
+      const outZ = dz / len;
+      return {
+        pos: new THREE.Vector3(cx - outX * Math.min(halfW * 0.34, 1.6), floorY + 1.77, cz - outZ * Math.min(halfD * 0.34, 1.5)),
+        look: new THREE.Vector3(cx + outX * 26.0, floorY + 2.0, cz + outZ * 26.0),
+        label,
+        level,
+      };
+    }
+
     return {
-      pos: new THREE.Vector3(cx - halfW + 1.9, floorY + 1.77, cz + halfD * 0.35),
+      pos: new THREE.Vector3(cx - halfW + Math.min(1.9, halfW * 0.38), floorY + 1.77, cz + halfD * 0.35),
       look: new THREE.Vector3(cx + halfW * 0.35, floorY + 1.75, cz - halfD * 0.2),
       label,
+      level,
     };
   };
 
@@ -3722,9 +3934,13 @@ export function createRealDistrictScene(
   const resolveWalkFn = (x: number, z: number, prevX: number, prevZ: number): [number, number] => {
     if (activeBuildingInterior) {
       const { cx, cz, halfW, halfD } = activeBuildingInterior;
+      const minX = cx - halfW + 0.75;
+      const maxX = Math.max(minX + 0.4, cx + halfW - Math.min(2.6, halfW * 0.55));
+      const minZ = cz - halfD + 0.75;
+      const maxZ = Math.max(minZ + 0.4, cz + halfD - 0.75);
       return [
-        THREE.MathUtils.clamp(x, cx - halfW + 0.85, cx + halfW - 2.95),
-        THREE.MathUtils.clamp(z, cz - halfD + 0.85, cz + halfD - 0.85),
+        THREE.MathUtils.clamp(x, minX, maxX),
+        THREE.MathUtils.clamp(z, minZ, maxZ),
       ];
     }
     const clampedX = THREE.MathUtils.clamp(x, -260, 175);
@@ -3763,10 +3979,15 @@ export function createRealDistrictScene(
     }
 
     if (lampPlacements.length > 0) {
-      const poleGeo = trackGeo(new THREE.CylinderGeometry(0.06, 0.1, 5.4, 7));
+      const poleGeo = new THREE.CylinderGeometry(0.06, 0.1, 5.4, 7);
       poleGeo.translate(0, 2.7, 0);
-      const armGeo = trackGeo(new THREE.BoxGeometry(0.09, 0.08, 1.35));
+      const armGeo = new THREE.BoxGeometry(0.09, 0.08, 1.35);
       armGeo.translate(0, 5.38, 0.62);
+      const poleArmGeo = trackGeo(
+        mergeGeometries([normalizeForMerge(poleGeo), normalizeForMerge(armGeo)], false)
+      );
+      poleGeo.dispose();
+      armGeo.dispose();
       const bulbGeo = trackGeo(new THREE.BoxGeometry(0.24, 0.08, 0.52));
       bulbGeo.translate(0, 5.31, 1.15);
 
@@ -3776,8 +3997,7 @@ export function createRealDistrictScene(
       );
       nightEmissiveMats.push({ mat: bulbMat, base: 0.15, nightPeak: 3.4 });
 
-      const polesMesh = new THREE.InstancedMesh(poleGeo, poleMat, lampPlacements.length);
-      const armsMesh = new THREE.InstancedMesh(armGeo, poleMat, lampPlacements.length);
+      lampPoleArmMesh = new THREE.InstancedMesh(poleArmGeo, poleMat, lampPlacements.length);
       const bulbsMesh = new THREE.InstancedMesh(bulbGeo, bulbMat, lampPlacements.length);
       lampPlacements.forEach((lp, idx) => {
         const y = sampleTerrainY(lp.x, lp.z);
@@ -3785,15 +4005,28 @@ export function createRealDistrictScene(
         dummy.rotation.set(0, lp.yaw, 0);
         dummy.scale.setScalar(1);
         dummy.updateMatrix();
-        polesMesh.setMatrixAt(idx, dummy.matrix);
-        armsMesh.setMatrixAt(idx, dummy.matrix);
+        lampPoleArmMesh!.setMatrixAt(idx, dummy.matrix);
         bulbsMesh.setMatrixAt(idx, dummy.matrix);
       });
-      polesMesh.castShadow = true;
-      root.add(polesMesh, armsMesh, bulbsMesh);
-      instancedMeshes.push(polesMesh, armsMesh, bulbsMesh);
+      lampPoleArmMesh.castShadow = true;
+      root.add(lampPoleArmMesh, bulbsMesh);
+      instancedMeshes.push(lampPoleArmMesh, bulbsMesh);
     }
   }
+
+  const applyShaderDetailMode = (lowGpuFast: boolean) => {
+    lowGpuFastActive = lowGpuFast;
+    for (const entry of pbrToggleMats) {
+      entry.mat.normalMap = lowGpuFast ? null : entry.fullNormal;
+      entry.mat.roughnessMap = lowGpuFast ? null : entry.fullRough;
+      entry.mat.roughness = lowGpuFast ? entry.fastRoughness : entry.fullRoughness;
+      entry.mat.needsUpdate = true;
+    }
+    if (lampPoleArmMesh) {
+      lampPoleArmMesh.castShadow = !lowGpuFast;
+    }
+  };
+  applyShaderDetailMode(lowGpuFastActive);
 
   const buildEvTelemetry = (active: boolean): VehicleTelemetry => {
     const whPerKm = evTripKm > 0.005 ? Math.round((evTotalKwhUsed * 1000) / evTripKm) : 148;
@@ -3825,7 +4058,13 @@ export function createRealDistrictScene(
 
     getActiveBuildingInterior: () => activeBuildingInterior?.building ?? null,
 
-    pickInteriorEquipmentAtRay: (raycaster: THREE.Raycaster): "pv" | "fea" | "hvac" | null => {
+    getActiveBuildingInteriorLevel: () => activeBuildingInterior?.level ?? null,
+
+    setShaderDetailMode: applyShaderDetailMode,
+
+    isLowGpuFastMode: () => lowGpuFastActive,
+
+    pickInteriorEquipmentAtRay: (raycaster: THREE.Raycaster): "pv" | "fea" | "hvac" | "elevator" | null => {
       if (!activeBuildingInterior || activeBuildingInterior.equipClickables.length === 0) return null;
       const hits = raycaster.intersectObjects(
         activeBuildingInterior.equipClickables.map((e) => e.mesh),
@@ -4068,7 +4307,7 @@ export function createRealDistrictScene(
     triggerFootstep: (wet: boolean) => soundscape.triggerFootstep(wet),
     getAudioSummary: () => soundscape.getActiveSummary(),
     getCpuComputeSummary: () =>
-      `CPU-GI ${Math.max(1, Math.round(cpuGiTotalVerts / 1000))}k verts (${cpuGiTotalMs.toFixed(1)}ms) · Cached 1K Shadows`,
+      `CPU-GI ${Math.max(1, Math.round(cpuGiTotalVerts / 1000))}k verts (${cpuGiTotalMs.toFixed(1)} ms) · ${lowGpuFastActive ? "iGPU Fast" : "Full PBR"} · Cached 1K Shadows`,
 
     update: ({
       t,
@@ -4363,11 +4602,19 @@ export function createRealDistrictScene(
         m.emissive.setHex(hasWarning ? 0xf87171 : daylight > 0.3 ? 0x10b981 : 0x4fd1e0);
         m.emissiveIntensity = 0.85 + 0.45 * Math.sin(t * 3.5);
       });
-      stationBeacons.forEach(({ ring, station }) => {
-        const isSel = selectedStationId === station.id;
-        ring.scale.setScalar((isSel ? 1.16 : 1.0) + 0.08 * Math.sin(t * 3.2));
-        (ring.material as THREE.MeshBasicMaterial).color.setHex(isSel ? 0xd48a28 : 0x4fd1e0);
-      });
+      if (stationBeaconInstMesh) {
+        for (const b of stationBeacons) {
+          const isSel = selectedStationId === b.station.id;
+          dummy.position.set(b.pos.x, b.groundY, b.pos.z);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.setScalar((isSel ? 1.16 : 1.0) + 0.08 * Math.sin(t * 3.2));
+          dummy.updateMatrix();
+          stationBeaconInstMesh.setMatrixAt(b.idx, dummy.matrix);
+          stationBeaconInstMesh.setColorAt(b.idx, isSel ? beaconSelColor : beaconBaseColor);
+        }
+        stationBeaconInstMesh.instanceMatrix.needsUpdate = true;
+        if (stationBeaconInstMesh.instanceColor) stationBeaconInstMesh.instanceColor.needsUpdate = true;
+      }
 
       // 6. Camera-Following Weather Volume (Crisp Angled 3D Rain Streaks vs Snow / Dust / Fog Drift — sheltered indoors)
       const isRainNow = !indoors && weatherEnabled && activeWeather === "rain";

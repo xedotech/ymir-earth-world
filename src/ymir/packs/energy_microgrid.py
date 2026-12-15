@@ -60,11 +60,15 @@ class EnergyMicrogridPack(PhysicsPack):
     def build_input(self, spec: dict[str, Any]) -> dict[str, Any]:
         loc_id = str(spec.get("location_id", "lagos"))
         if "latitude" in spec and "longitude" in spec and loc_id.lower().strip() not in EARTH_LOCATIONS:
-            loc = custom_location(
-                float(spec["latitude"]),
-                float(spec["longitude"]),
-                str(spec.get("location_name", loc_id)),
-            )
+            latitude = float(spec["latitude"])
+            longitude = float(spec["longitude"])
+            try:
+                loc = get_location(loc_id)
+            except KeyError:
+                loc = None
+            # A named district's normalized inputs include its registered coordinates.
+            if loc is None or (latitude, longitude) != (loc.latitude, loc.longitude):
+                loc = custom_location(latitude, longitude, str(spec.get("location_name", loc_id)))
         else:
             loc = get_location(loc_id)
 
@@ -88,7 +92,9 @@ class EnergyMicrogridPack(PhysicsPack):
             "days": int(spec.get("days", 30)),
         }
 
-    def run(self, solver_input: dict[str, Any]) -> dict[str, Any]:
+    def run(
+        self, solver_input: dict[str, Any], *, daily_extra_load_kw: np.ndarray | None = None
+    ) -> dict[str, Any]:
         pv_mat = get_material("mono_si_pv")
         diesel_mat = get_material("diesel_fuel")
 
@@ -144,6 +150,8 @@ class EnergyMicrogridPack(PhysicsPack):
         for d in range(days):
             sl = slice(d * 24, (d + 1) * 24)
             load_kw[sl] = raw_profile[sl] / np.sum(raw_profile[sl]) * daily_load
+            if daily_extra_load_kw is not None:
+                load_kw[sl] += daily_extra_load_kw
 
         # 3. Deterministic intermittent grid schedule (uptime hours/day; full blackout during cloudy stress days 14-16)
         grid_avail = np.zeros(len(times), dtype=bool)
@@ -248,6 +256,7 @@ class EnergyMicrogridPack(PhysicsPack):
             "total_load_kwh": total_load_kwh,
             "total_pv_kwh": total_pv_kwh,
             "total_grid_kwh": total_grid_kwh,
+            "peak_grid_import_kw": float(np.max(grid_import_kw)),
             "total_diesel_kwh": total_diesel_kwh,
             "total_unserved_kwh": total_unserved_kwh,
             "total_curtailed_kwh": total_curtailed_kwh,

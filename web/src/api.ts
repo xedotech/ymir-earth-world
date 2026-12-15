@@ -13,6 +13,7 @@ import type {
   RealEarthSiteTwin,
   RealityGapEntry,
 } from "./types";
+import type { Plan, PublishedPlanRevision } from "./components/microgridPlanRevisions";
 
 const BASE = "";
 const API_KEY_STORAGE = "ymir_active_api_key";
@@ -61,6 +62,13 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ spec, tier: "T1_VERIFIED_PRO" }),
     }),
+  publishPlanRevision: (plan: Plan) =>
+    jsonReq<PublishedPlanRevision>("/api/microgrid/plan-revisions", {
+      method: "POST",
+      body: JSON.stringify(plan),
+    }),
+  planRevision: (digest: string) =>
+    jsonReq<PublishedPlanRevision>(`/api/microgrid/plan-revisions/${encodeURIComponent(digest)}`),
   runEnergyCampaign: (spec: Record<string, unknown>) =>
     jsonReq<Record<string, unknown>>("/api/campaigns/energy", {
       method: "POST",

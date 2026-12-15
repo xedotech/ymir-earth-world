@@ -275,6 +275,40 @@ export function bakeUrbanRadiosityVertexColors(
 }
 
 /**
+ * Bake directional top-left architectural relief shading & crevice darkening from a
+ * scalar heightfield directly into an RGB/RGBA albedo buffer at zero per-frame GPU cost.
+ */
+export function bakeHeightfieldReliefIntoAlbedo(
+  rgba: Uint8ClampedArray,
+  hf: Float32Array,
+  width: number,
+  height: number,
+  strength = 0.24
+): void {
+  for (let y = 0; y < height; y++) {
+    const yM = (y - 1 + height) % height;
+    const yP = (y + 1) % height;
+    const rowOff = y * width;
+    const rowM = yM * width;
+    const rowP = yP * width;
+    for (let x = 0; x < width; x++) {
+      const xM = (x - 1 + width) % width;
+      const xP = (x + 1) % width;
+      const idx = rowOff + x;
+      const dhx = hf[rowOff + xP] - hf[rowOff + xM];
+      const dhy = hf[rowP + x] - hf[rowM + x];
+      const bevel = 1.0 + (-dhx * 0.62 - dhy * 0.78) * strength * 4.2;
+      const crevice = hf[idx] < 0.25 ? 0.90 + hf[idx] * 0.40 : 1.0;
+      const shade = Math.min(1.18, Math.max(0.78, bevel * crevice));
+      const p = idx * 4;
+      rgba[p] = Math.min(255, Math.max(0, Math.round(rgba[p] * shade)));
+      rgba[p + 1] = Math.min(255, Math.max(0, Math.round(rgba[p + 1] * shade)));
+      rgba[p + 2] = Math.min(255, Math.max(0, Math.round(rgba[p + 2] * shade)));
+    }
+  }
+}
+
+/**
  * Pure CPU 3x3 wrap-around Sobel normal synthesizer from a scalar architectural relief heightfield.
  */
 export function computeSobelNormalRgba(
@@ -661,6 +695,10 @@ export function getCachedFacadePbrAtlas(kind: FacadeAtlasKind, anisotropy = 2): 
       }
     }
   }
+
+  const img = ctx.getImageData(0, 0, W, H);
+  bakeHeightfieldReliefIntoAlbedo(img.data, hf, W, H);
+  ctx.putImageData(img, 0, 0);
 
   const normalRgba = computeSobelNormalRgba(hf, W, H, 3.0);
   const normCanvas = document.createElement("canvas");

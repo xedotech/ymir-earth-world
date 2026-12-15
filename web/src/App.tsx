@@ -53,6 +53,11 @@ import {
   sanitizeTokenMessage,
 } from "./components/photorealisticHelpers";
 import { WorldViewport3D } from "./components/WorldViewport3D";
+import { SiteSourceEvidence } from "./components/SiteSourceEvidence";
+import { CoastalTideReplayPanel } from "./components/CoastalTideReplayPanel";
+import { ShorelineElevationPanel } from "./components/ShorelineElevationPanel";
+import { MicrogridPlansPanel } from "./components/MicrogridPlansPanel";
+import type { BuildingInteriorLevel } from "./components/realDistrictScene";
 import type {
   AgentTurn,
   BootstrapData,
@@ -132,6 +137,8 @@ export const App: React.FC = () => {
   const [inspectedStation, setInspectedStation] = useState<InspectableStation | null>(null);
   const [selectedBuilding, setSelectedBuilding] = useState<BuildingFootprint | null>(null);
   const [enteredBuilding, setEnteredBuilding] = useState<BuildingFootprint | null>(null);
+  const [enteredBuildingLevel, setEnteredBuildingLevel] = useState<BuildingInteriorLevel>("ground");
+  const [gpuQualityMode, setGpuQualityMode] = useState<"auto" | "fast_igpu" | "full_pbr">("auto");
   const [buildingMaterialId, setBuildingMaterialId] = useState<
     "steel_304" | "al6061_frame" | "ti_6al4v" | "reinforced_concrete_c40" | "cfrp_t800" | "glulam_timber_gl28"
   >("steel_304");
@@ -152,8 +159,8 @@ export const App: React.FC = () => {
   const [studioToast, setStudioToast] = useState<string>("");
   const exportGlbRef = useRef<(() => void) | null>(null);
   const jumpWaypointRef = useRef<((idx: number) => void) | null>(null);
-  const enterBuildingRef = useRef<((b: BuildingFootprint | null) => void) | null>(null);
-  const pendingBuildingEnterRef = useRef<BuildingFootprint | null>(null);
+  const enterBuildingRef = useRef<((b: BuildingFootprint | null, level?: BuildingInteriorLevel) => void) | null>(null);
+  const pendingBuildingEnterRef = useRef<{ building: BuildingFootprint; level: BuildingInteriorLevel } | null>(null);
   const pendingWaypointJumpRef = useRef<number | null>(null);
   const recordWalkthroughRef = useRef<((active: boolean) => void) | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -726,7 +733,7 @@ export const App: React.FC = () => {
     setBusy(true);
     setErrorMsg("");
     try {
-      const res = await api.runPack(customPackId, { location_id: selectedLocId });
+      const res = await api.runPack(customPackId, customPackId === "coastal_tide_replay" ? {} : { location_id: selectedLocId });
       if (mySeq !== reqSeqRef.current) return;
       setActiveResult(res);
       refreshClaims();
@@ -1142,20 +1149,23 @@ export const App: React.FC = () => {
   );
 
   const handleEnterSelectedBuilding = useCallback(
-    (b: BuildingFootprint) => {
+    (b: BuildingFootprint, level: BuildingInteriorLevel = "ground") => {
       setAutoWalk(false);
       setDriveMode(false);
       setSceneId("real_earth");
       setWalkMode(true);
       setEnteredBuilding(b);
+      setEnteredBuildingLevel(level);
       if (isPhotorealisticCanvasActive || districtRenderMode === "photorealistic") {
-        pendingBuildingEnterRef.current = b;
+        pendingBuildingEnterRef.current = { building: b, level };
         setDistrictRenderMode("osm_fallback");
         showStudioToast(
-          "Switched to OSM+PBR mode — entering building Sky-Lobby & MEP Engineering Floor."
+          level === "ground"
+            ? "Switched to OSM+PBR mode — entering street-level 1F Ground Lobby."
+            : "Switched to OSM+PBR mode — entering Sky-Lobby & MEP Engineering Floor."
         );
       } else {
-        enterBuildingRef.current?.(b);
+        enterBuildingRef.current?.(b, level);
       }
     },
     [isPhotorealisticCanvasActive, districtRenderMode, showStudioToast]
@@ -1175,10 +1185,10 @@ export const App: React.FC = () => {
       jumpWaypointRef.current?.(targetIdx);
     }
     if (!isPhotorealisticCanvasActive && sceneId === "real_earth" && siteTwin && pendingBuildingEnterRef.current !== null) {
-      const targetBldg = pendingBuildingEnterRef.current;
+      const { building, level } = pendingBuildingEnterRef.current;
       pendingBuildingEnterRef.current = null;
       setWalkMode(true);
-      enterBuildingRef.current?.(targetBldg);
+      enterBuildingRef.current?.(building, level);
     }
   }, [isPhotorealisticCanvasActive, sceneId, siteTwin]);
 
@@ -1321,6 +1331,10 @@ export const App: React.FC = () => {
     switch (photoDiag.state) {
       case "live_tiles":
         return { label: "LIVE GOOGLE 3D TILES", cls: "badge-verified" };
+      case "refining_tiles":
+        return { label: "REFINING GOOGLE 3D TILES", cls: "badge-calibrated" };
+      case "live_tiles_with_errors":
+        return { label: "GOOGLE 3D TILES · LOAD ERRORS", cls: "badge-warn" };
       case "tiles_visible_no_attribution":
         return { label: "TILES VISIBLE · AWAITING ATTRIBUTION", cls: "badge-warn" };
       case "loading":
@@ -1331,6 +1345,8 @@ export const App: React.FC = () => {
         return { label: "MISSING TOKEN · OSM FALLBACK", cls: "badge-warn" };
     }
   }, [districtRenderMode, photoDiag.state]);
+  const photoHasAttributedTiles = photoDiag.state === "live_tiles" ||
+    photoDiag.state === "refining_tiles" || photoDiag.state === "live_tiles_with_errors";
 
   return (
     <div className="app-shell">
@@ -1406,9 +1422,15 @@ export const App: React.FC = () => {
           onInspectBuilding={handleInspectBuilding}
           enterBuildingRef={enterBuildingRef}
           onExitBuildingInterior={() => setEnteredBuilding(null)}
+          gpuQualityMode={gpuQualityMode}
           onTriggerBuildingEquipment={(kind) => {
             const target = enteredBuilding || selectedBuilding;
             if (!target) return;
+            if (kind === "elevator") {
+              const nextLevel: BuildingInteriorLevel = enteredBuildingLevel === "ground" ? "sky" : "ground";
+              handleEnterSelectedBuilding(target, nextLevel);
+              return;
+            }
             if (kind === "pv") void handleInspectBuildingMicrogrid(target);
             else if (kind === "fea") void handleInspectBuildingFea(target);
             else void handleInspectBuildingComfort(target);
@@ -1464,26 +1486,46 @@ export const App: React.FC = () => {
       {sceneId === "real_earth" && districtRenderMode === "photorealistic" ? (
         <div className="photo-station-dock" data-testid="photorealistic-station-dock">
           <div className="photo-dock-row">
-            <span className={`badge ${photoStatusBadge.cls}`} data-testid="photorealistic-state-badge">
+            <span className={`badge ${photoStatusBadge.cls}`} data-testid="photorealistic-state-badge"
+              title={photoDiag.detail}>
               {photoDiag.state === "live_tiles" && <CheckCircle2 size={10} />}
-              {photoDiag.state === "loading" && <Loader2 size={10} className="spin-icon" />}
+              {(photoDiag.state === "loading" || photoDiag.state === "refining_tiles") &&
+                <Loader2 size={10} className="spin-icon" />}
               {(photoDiag.state === "missing_token" ||
                 photoDiag.state === "provider_error" ||
+                photoDiag.state === "live_tiles_with_errors" ||
                 photoDiag.state === "tiles_visible_no_attribution") && <AlertTriangle size={10} />}
               {photoStatusBadge.label}
             </span>
             <span className="font-mono" style={{ fontSize: 10, color: "var(--ymir-cream-dim)" }}>
-              {photoDiag.state === "live_tiles"
+              {photoDiag.state === "live_tiles_with_errors"
+                ? `${photoDiag.visibleContentTiles} visible tiles · ${photoDiag.failedTilesCount} load errors this session`
+                : photoHasAttributedTiles
                 ? `${photoDiag.visibleContentTiles} visible tiles · Google attribution shown`
                 : `${siteTwin?.lat.toFixed(4) ?? "37.7953"}°, ${siteTwin?.lon.toFixed(4) ?? "-122.3942"}°`}
             </span>
             <div style={{ display: "inline-flex", flexWrap: "wrap", gap: 4, marginLeft: "auto" }}>
+              {isPhotorealisticCanvasActive &&
+                (photoDiag.state === "provider_error" || photoDiag.state === "live_tiles_with_errors") && (
+                  <button
+                    className="pill-btn"
+                    style={{ padding: "2px 7px", fontSize: 10 }}
+                    onClick={() => setPhotoRetryNonce((n) => n + 1)}
+                    title="Reload the photorealistic view with the current token"
+                    data-testid="btn-photo-retry"
+                  >
+                    <RefreshCw size={10} /> Retry tiles
+                  </button>
+                )}
               {isPhotorealisticCanvasActive && (
                 <>
                   <button
                     className="pill-btn"
                     style={{ padding: "2px 7px", fontSize: 10 }}
-                    onClick={() => photoFlyToPresetRef.current?.("skyline")}
+                    onClick={() => {
+                      setWalkMode(false);
+                      photoFlyToPresetRef.current?.("skyline");
+                    }}
                     title="Frame District Skyline"
                     data-testid="btn-photo-preset-skyline"
                   >
@@ -1492,7 +1534,14 @@ export const App: React.FC = () => {
                   <button
                     className="pill-btn"
                     style={{ padding: "2px 7px", fontSize: 10 }}
-                    onClick={() => photoFlyToPresetRef.current?.("street_plaza")}
+                    onClick={() => {
+                      const firstWaypoint = siteTwin?.walk_route?.[0];
+                      if (!walkMode && firstWaypoint && !firstWaypoint.id.endsWith("_interior")) {
+                        setWalkMode(true);
+                      } else {
+                        photoFlyToPresetRef.current?.("street_plaza");
+                      }
+                    }}
                     title="Eye-level street plaza angle"
                     data-testid="btn-photo-preset-street"
                   >
@@ -1501,7 +1550,10 @@ export const App: React.FC = () => {
                   <button
                     className="pill-btn"
                     style={{ padding: "2px 7px", fontSize: 10 }}
-                    onClick={() => photoFlyToPresetRef.current?.("bay_bridge")}
+                    onClick={() => {
+                      setWalkMode(false);
+                      photoFlyToPresetRef.current?.("bay_bridge");
+                    }}
                     title={
                       siteTwin?.district_id === "sf_embarcadero"
                         ? "Waterfront view toward the Bay Bridge suspension span"
@@ -1567,7 +1619,13 @@ export const App: React.FC = () => {
               ))}
               {isPhotorealisticCanvasActive && (
                 <span className="font-mono" style={{ fontSize: 9, color: "var(--ymir-cream-dim)", marginLeft: "auto" }}>
-                  [F] Street Walk · WASD/QE glide · Shift boost · Sound
+                  {walkMode && photoDiag.walkLimit && (
+                    <span data-testid="photo-walk-limit">
+                      {photoDiag.walkLimit === "visible_depth" ? "Visible surface ahead" : "Mapped building ahead"}
+                      {" · "}
+                    </span>
+                  )}
+                  {walkMode ? "WASD walk · F orbit · Shift boost" : "WASD/QE glide · F walk · Shift boost"}
                 </span>
               )}
             </div>
@@ -1603,7 +1661,7 @@ export const App: React.FC = () => {
       {/* Honest Photorealistic State Banner (Missing Token / Loading / Provider Error / Awaiting Attribution) */}
       {sceneId === "real_earth" &&
         districtRenderMode === "photorealistic" &&
-        photoDiag.state !== "live_tiles" && (
+        !photoHasAttributedTiles && (
           <div className="cesium-status-overlay" data-testid="photorealistic-status-overlay">
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 6 }}>
               <div style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 700 }}>
@@ -1644,7 +1702,7 @@ export const App: React.FC = () => {
                       style={{ padding: "5px 10px", fontSize: 11, whiteSpace: "nowrap" }}
                       onClick={handleApplyMaskedIonToken}
                     >
-                      {photoDiag.state === "provider_error" ? "Retry" : "Load Tiles"}
+                      Load Token
                     </button>
                   </div>
                 ) : (
@@ -1792,7 +1850,48 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {sceneId === "real_earth" && !isPhotorealisticCanvasActive && !inspectedStation && nearbyStation && !driveMode && (
+      {sceneId === "real_earth" && !isPhotorealisticCanvasActive && enteredBuilding && !driveMode && (
+        <div
+          className="station-prompt"
+          data-testid="interior-hud-bar"
+          style={{ padding: "7px 12px", borderColor: "rgba(79, 209, 224, 0.72)", bottom: "144px" }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 11, flexWrap: "wrap" }}>
+            <span className="font-mono" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <Layers size={12} color="#4fd1e0" />
+              <strong>
+                {enteredBuildingLevel === "ground"
+                  ? "1F Ground Lobby"
+                  : `Sky-Lobby (${enteredBuilding.height_m.toFixed(0)} m)`}
+              </strong>
+            </span>
+            <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+              <button
+                className="pill-btn primary"
+                style={{ padding: "3px 8px", fontSize: 10 }}
+                data-testid="btn-elevator-toggle"
+                onClick={() => {
+                  const nextLevel: BuildingInteriorLevel = enteredBuildingLevel === "ground" ? "sky" : "ground";
+                  handleEnterSelectedBuilding(enteredBuilding, nextLevel);
+                }}
+                title="Ride express elevator between Street-Level 1F Ground Lobby and Top-Floor Sky-Lobby & MEP"
+              >
+                {enteredBuildingLevel === "ground" ? "Elevator -> Sky-Lobby" : "Elevator -> 1F Lobby"}
+              </button>
+              <button
+                className="pill-btn"
+                style={{ padding: "3px 8px", fontSize: 10 }}
+                data-testid="btn-exit-building-hud"
+                onClick={() => handleExitBuilding()}
+              >
+                Exit [Esc]
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {sceneId === "real_earth" && !isPhotorealisticCanvasActive && !inspectedStation && !enteredBuilding && nearbyStation && !driveMode && (
         <div className="station-prompt" data-testid="station-nearby-prompt" style={{ padding: "7px 12px" }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, fontSize: 11 }}>
             <span className="font-mono">
@@ -1818,10 +1917,26 @@ export const App: React.FC = () => {
           <button className={`tab-chip ${leftTab === "quote" ? "active" : ""}`} onClick={() => setLeftTab("quote")}>Quote</button>
           <button className={`tab-chip ${leftTab === "crew" ? "active" : ""}`} onClick={() => setLeftTab("crew")}>Crew</button>
           <button className={`tab-chip ${leftTab === "discover" ? "active" : ""}`} onClick={() => setLeftTab("discover")}>Discover</button>
-          <button className={`tab-chip ${leftTab === "all" ? "active" : ""}`} onClick={() => setLeftTab("all")}>23 Packs</button>
+          <button className={`tab-chip ${leftTab === "all" ? "active" : ""}`} onClick={() => setLeftTab("all")}>All Packs</button>
         </div>
 
         <div className="panel-scroll">
+          {sceneId === "real_earth" && leftTab === "lab" ? (
+            <div className="card" data-testid="district-environment">
+              <div className="card-title">
+                <span>District conditions</span>
+                {siteTwin && <span className="badge badge-speculative">
+                  {siteTwin.weather_live ? "Open-Meteo" : "Modeled"}
+                </span>}
+              </div>
+              <strong>{siteTwin ? siteLabel : "Loading district…"}</strong>
+              {siteTwin && (
+                <div className="font-mono" style={{ fontSize: 11, color: "var(--ymir-cream-dim)", marginTop: 6 }}>
+                  {siteTwin.ambient_temp_C} °C · {siteTwin.relative_humidity_pct}% RH · Wind {siteTwin.wind_speed_m_s} m/s
+                </div>
+              )}
+            </div>
+          ) : (
           <div className="card">
             <div className="card-title">
               <span>Earth Environment Anchor</span>
@@ -1843,12 +1958,13 @@ export const App: React.FC = () => {
             )}
           </div>
 
+          )}
+
           {leftTab === "lab" && (
             <>
               <div className="card">
                 <div className="card-title">
                   <span>{sceneId === "real_earth" ? "Real-World District Twin" : "Real Solver Parameters"}</span>
-                  {sceneId !== "real_earth" && <span className="badge badge-verified">NO MOCKS</span>}
                 </div>
 
                 {sceneId === "real_earth" && (
@@ -2040,6 +2156,15 @@ export const App: React.FC = () => {
                               Visible tiles: <strong>{photoDiag.visibleContentTiles}</strong> ({photoDiag.visibleTriangles.toLocaleString()} tris) · Loaded: {photoDiag.totalLoadedContentTiles}
                               {photoDiag.failedTilesCount > 0 ? ` · Failed: ${photoDiag.failedTilesCount}` : ""}
                             </div>
+                            {photoDiag.viewpoint && (
+                              <div data-testid="photo-camera-position">
+                                Camera {photoDiag.viewpoint.latitude.toFixed(6)}°, {photoDiag.viewpoint.longitude.toFixed(6)}°
+                                {" · "}{photoDiag.viewpoint.ellipsoidHeightM.toFixed(2)} m above WGS84 ellipsoid
+                              </div>
+                            )}
+                            {photoDiag.walkDepthDetail && (
+                              <div data-testid="photo-walk-depth">Last street depth check · {photoDiag.walkDepthDetail}</div>
+                            )}
                             <div style={{ color: photoDiag.googleAttributionVisible ? "var(--ymir-green)" : "var(--ymir-amber)" }}>
                               Google attribution: {photoDiag.googleAttributionVisible ? "Confirmed visible on screen" : "Not yet confirmed"} ({photoDiag.attributionSummary})
                             </div>
@@ -2061,7 +2186,29 @@ export const App: React.FC = () => {
                           {districtHasMappedGeometry && siteTwin.building_count > 0 && (
                             <div>Footprint-based PV estimate: <strong>{siteTwin.total_rooftop_pv_kwp} kWp</strong> ({siteTwin.total_rooftop_m2} m²)</div>
                           )}
-                          <div>Weather ({siteTwin.weather_live ? "Open-Meteo current conditions" : "Modeled baseline"}): {siteTwin.ambient_temp_C}°C · {siteTwin.relative_humidity_pct}% RH · {siteTwin.wind_speed_m_s} m/s</div>
+                          <SiteSourceEvidence twin={siteTwin} />
+                          <MicrogridPlansPanel
+                            key={`${siteTwin.lat}:${siteTwin.lon}`}
+                            site={{
+                              location_id: siteTwin.district_id || "district_microgrid",
+                              location_name: siteLabel,
+                              latitude: siteTwin.lat,
+                              longitude: siteTwin.lon,
+                              altitude_m: siteTwin.elevation_m,
+                              ambient_temp_C: siteTwin.ambient_temp_C,
+                              wind_speed_m_s: siteTwin.wind_speed_m_s,
+                              pv_kwp: pvKwp,
+                              battery_kwh: battKwh,
+                              daily_load_kwh: dailyLoad,
+                            }}
+                            onRun={refreshClaims}
+                          />
+                          {siteTwin.district_id === "sf_embarcadero" && (
+                            <>
+                              <ShorelineElevationPanel />
+                              <CoastalTideReplayPanel />
+                            </>
+                          )}
                           {perfMetrics?.audioSummary && (
                             <div style={{ color: "var(--ymir-amber)", marginTop: 2 }}>{perfMetrics.audioSummary}</div>
                           )}
@@ -2154,23 +2301,48 @@ export const App: React.FC = () => {
                             </div>
                             <div style={{ display: "flex", gap: 5, flexWrap: "wrap", marginBottom: 5 }}>
                               {enteredBuilding?.id === selectedBuilding.id ? (
-                                <button
-                                  className="pill-btn primary"
-                                  style={{ flex: 1, justifyContent: "center", padding: "5px 7px", fontSize: 10 }}
-                                  onClick={() => handleExitBuilding()}
-                                  data-testid="btn-exit-building"
-                                >
-                                  <Footprints size={10} /> Exit to Street [Esc]
-                                </button>
+                                <>
+                                  <button
+                                    className="pill-btn primary"
+                                    style={{ flex: 1, justifyContent: "center", padding: "5px 7px", fontSize: 10 }}
+                                    onClick={() =>
+                                      handleEnterSelectedBuilding(
+                                        selectedBuilding,
+                                        enteredBuildingLevel === "ground" ? "sky" : "ground"
+                                      )
+                                    }
+                                    data-testid="btn-elevator-sidebar"
+                                  >
+                                    <Layers size={10} /> {enteredBuildingLevel === "ground" ? "Elevator -> Sky-Lobby" : "Elevator -> 1F Lobby"}
+                                  </button>
+                                  <button
+                                    className="pill-btn"
+                                    style={{ justifyContent: "center", padding: "5px 7px", fontSize: 10 }}
+                                    onClick={() => handleExitBuilding()}
+                                    data-testid="btn-exit-building"
+                                  >
+                                    <Footprints size={10} /> Exit [Esc]
+                                  </button>
+                                </>
                               ) : (
-                                <button
-                                  className="pill-btn primary"
-                                  style={{ flex: 1, justifyContent: "center", padding: "5px 7px", fontSize: 10 }}
-                                  onClick={() => handleEnterSelectedBuilding(selectedBuilding)}
-                                  data-testid="btn-enter-selected-building"
-                                >
-                                  <Footprints size={10} /> Enter Sky-Lobby &amp; MEP Floor
-                                </button>
+                                <>
+                                  <button
+                                    className="pill-btn primary"
+                                    style={{ flex: 1, justifyContent: "center", padding: "5px 7px", fontSize: 10 }}
+                                    onClick={() => handleEnterSelectedBuilding(selectedBuilding, "ground")}
+                                    data-testid="btn-enter-ground-lobby"
+                                  >
+                                    <Footprints size={10} /> Enter 1F Lobby
+                                  </button>
+                                  <button
+                                    className="pill-btn"
+                                    style={{ flex: 1, justifyContent: "center", padding: "5px 7px", fontSize: 10 }}
+                                    onClick={() => handleEnterSelectedBuilding(selectedBuilding, "sky")}
+                                    data-testid="btn-enter-selected-building"
+                                  >
+                                    <Layers size={10} /> Sky-Lobby
+                                  </button>
+                                </>
                               )}
                               {siteTwin.district_id === "sf_embarcadero" &&
                                 (selectedBuilding.archetype === "ferry_nave" || selectedBuilding.archetype === "ferry_tower") && (
@@ -2895,7 +3067,10 @@ export const App: React.FC = () => {
                 <span className={`badge ${activeResult.world_kind === "HYPOTHESIS" ? "badge-hypothesis" : "badge-verified"}`}>
                   {activeResult.world_kind}
                 </span>
-                <span className="badge badge-calibrated">{activeResult.calibration_status}</span>
+                <span className="badge badge-warn" data-testid="run-calibration">
+                  {activeResult.calibration_status === "NOT_YET_CALIBRATED" ? "Field calibration pending" :
+                    activeResult.calibration_status === "CALIBRATED" ? "Historical calibration label" : "Hypothesis only"}
+                </span>
                 <span className="badge badge-speculative">{activeResult.fidelity_rung}</span>
               </div>
 
@@ -2904,7 +3079,7 @@ export const App: React.FC = () => {
                   <button key={c.claim_id} className="kpi-tile" onClick={() => openClaimDetail(c)}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                       <span className="font-mono" style={{ fontSize: 9, color: "var(--ymir-amber)" }}>{c.claim_id}</span>
-                      <span className={`badge badge-${c.trust.toLowerCase()}`}>{c.trust}</span>
+                      <span className={`badge badge-${c.trust.toLowerCase()}`}>{c.trust === "VERIFIED" ? "Checked" : c.trust}</span>
                     </div>
                     <div className="kpi-val">
                       {c.quantity.value} <span style={{ fontSize: 11, fontWeight: 400 }}>{c.quantity.unit}</span>
@@ -3282,6 +3457,39 @@ export const App: React.FC = () => {
                   title={perfMetrics?.audioSummary || "Toggle 3D Spatial HRTF WebAudio Soundscape"}
                 >
                   {audioEnabled ? <Volume2 size={12} /> : <VolumeX size={12} />} {audioEnabled ? "3D Sound" : "Sound Off"}
+                </button>
+                <button
+                  className={`pill-btn ${
+                    gpuQualityMode === "fast_igpu" || (gpuQualityMode === "auto" && perfMetrics?.cpuComputeSummary?.includes("iGPU Fast"))
+                      ? "primary"
+                      : ""
+                  }`}
+                  style={{ padding: "4px 7px", fontSize: 10.5 }}
+                  data-testid="btn-gpu-mode"
+                  onClick={() => {
+                    const next =
+                      gpuQualityMode === "auto"
+                        ? "full_pbr"
+                        : gpuQualityMode === "full_pbr"
+                        ? "fast_igpu"
+                        : "auto";
+                    setGpuQualityMode(next);
+                    showStudioToast(
+                      next === "full_pbr"
+                        ? "Shader Mode: Full PBR (Normal + Roughness maps on)"
+                        : next === "fast_igpu"
+                        ? "Shader Mode: CPU-Fast iGPU (Albedo-baked relief + CPU-GI)"
+                        : "Shader Mode: Adaptive Auto (iGPU-aware CPU-Fast)"
+                    );
+                  }}
+                  title="Adaptive CPU-First iGPU Fast-Path vs Full Runtime Normal/Roughness Maps"
+                >
+                  <Cpu size={11} />{" "}
+                  {gpuQualityMode === "full_pbr"
+                    ? "Full PBR"
+                    : gpuQualityMode === "fast_igpu" || perfMetrics?.cpuComputeSummary?.includes("iGPU Fast")
+                    ? "CPU-Fast"
+                    : "Auto PBR"}
                 </button>
               </>
             )}

@@ -46,8 +46,10 @@ BLOCKED_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 TIER_PACK_ALLOWLIST: dict[AccessTier, set[str]] = {
     AccessTier.T0_OPEN: {
         "earth_environment",
+        "coastal_tide_replay",
         "battery_electrochem",
         "energy_microgrid",
+        "microgrid_plan_comparison",
         "reliability_mechanics",
         "chemistry_kinetics_md",
         "biology_biophysics",
@@ -70,8 +72,10 @@ TIER_PACK_ALLOWLIST: dict[AccessTier, set[str]] = {
     },
     AccessTier.T1_VERIFIED_PRO: {
         "earth_environment",
+        "coastal_tide_replay",
         "battery_electrochem",
         "energy_microgrid",
+        "microgrid_plan_comparison",
         "reliability_mechanics",
         "chemistry_kinetics_md",
         "biology_biophysics",
@@ -95,8 +99,10 @@ TIER_PACK_ALLOWLIST: dict[AccessTier, set[str]] = {
     },
     AccessTier.T2_INSTITUTIONAL: {
         "earth_environment",
+        "coastal_tide_replay",
         "battery_electrochem",
         "energy_microgrid",
+        "microgrid_plan_comparison",
         "reliability_mechanics",
         "chemistry_kinetics_md",
         "biology_biophysics",

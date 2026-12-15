@@ -1,0 +1,45 @@
+{
+  "source": {
+    "url": "https://coast.noaa.gov/slrdata/DEMs/CA/CA_SFBay_GCS_3m_NAVDm.tif",
+    "catalog_url": "https://catalog.data.gov/dataset/noaa-office-for-coastal-management-coastal-inundation-digital-elevation-model-ca-san-franc",
+    "etag": "\"754d59a2-63d6cb8976df1\"",
+    "process_metadata_url": "https://www.fisheries.noaa.gov/inport/item/79990",
+    "last_modified": "Thu, 28 Aug 2025 13:17:02 GMT",
+    "tiles": [
+      {
+        "index": 13641,
+        "sha256": "14a75b77316a1ec98132a09a81e6e29f3754a6b420c708d2d7079e988b76cfbd"
+      },
+      {
+        "index": 13642,
+        "sha256": "28009f2570b24b0b98536370b08b13178325b33745feeb58f844eac3d679cdcc"
+      }
+    ],
+    "window_sha256": "fc9260c4f336025e9c93be589341b63409b62d4660adbfa436b5217c091421f6"
+  },
+  "horizontal_datum": "NAD83(2011)",
+  "vertical_datum": "NAVD88",
+  "vertical_unit": "m",
+  "registration": "pixel corners, column east, row south",
+  "geotransform": [
+    -122.39650625110055,
+    2.6949458523585595e-05,
+    0,
+    37.79950411059894,
+    0,
+    -2.6949458523585605e-05
+  ],
+  "shape": [
+    212,
+    249
+  ],
+  "source_nodata": -9999.0,
+  "terrain_cells": 22018,
+  "open_water_cells": 30770,
+  "missing_cells": 0,
+  "minimum_m": -0.5559771060943604,
+  "maximum_m": 5.320312023162842,
+  "elevation_sha256": "037741a5cd89f1932a63ca47316225d79884ccf74bc2d6184b5ce8caa088a3af",
+  "open_water_sha256": "f89c4cbf35f99f9ae66c00ef00fe48a6e2a12ad0e129f125b7e67be6b6ea6cf2",
+  "source_open_water": -99.0
+}

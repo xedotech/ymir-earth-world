@@ -194,26 +194,39 @@ export interface DeriveTileStateInput {
   failedTilesCount: number;
   googleAttributionVisible: boolean;
   timedOutWithNoContent: boolean;
+  viewReady: boolean;
 }
 
 /**
- * Strict epistemic state machine for Photorealistic 3D Tiles:
- * Only returns "live_tiles" when actual visible tile content is rendered AND Google attribution is visible.
+ * Require visible Google credit and renderable content before reporting live tiles.
+ * A settled view has met the current screen space error target.
  */
 export function derivePhotorealisticTileState(input: DeriveTileStateInput): PhotorealisticTileState {
   if (!input.hasToken) return "missing_token";
   if (input.fatalError) return "provider_error";
-  if (input.visibleContentTiles > 0 && input.googleAttributionVisible) {
-    return "live_tiles";
-  }
-  if (input.visibleContentTiles > 0 && !input.googleAttributionVisible) {
-    return "tiles_visible_no_attribution";
+  if (input.visibleContentTiles > 0) {
+    if (!input.googleAttributionVisible) return "tiles_visible_no_attribution";
+    if (input.failedTilesCount > 0) return "live_tiles_with_errors";
+    return input.viewReady ? "live_tiles" : "refining_tiles";
   }
   if (input.timedOutWithNoContent) return "provider_error";
   if (input.failedTilesCount > 0 && input.totalLoadedContentTiles === 0) {
     return "provider_error";
   }
   return "loading";
+}
+
+export function summarizeTileLoadFailure(message?: string): string {
+  // The provider event can contain signed URLs or response bodies. Display only a classified error.
+  const status = message?.match(/\b(?:status(?:\s+code)?|HTTP(?:\/\d(?:\.\d)?)?)[\s:=]+([45]\d{2})\b/i)?.[1];
+  if (status) return `A tile request failed (HTTP ${status}).`;
+  if (message && /failed to fetch|networkerror|net::err_|load failed|cors/i.test(message)) {
+    return "A tile request encountered a network error.";
+  }
+  if (message && /invalid gltf|unsupported.*(?:format|extension)|decode|parse error/i.test(message)) {
+    return "A tile could not be decoded.";
+  }
+  return "A tile failed to load.";
 }
 
 /** Crisp SVG pin graphic for Cesium solver station billboards. */

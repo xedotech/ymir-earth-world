@@ -23,6 +23,7 @@ import { createCoastalCampus } from "./coastalCampus";
 import {
   createRealDistrictScene,
   resolveEffectiveWeather,
+  type BuildingInteriorLevel,
   type DistrictSceneController,
 } from "./realDistrictScene";
 
@@ -64,9 +65,10 @@ interface WorldViewport3DProps {
   siteTwin?: RealEarthSiteTwin | null;
   onPickGlobeCoords?: (lat: number, lon: number) => void;
   onInspectBuilding?: (building: BuildingFootprint) => void;
-  enterBuildingRef?: React.MutableRefObject<((b: BuildingFootprint | null) => void) | null>;
+  enterBuildingRef?: React.MutableRefObject<((b: BuildingFootprint | null, level?: BuildingInteriorLevel) => void) | null>;
   onExitBuildingInterior?: () => void;
-  onTriggerBuildingEquipment?: (kind: "pv" | "fea" | "hvac") => void;
+  onTriggerBuildingEquipment?: (kind: "pv" | "fea" | "hvac" | "elevator") => void;
+  gpuQualityMode?: "auto" | "fast_igpu" | "full_pbr";
 }
 
 function latLonToVec3(lat: number, lon: number, radius: number): THREE.Vector3 {
@@ -425,10 +427,13 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
   enterBuildingRef,
   onExitBuildingInterior,
   onTriggerBuildingEquipment,
+  gpuQualityMode = "auto",
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const customGroupRef = useRef<THREE.Group | null>(null);
   const districtRef = useRef<DistrictSceneController | null>(null);
+  const resolveLowGpuFastRef = useRef<(mode: "auto" | "fast_igpu" | "full_pbr") => boolean>(() => false);
+  const markShadowDirtyRef = useRef<(() => void) | null>(null);
   const wasDrivingRef = useRef<boolean>(false);
   const camControlsRef = useRef<{
     camera: THREE.PerspectiveCamera;
@@ -465,6 +470,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     onInspectBuilding,
     onExitBuildingInterior,
     onTriggerBuildingEquipment,
+    gpuQualityMode,
     siteTwin,
   });
   stateRef.current = {
@@ -496,6 +502,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     onInspectBuilding,
     onExitBuildingInterior,
     onTriggerBuildingEquipment,
+    gpuQualityMode,
     siteTwin,
   };
 
@@ -517,7 +524,17 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       antialias: true,
       powerPreference: "high-performance",
     });
-    const maxDistrictDpr = Math.min(window.devicePixelRatio || 1, 0.92);
+    // Query actual GPU renderer string before configuring DPR & adaptive iGPU fast-path
+    const gl = renderer.getContext();
+    const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+    const gpuRendererName = dbg
+      ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL))
+      : String(gl.getParameter(gl.RENDERER));
+    const isLowGpu = /intel.*(hd|uhd)\s*graphics|swiftshader|llvmpipe|mesa/i.test(gpuRendererName);
+    resolveLowGpuFastRef.current = (mode) =>
+      mode === "fast_igpu" ? true : mode === "full_pbr" ? false : isLowGpu;
+
+    const maxDistrictDpr = Math.min(window.devicePixelRatio || 1, isLowGpu ? 0.85 : 0.92);
     let currentDpr = isDistrict ? maxDistrictDpr : Math.min(window.devicePixelRatio || 1, 2);
     renderer.setPixelRatio(currentDpr);
     renderer.setSize(el.clientWidth, el.clientHeight);
@@ -530,13 +547,6 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     renderer.toneMappingExposure = isDistrict ? 1.05 : outdoorCampus ? 1.02 : 1.15;
     el.innerHTML = "";
     el.appendChild(renderer.domElement);
-
-    // Query actual GPU renderer string for honest hardware FPS telemetry
-    const gl = renderer.getContext();
-    const dbg = gl.getExtension("WEBGL_debug_renderer_info");
-    const gpuRendererName = dbg
-      ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL))
-      : String(gl.getParameter(gl.RENDERER));
 
     const scene = new THREE.Scene();
     scene.fog = isDistrict
@@ -723,7 +733,8 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       districtCtrl = createRealDistrictScene(
         scene,
         activeTwin,
-        Math.min(4, renderer.capabilities.getMaxAnisotropy())
+        Math.min(4, renderer.capabilities.getMaxAnisotropy()),
+        resolveLowGpuFastRef.current(stateRef.current.gpuQualityMode || "auto")
       );
       districtRef.current = districtCtrl;
       districtCtrl.setAudioEnabled(Boolean(stateRef.current.audioEnabled));
@@ -1334,7 +1345,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     }
 
     if (enterBuildingRef) {
-      enterBuildingRef.current = (b: BuildingFootprint | null) => {
+      enterBuildingRef.current = (b: BuildingFootprint | null, level: BuildingInteriorLevel = "ground") => {
         if (!districtCtrl) return;
         if (b === null) {
           const exitPose = districtCtrl.exitBuildingInterior();
@@ -1349,7 +1360,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
           }
           return;
         }
-        const pose = districtCtrl.enterBuildingInterior(b);
+        const pose = districtCtrl.enterBuildingInterior(b, level);
         if (!pose) return;
         camera.position.copy(pose.pos);
         const dir = pose.look.clone().sub(pose.pos).normalize();
@@ -1626,6 +1637,9 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     let lastPerfEmit = 0;
     let lastDrsAdjustMs = performance.now();
     let shadowDirtyFrames = isDistrict ? 2 : 0;
+    markShadowDirtyRef.current = () => {
+      if (isDistrict) shadowDirtyFrames = 2;
+    };
     let lastBakedSunHour = -999;
     let lastBakedInteriorLabel: string | null | undefined = undefined;
     let latestMetrics: PerfMetrics = {
@@ -1696,12 +1710,12 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       resetPerfStats: () => {
         frameTimesMs.length = 0;
       },
-      selectAndEnterBuilding: (idx = 0) => {
+      selectAndEnterBuilding: (idx = 0, level: BuildingInteriorLevel = "ground") => {
         const list = stateRef.current.siteTwin?.buildings || [];
         const b = list[idx];
         if (!b || !districtCtrl) return false;
         stateRef.current.onInspectBuilding?.(b);
-        const pose = districtCtrl.enterBuildingInterior(b);
+        const pose = districtCtrl.enterBuildingInterior(b, level);
         if (!pose) return false;
         camera.position.copy(pose.pos);
         const dir = pose.look.clone().sub(pose.pos).normalize();
@@ -1942,9 +1956,10 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       const nowPerf = performance.now();
       if (isDistrict && nowPerf - lastDrsAdjustMs > 3000 && frameTimesMs.length >= 24) {
         const avgWindowMs = frameTimesMs.reduce((a, b) => a + b, 0) / frameTimesMs.length;
-        const ceilingDpr = Math.min(window.devicePixelRatio || 1, 1.0);
-        if (avgWindowMs > 38 && currentDpr > 0.75) {
-          currentDpr = Math.max(0.75, Number((currentDpr - 0.08).toFixed(2)));
+        const floorDpr = isLowGpu ? 0.72 : 0.75;
+        const ceilingDpr = Math.min(window.devicePixelRatio || 1, isLowGpu ? 0.92 : 1.0);
+        if (avgWindowMs > 38 && currentDpr > floorDpr) {
+          currentDpr = Math.max(floorDpr, Number((currentDpr - 0.08).toFixed(2)));
           renderer.setPixelRatio(currentDpr);
         } else if (avgWindowMs < 18 && currentDpr < ceilingDpr) {
           currentDpr = Math.min(ceilingDpr, Number((currentDpr + 0.08).toFixed(2)));
@@ -1991,6 +2006,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       camControlsRef.current = null;
       customGroupRef.current = null;
       districtRef.current = null;
+      markShadowDirtyRef.current = null;
       if (exportGlbRef) exportGlbRef.current = null;
       if (jumpWaypointRef) jumpWaypointRef.current = null;
       if (enterBuildingRef) enterBuildingRef.current = null;
@@ -2015,6 +2031,14 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
   useEffect(() => {
     districtRef.current?.setAudioEnabled(Boolean(audioEnabled));
   }, [audioEnabled]);
+
+  // Toggle CPU-Fast / Full PBR shader detail mode cleanly without rebuilding scene
+  useEffect(() => {
+    const dc = districtRef.current;
+    if (!dc) return;
+    dc.setShaderDetailMode(resolveLowGpuFastRef.current(gpuQualityMode));
+    markShadowDirtyRef.current?.();
+  }, [gpuQualityMode]);
 
   // Smooth Drive Mode camera framing & step-out pose beside parked EV
   useEffect(() => {

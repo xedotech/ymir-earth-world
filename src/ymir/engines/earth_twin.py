@@ -9,6 +9,8 @@ import math
 import re
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Lock
+from time import monotonic
 from typing import Any
 
 import httpx
@@ -127,7 +129,11 @@ GLOBAL_PLACES: list[dict[str, Any]] = [
     {"name": "Sao Paulo, Brazil", "lat": -23.5505, "lon": -46.6333, "location_id": None},
 ]
 
-_SITE_TWIN_CACHE: dict[tuple[float, float, int], dict[str, Any]] = {}
+_SITE_TWIN_TTL_S = 300
+_DEGRADED_TWIN_TTL_S = 30
+_SITE_TWIN_CACHE_LIMIT = 128
+_SITE_TWIN_CACHE: dict[tuple[float, float, int], tuple[float, dict[str, Any]]] = {}
+_SITE_TWIN_CACHE_LOCK = Lock()
 _TILE_CACHE: dict[tuple[int, int, int], bytes] = {}
 _GEOCODE_CACHE: dict[str, list[dict[str, Any]]] = {}
 
@@ -140,6 +146,35 @@ def _load_curated_district_snapshot(district_id: str) -> dict[str, Any] | None:
         _CURATED_DISTRICT_CACHE[district_id] = json.loads(snap_path.read_text(encoding="utf-8"))
         return copy.deepcopy(_CURATED_DISTRICT_CACHE[district_id])
     return None
+
+
+def _cache_site_twin(key: tuple[float, float, int], twin: dict[str, Any]) -> None:
+    complete = (
+        twin["weather_live"]
+        and twin.get("weather_model_time_utc") is not None
+        and twin.get("dem") is not None
+        and twin.get("osm_query_half_span_m", twin["radius_m"]) == twin["radius_m"]
+    )
+    ttl = _SITE_TWIN_TTL_S if complete else _DEGRADED_TWIN_TTL_S
+    with _SITE_TWIN_CACHE_LOCK:
+        _SITE_TWIN_CACHE.pop(key, None)
+        if len(_SITE_TWIN_CACHE) >= _SITE_TWIN_CACHE_LIMIT:
+            _SITE_TWIN_CACHE.pop(next(iter(_SITE_TWIN_CACHE)))
+        _SITE_TWIN_CACHE[key] = (monotonic() + ttl, twin)
+
+
+def _source_time_utc(value: object, *, assume_utc: bool = False) -> str | None:
+    if not isinstance(value, str) or "T" not in value:
+        return None
+    try:
+        stamp = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if stamp.tzinfo is None:
+        if not assume_utc:
+            return None
+        stamp = stamp.replace(tzinfo=UTC)
+    return stamp.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 def latlon_to_local_m(lat: float, lon: float, origin_lat: float, origin_lon: float) -> tuple[float, float]:
@@ -295,6 +330,8 @@ def _fetch_live_weather(lat: float, lon: float, fallback_loc: Any) -> dict[str, 
         "precipitation_mm": 0.0,
         "cloud_cover_pct": 22.0,
         "weather_live": False,
+        "weather_model_time_utc": None,
+        "weather_model_interval_s": None,
     }
     try:
         r_w = httpx.get(
@@ -302,6 +339,7 @@ def _fetch_live_weather(lat: float, lon: float, fallback_loc: Any) -> dict[str, 
             params={
                 "latitude": lat,
                 "longitude": lon,
+                "timezone": "UTC",
                 "current": "temperature_2m,relative_humidity_2m,wind_speed_10m,shortwave_radiation,surface_pressure,precipitation,cloud_cover",
             },
             timeout=4.0,
@@ -320,7 +358,16 @@ def _fetch_live_weather(lat: float, lon: float, fallback_loc: Any) -> dict[str, 
             }
             elevation = round(float(wjson.get("elevation", weather["elevation_m"])), 1)
             if all(math.isfinite(v) for v in current_weather.values()) and math.isfinite(elevation):
-                weather.update(current_weather, elevation_m=elevation, weather_live=True)
+                interval = cur.get("interval")
+                weather.update(
+                    current_weather,
+                    elevation_m=elevation,
+                    weather_live=True,
+                    weather_model_time_utc=_source_time_utc(
+                        cur.get("time"), assume_utc=wjson.get("utc_offset_seconds", 0) == 0
+                    ),
+                    weather_model_interval_s=interval if type(interval) is int and interval > 0 else None,
+                )
     except (httpx.HTTPError, TypeError, ValueError, KeyError) as exc:
         LOGGER.debug("Site twin Open-Meteo fallback: %s", exc)
     return weather
@@ -357,7 +404,7 @@ def _fetch_dem_grid(lat: float, lon: float, half_span_m: float = 240.0, grid_n: 
             if not isinstance(chunk_vals, list):
                 return None
             vals.extend(float(v) for v in chunk_vals)
-        if len(vals) == grid_n * grid_n:
+        if len(vals) == grid_n * grid_n and all(math.isfinite(v) for v in vals):
             return {
                 "grid_n": grid_n,
                 "width_m": round(half_span_m * 2.0, 2),
@@ -602,7 +649,9 @@ def _build_live_osm_stations_and_route(
     return stations, walk_route
 
 
-def _fetch_overpass_elements(mirror: str, query: str, timeout_s: float = 7.0) -> list[dict[str, Any]] | None:
+def _fetch_overpass_elements(
+    mirror: str, query: str, timeout_s: float = 7.0
+) -> tuple[list[dict[str, Any]], str | None] | None:
     try:
         r_osm = httpx.post(
             mirror,
@@ -614,7 +663,9 @@ def _fetch_overpass_elements(mirror: str, query: str, timeout_s: float = 7.0) ->
             payload = r_osm.json()
             elements = payload.get("elements") if isinstance(payload, dict) else None
             if isinstance(elements, list) and not payload.get("remark"):
-                return elements
+                metadata = payload.get("osm3s")
+                data_time = metadata.get("timestamp_osm_base") if isinstance(metadata, dict) else None
+                return elements, _source_time_utc(data_time)
     except (httpx.HTTPError, TypeError, ValueError, KeyError) as exc:
         LOGGER.debug("Overpass mirror %s unavailable: %s", mirror, exc)
     return None
@@ -794,8 +845,13 @@ def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) 
         if matched_featured is not None
         else (round(lat, 5), round(lon, 5), rad)
     )
-    if cache_key in _SITE_TWIN_CACHE:
-        return _SITE_TWIN_CACHE[cache_key]
+    with _SITE_TWIN_CACHE_LOCK:
+        cached = _SITE_TWIN_CACHE.get(cache_key)
+        if cached is not None:
+            expires_at, twin = cached
+            if expires_at > monotonic():
+                return twin
+            _SITE_TWIN_CACHE.pop(cache_key)
 
     base_loc = custom_location(lat, lon)
     for preset in EARTH_LOCATIONS.values():
@@ -827,7 +883,7 @@ def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) 
                 "tile_offset_m": [off_x, off_z],
                 "fetched_at_utc": datetime.now(UTC).isoformat(),
             }
-            _SITE_TWIN_CACHE[cache_key] = twin
+            _cache_site_twin(cache_key, twin)
             return twin
 
     geometry_source = "synthetic_preview"
@@ -860,12 +916,13 @@ def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) 
     )
 
     osm_provider_label = "Live OpenStreetMap Overpass API (ODbL)"
-    osm_elements: list[dict[str, Any]] | None = None
+    osm_result: tuple[list[dict[str, Any]], str | None] | None = None
+    osm_query_half_span_m = rad
 
     if OVERPASS_MIRRORS:
-        osm_elements = _fetch_overpass_elements(OVERPASS_MIRRORS[0], query, timeout_s=7.0)
+        osm_result = _fetch_overpass_elements(OVERPASS_MIRRORS[0], query, timeout_s=7.0)
 
-    if osm_elements is None:
+    if osm_result is None:
         rad_v06 = min(rad, 200)
         dlat_v06 = rad_v06 / m_per_deg_lat
         dlon_v06 = rad_v06 / m_per_deg_lon
@@ -881,18 +938,21 @@ def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) 
                 payload_v06 = r_v06.json()
                 elems_v06 = payload_v06.get("elements") if isinstance(payload_v06, dict) else None
                 if isinstance(elems_v06, list):
-                    osm_elements = elems_v06
+                    osm_result = (elems_v06, None)
+                    osm_query_half_span_m = rad_v06
                     osm_provider_label = "Live OpenStreetMap API v0.6 (ODbL)"
         except (httpx.HTTPError, TypeError, ValueError, KeyError) as exc:
             LOGGER.debug("OSM API v0.6 fallback unavailable: %s", exc)
 
-    if osm_elements is None:
+    if osm_result is None:
         for mirror in OVERPASS_MIRRORS[1:]:
-            osm_elements = _fetch_overpass_elements(mirror, query, timeout_s=7.0)
-            if osm_elements is not None:
+            osm_result = _fetch_overpass_elements(mirror, query, timeout_s=7.0)
+            if osm_result is not None:
                 break
 
-    if osm_elements is not None:
+    osm_data_base_utc = None
+    if osm_result is not None:
+        osm_elements, osm_data_base_utc = osm_result
         buildings, roads, roads_typed, trees, water_polygons, waterways, green_polygons = _parse_osm_elements(
             osm_elements, lat, lon
         )
@@ -924,7 +984,7 @@ def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) 
         ),
         "no_mapped_features": (
             osm_provider_label,
-            "The query returned no renderable buildings, roads or trees within the requested area.",
+            "The provider returned no renderable map features within its query bounds.",
         ),
         "synthetic_preview": (
             "Generated preview geometry",
@@ -942,6 +1002,8 @@ def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) 
         "geometry_source": geometry_source,
         "osm_live": geometry_source == "live_osm",
         "osm_attribution": geometry_provenance,
+        "osm_data_base_utc": osm_data_base_utc,
+        "osm_query_half_span_m": osm_query_half_span_m if osm_result is not None else None,
         "dem_attribution": "Copernicus GLO-90 DEM via Open-Meteo" if dem_grid else "Flat sea-level fallback",
         "imagery_attribution": "ESRI World Imagery Aerial Orthophoto (zoom 16)",
         "material_attribution": "CC0 1.0 Poly Haven PBR + original procedural facades",
@@ -972,15 +1034,18 @@ def fetch_real_earth_site_twin(lat: float, lon: float, radius_m: float = 260.0) 
                 "approximation": geometry_limit,
             },
             {
-                "layer": "Terrain & Imagery",
-                "source": "Open-Meteo Copernicus GLO-90 5x5 DEM + ESRI zoom-16 tile",
-                "approximation": "Coarse 5x5 DEM grid smoothly interpolated across site radius.",
+                "layer": "Terrain",
+                "source": "Copernicus GLO-90 DEM via Open-Meteo" if dem_grid else "Flat fallback",
+                "approximation": (
+                    "Coarse 5x5 samples interpolated across the site extent."
+                    if dem_grid else "Elevation samples are unavailable. Surface shape is illustrative."
+                ),
             },
         ],
         "fetched_at_utc": datetime.now(UTC).isoformat(),
     }
     if geometry_source != "synthetic_preview":
-        _SITE_TWIN_CACHE[cache_key] = twin
+        _cache_site_twin(cache_key, twin)
     return twin
 
 

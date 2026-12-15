@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useMemo, useRef } from "react";
 import * as Cesium from "cesium";
 import * as THREE from "three";
 import "cesium/Build/Cesium/Widgets/widgets.css";
@@ -12,6 +12,14 @@ import type {
 export type { PhotorealisticPreset, PhotorealisticQuality };
 import { DistrictSoundscape } from "./spatialAudio";
 import {
+  clipStreetStepAtDepth,
+  streetBarriers,
+  streetBarriersNearby,
+  streetDestination,
+  streetDisplacement,
+  type StreetPoint,
+} from "./streetNavigation";
+import {
   createStationPinSvgDataUrl,
   DEFAULT_GOOGLE_3D_TILES_ASSET_ID,
   derivePhotorealisticTileState,
@@ -19,6 +27,7 @@ import {
   inspectCreditContainerForGoogleAttribution,
   localMetersToLatLon,
   sanitizeTokenMessage,
+  summarizeTileLoadFailure,
 } from "./photorealisticHelpers";
 
 // Ensure Cesium loads its copied static Workers/Assets/ThirdParty/Widgets from /cesium
@@ -27,6 +36,18 @@ if (typeof window !== "undefined") {
   (window as unknown as { CESIUM_BASE_URL?: string }).CESIUM_BASE_URL = "/cesium";
 }
 Cesium.Ion.defaultAccessToken = "";
+
+// Match the district walk camera's eye height.
+const WALK_EYE_HEIGHT_M = 1.65;
+// Reserve space in front of mapped outlines for the camera frustum and mesh alignment.
+const WALK_EXTERIOR_CLEARANCE_M = 2;
+// Streaming and camera settings. The depth check is a local navigation aid.
+const WALK_DEPTH_LOOKAHEAD_M = 12;
+const WALK_DEPTH_SEARCH_RADIUS_M = 18;
+const WALK_DEPTH_SAMPLE_INTERVAL_MS = 250;
+const WALK_DEPTH_MAX_AGE_MS = 850;
+// Misses near roofs and other discontinuities should leave the walking camera in place vertically.
+const MAX_WALK_SURFACE_CORRECTION_M = 2;
 
 interface PhotorealisticDistrictViewportProps {
   siteTwin: RealEarthSiteTwin;
@@ -126,6 +147,10 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
     >
   >(new Map());
 
+  const walkBarriers = useMemo(
+    () => streetBarriers(siteTwin.geometry_source, siteTwin.buildings, WALK_EYE_HEIGHT_M),
+    [siteTwin.geometry_source, siteTwin.buildings],
+  );
   const callbacksRef = useRef({
     onInspectStation,
     onDiagnosticsChange,
@@ -134,6 +159,7 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
     sunHour,
     sseQuality,
     walkMode,
+    walkBarriers,
     audioEnabled,
     effectiveWeather,
   });
@@ -145,6 +171,7 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
     sunHour,
     sseQuality,
     walkMode,
+    walkBarriers,
     audioEnabled,
     effectiveWeather,
   };
@@ -179,6 +206,8 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
     let handler: Cesium.ScreenSpaceEventHandler | null = null;
     let tileset: Cesium.Cesium3DTileset | null = null;
     let timeoutId: number | null = null;
+    let diagnosticsTimer: number | null = null;
+    let removePreUpdate: (() => void) | undefined;
     let removePreRender: (() => void) | undefined;
     let removePostRender: (() => void) | undefined;
     let removeRenderError: (() => void) | undefined;
@@ -239,15 +268,30 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
     let failedTilesCount = 0;
     let frameVisibleContentTiles = 0;
     let frameVisibleTriangles = 0;
-    let allTilesLoaded = false;
     let timedOutWithNoContent = false;
+    let cameraNavigationVersion = 0;
+    let walkLimit: PhotorealisticDiagnostics["walkLimit"];
+    let walkLimitVersion = -1;
+    let walkDepthDetail: string | undefined;
+    let walkDepthVersion = -1;
+    let streetHeightQueryPending = false;
+    let queuedStreetRefinement: { version: number; sample: () => Promise<void> } | null = null;
     let lastEmitSignature = "";
     let lastCheckMs = 0;
+    const contentStats = new WeakMap<Cesium.Cesium3DTileContent, ContentPayloadStats>();
+
+    const statsFor = (content: Cesium.Cesium3DTileContent) => {
+      let stats = contentStats.get(content);
+      if (!stats) {
+        stats = inspectContentPayload(content);
+        contentStats.set(content, stats);
+      }
+      return stats;
+    };
 
     const emitDiagnostics = (force = false) => {
       if (disposed) return;
       const now = performance.now();
-      if (!force && now - lastCheckMs < 250) return;
       lastCheckMs = now;
 
       const attr = inspectCreditContainerForGoogleAttribution(creditEl);
@@ -259,15 +303,16 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
         failedTilesCount,
         googleAttributionVisible: attr.googleAttributionVisible,
         timedOutWithNoContent,
+        viewReady: tileset?.tilesLoaded === true,
       });
 
       let detail = "";
-      if (state === "live_tiles") {
-        const refiningSuffix =
-          frameVisibleTriangles < 15000 && !allTilesLoaded && !tileset?.tilesLoaded
-            ? " (refining high-detail buildings...)"
-            : "";
-        detail = `Rendering ${frameVisibleContentTiles} visible Google 3D content tile${frameVisibleContentTiles === 1 ? "" : "s"} (${frameVisibleTriangles.toLocaleString()} tris) with verified on-screen Google attribution.${refiningSuffix}`;
+      if (state === "live_tiles" || state === "refining_tiles" || state === "live_tiles_with_errors") {
+        detail = `Rendering ${frameVisibleContentTiles} visible Google 3D content tile${frameVisibleContentTiles === 1 ? "" : "s"} (${frameVisibleTriangles.toLocaleString()} tris) with on-screen Google attribution.`;
+        if (state === "refining_tiles") detail += " Loading detail for this view.";
+        if (state === "live_tiles_with_errors") {
+          detail += ` ${failedTilesCount} load error${failedTilesCount === 1 ? "" : "s"} this session. ${lastTileError ?? ""}`;
+        }
       } else if (state === "tiles_visible_no_attribution") {
         detail = `${frameVisibleContentTiles} visible tile${frameVisibleContentTiles === 1 ? "" : "s"} rendered, but on-screen Google attribution is not yet confirmed (${attr.summary}). Not claiming live tiles until attribution is visible.`;
       } else if (state === "provider_error") {
@@ -282,7 +327,17 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
             : `Authenticating read-only Cesium ion token for asset ${assetId} & streaming Google Photorealistic 3D Tiles...`;
       }
 
-      const sig = `${state}|${frameVisibleContentTiles}|${totalLoadedContentTiles}|${failedTilesCount}|${attr.googleAttributionVisible}|${detail}`;
+      const carto = viewer?.camera.positionCartographic;
+      const viewpoint = carto ? {
+        latitude: Number(Cesium.Math.toDegrees(carto.latitude).toFixed(6)),
+        longitude: Number(Cesium.Math.toDegrees(carto.longitude).toFixed(6)),
+        ellipsoidHeightM: Number(carto.height.toFixed(2)),
+      } : undefined;
+      const activeWalkLimit = callbacksRef.current.walkMode && walkLimitVersion === cameraNavigationVersion
+        ? walkLimit : undefined;
+      const activeDepthDetail = callbacksRef.current.walkMode && walkDepthVersion === cameraNavigationVersion
+        ? walkDepthDetail : undefined;
+      const sig = `${state}|${frameVisibleContentTiles}|${totalLoadedContentTiles}|${failedTilesCount}|${attr.googleAttributionVisible}|${detail}|${viewpoint?.latitude}|${viewpoint?.longitude}|${viewpoint?.ellipsoidHeightM}|${activeWalkLimit}|${activeDepthDetail}`;
       if (!force && sig === lastEmitSignature) return;
       lastEmitSignature = sig;
 
@@ -295,13 +350,77 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
         failedTilesCount,
         googleAttributionVisible: attr.googleAttributionVisible,
         attributionSummary: attr.summary,
+        viewpoint,
+        walkLimit: activeWalkLimit,
+        walkDepthDetail: activeDepthDetail,
         tokenSource,
         assetId,
         lastUpdatedUtc: new Date().toISOString(),
       });
     };
 
+    const scheduleDiagnostics = () => {
+      if (disposed || diagnosticsTimer !== null) return;
+      const delay = Math.max(0, 250 - (performance.now() - lastCheckMs));
+      diagnosticsTimer = window.setTimeout(() => {
+        diagnosticsTimer = null;
+        emitDiagnostics();
+      }, Math.ceil(delay));
+    };
+
+    const refineQueuedStreetWaypoint = () => {
+      if (disposed || !tileset || totalLoadedContentTiles === 0 || streetHeightQueryPending ||
+          !queuedStreetRefinement) return;
+      const request = queuedStreetRefinement;
+      queuedStreetRefinement = null;
+      if (request.version !== cameraNavigationVersion || !callbacksRef.current.walkMode) return;
+      streetHeightQueryPending = true;
+      void request.sample().finally(() => {
+        streetHeightQueryPending = false;
+        refineQueuedStreetWaypoint();
+      });
+    };
+
+    const flyToStreetWaypoint = (v: Cesium.Viewer, index: number): boolean => {
+      const waypoint = siteTwin.walk_route?.[index];
+      if (!waypoint || waypoint.id.endsWith("_interior")) return false;
+
+      const [x, z] = waypoint.pos_m;
+      const { lat, lon } = localMetersToLatLon(x, z, siteTwin.lat, siteTwin.lon);
+      const heading = Math.atan2(waypoint.look_m[0] - x, z - waypoint.look_m[1]);
+      const version = ++cameraNavigationVersion;
+      const approach = (groundM: number, duration: number) => {
+        v.camera.flyTo({
+          destination: Cesium.Cartesian3.fromDegrees(lon, lat, groundM + WALK_EYE_HEIGHT_M),
+          orientation: { heading, pitch: 0, roll: 0 },
+          duration,
+        });
+        v.scene.requestRender();
+      };
+      approach(initialEllipsoidalGround, 0.75);
+
+      if (v.scene.sampleHeightSupported) {
+        queuedStreetRefinement = {
+          version,
+          sample: async () => {
+            try {
+              const [position] = await v.scene.sampleHeightMostDetailed([Cesium.Cartographic.fromDegrees(lon, lat)]);
+              if (disposed || v.isDestroyed() || version !== cameraNavigationVersion ||
+                  !callbacksRef.current.walkMode) return;
+              if (position && Number.isFinite(position.height)) approach(position.height, 0.45);
+            } catch {
+              // The initial district elevation remains available during a provider outage.
+            }
+          },
+        };
+        refineQueuedStreetWaypoint();
+      }
+      return true;
+    };
+
     const flyToPreset = (v: Cesium.Viewer, preset: PhotorealisticPreset, instant: boolean) => {
+      if (preset === "street_plaza" && flyToStreetWaypoint(v, 0)) return;
+      cameraNavigationVersion += 1;
       let targetLat = siteTwin.lat;
       let targetLon = siteTwin.lon;
       let targetHeight = initialEllipsoidalGround + 12.0;
@@ -466,11 +585,15 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
         creditContainer: creditEl,
         showRenderLoopErrors: false,
         msaaSamples: 2,
+        requestRenderMode: true,
+        maximumRenderTimeChange: Number.POSITIVE_INFINITY,
       });
       viewerRef.current = viewer;
 
       viewer.scene.backgroundColor = Cesium.Color.fromCssColorString("#0c1420");
-      viewer.scene.screenSpaceCameraController.enableCollisionDetection = true;
+      const controls = viewer.scene.screenSpaceCameraController;
+      controls.enableCollisionDetection = !callbacksRef.current.walkMode;
+      controls.enableZoom = !callbacksRef.current.walkMode;
       viewer.scene.postProcessStages.fxaa.enabled = true;
       viewer.resolutionScale = Math.min(window.devicePixelRatio || 1, 1.25);
       viewer.clock.currentTime = computeJulianDateForSunHour(
@@ -556,6 +679,7 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
       handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
       handler.setInputAction((movement: Cesium.ScreenSpaceEventHandler.PositionedEvent) => {
         if (!viewer || viewer.isDestroyed()) return;
+        cameraNavigationVersion += 1;
         const picked = viewer.scene.pick(movement.position);
         const pickedEntity = picked && typeof picked === "object" ? (picked as { id?: unknown }).id : undefined;
         if (pickedEntity instanceof Cesium.Entity && typeof pickedEntity.id === "string") {
@@ -570,8 +694,12 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
         }
       }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
 
+      let lastHoverPickMs = -Infinity;
       handler.setInputAction((movement: Cesium.ScreenSpaceEventHandler.MotionEvent) => {
         if (!viewer || viewer.isDestroyed()) return;
+        const now = performance.now();
+        if (now - lastHoverPickMs < 150) return;
+        lastHoverPickMs = now;
         const picked = viewer.scene.pick(movement.endPosition);
         const pickedEntity = picked && typeof picked === "object" ? (picked as { id?: unknown }).id : undefined;
         const isStation =
@@ -584,6 +712,7 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
       // Camera navigation hooks for station buttons, Embarcadero waypoints, and overview reset.
       flyToStationRef.current = (station: InspectableStation) => {
         if (!viewer || viewer.isDestroyed()) return;
+        cameraNavigationVersion += 1;
         const rec = stationEntitiesRef.current.get(station.id);
         const coords = rec
           ? { lat: rec.lat, lon: rec.lon, h: rec.surfaceHeight }
@@ -606,6 +735,8 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
         if (!viewer || viewer.isDestroyed()) return;
         const wp = siteTwin.walk_route?.[idx];
         if (!wp) return;
+        if (callbacksRef.current.walkMode && flyToStreetWaypoint(viewer, idx)) return;
+        cameraNavigationVersion += 1;
         const posLL = localMetersToLatLon(wp.pos_m[0], wp.pos_m[1], siteTwin.lat, siteTwin.lon);
         const lookLL = localMetersToLatLon(wp.look_m[0], wp.look_m[1], siteTwin.lat, siteTwin.lon);
         const dEast = wp.look_m[0] - wp.pos_m[0];
@@ -636,6 +767,10 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
 
       // Smooth keyboard navigation (WASD / Arrows / Q-E vertical / Shift boost)
       const pressedKeys = new Set<string>();
+      const movementKeys = new Set([
+        "KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE",
+        "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
+      ]);
       const isTextInputFocused = () => {
         const active = document.activeElement;
         if (!active) return false;
@@ -648,13 +783,24 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
         );
       };
       const onKeyDown = (ev: KeyboardEvent) => {
-        if (isTextInputFocused()) return;
+        if (ev.ctrlKey || ev.altKey || ev.metaKey || isTextInputFocused()) return;
         if (ev.code === "KeyF" && !ev.repeat) {
           ev.preventDefault();
+          cameraNavigationVersion += 1;
           callbacksRef.current.onToggleWalkMode?.();
           return;
         }
-        pressedKeys.add(ev.code);
+        if (movementKeys.has(ev.code)) {
+          if (callbacksRef.current.walkMode && (ev.code === "KeyQ" || ev.code === "KeyE")) return;
+          ev.preventDefault();
+          if (!ev.repeat) {
+            cameraNavigationVersion += 1;
+            viewer?.camera.cancelFlight();
+          }
+          pressedKeys.add(ev.code);
+        } else if (ev.code === "ShiftLeft" || ev.code === "ShiftRight") {
+          pressedKeys.add(ev.code);
+        }
       };
       const onKeyUp = (ev: KeyboardEvent) => {
         pressedKeys.delete(ev.code);
@@ -672,56 +818,155 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
         pressedKeys.clear();
       };
 
-      // Per-frame tile visibility, keyboard street-walk/flight, spatial audio & attribution audit.
+      // Updates keep running when the scene has no reason to redraw.
       let lastFrameTimeMs = performance.now();
       let lastWalkSampleMs = 0;
-      removePreRender = viewer.scene.preRender.addEventListener(() => {
-        frameVisibleContentTiles = 0;
-        frameVisibleTriangles = 0;
+      type DepthRequest = { direction: StreetPoint; version: number };
+      let pendingDepthRequest: DepthRequest | undefined;
+      let depthSample: (DepthRequest & { at: number; hits: StreetPoint[] }) | undefined;
+
+      const toStreetPoint = (position: Cesium.Cartographic): StreetPoint => ({
+        x: (Cesium.Math.toDegrees(position.longitude) - siteTwin.lon) * mPerDegLon,
+        z: (siteTwin.lat - Cesium.Math.toDegrees(position.latitude)) * mPerDegLat,
+      });
+      const readWalkDepth = (v: Cesium.Viewer, direction: StreetPoint): StreetPoint[] => {
+        const { scene, camera } = v;
+        const eye = camera.positionCartographic;
+        const origin = toStreetPoint(eye);
+        const sample = (lateral: number, vertical: number) => {
+          const ahead = localMetersToLatLon(
+            origin.x + direction.x * WALK_DEPTH_LOOKAHEAD_M - direction.z * lateral,
+            origin.z + direction.z * WALK_DEPTH_LOOKAHEAD_M + direction.x * lateral,
+            siteTwin.lat,
+            siteTwin.lon,
+          );
+          const target = Cesium.Cartesian3.fromDegrees(ahead.lon, ahead.lat, eye.height + vertical);
+          const offset = Cesium.Cartesian3.subtract(target, camera.positionWC, new Cesium.Cartesian3());
+          const pixel = scene.cartesianToCanvasCoordinates(target);
+          if (!pixel || Cesium.Cartesian3.dot(offset, camera.directionWC) <= 0 || pixel.x < 0 ||
+              pixel.y < 0 || pixel.x >= scene.canvas.clientWidth || pixel.y >= scene.canvas.clientHeight) return null;
+          const picked = scene.pickPosition(pixel);
+          if (!picked) return;
+          const position = Cesium.Cartographic.fromCartesian(picked);
+          const hit = toStreetPoint(position);
+          const range = (hit.x - origin.x) * direction.x + (hit.z - origin.z) * direction.z;
+          return { hit, range, heightDelta: position.height - eye.height };
+        };
+        try {
+          const center = sample(0, 0);
+          if (!center) {
+            walkDepthDetail = center === null
+              ? "Travel direction outside the camera view"
+              : "Depth unavailable along travel direction";
+            return [];
+          }
+          const samples = [center];
+          if (center.range > 0 && center.range <= WALK_DEPTH_LOOKAHEAD_M) {
+            // At contact distance, the side rays cover a 0.8 m band. The lower ray checks torso height.
+            const spread = WALK_DEPTH_LOOKAHEAD_M / WALK_EXTERIOR_CLEARANCE_M;
+            for (const result of [sample(-0.4 * spread, 0), sample(0.4 * spread, 0),
+              sample(0, -0.5 * WALK_EYE_HEIGHT_M * spread)]) {
+              if (result) samples.push(result);
+            }
+          }
+          const hits = samples.filter(({ range, heightDelta }) => range > 0 && range <= WALK_DEPTH_LOOKAHEAD_M &&
+            heightDelta >= -0.6 * WALK_EYE_HEIGHT_M && heightDelta <= 0.45);
+          const closest = hits.reduce<(typeof hits)[number] | undefined>(
+            (nearest, result) => !nearest || result.range < nearest.range ? result : nearest, undefined,
+          );
+          walkDepthDetail = `${closest ? "Nearest surface" : "Outside the body-height search"} · ${(closest ?? center).range.toFixed(1)} m forward`;
+          return hits.map(({ hit }) => hit);
+        } catch {
+          // An unavailable depth buffer leaves the mapped outlines in control.
+          walkDepthDetail = "Depth query unavailable";
+          return [];
+        }
+      };
+      removePreUpdate = viewer.scene.preUpdate.addEventListener(() => {
         const nowMs = performance.now();
         const dt = Math.min(0.08, Math.max(0.001, (nowMs - lastFrameTimeMs) / 1000));
         lastFrameTimeMs = nowMs;
 
-        if (viewer && !viewer.isDestroyed() && pressedKeys.size > 0 && !isTextInputFocused()) {
+        const isWalk = Boolean(callbacksRef.current.walkMode);
+        const moving = pressedKeys.size > 0 && [...pressedKeys].some(
+          (key) => movementKeys.has(key) && (!isWalk || (key !== "KeyQ" && key !== "KeyE"))
+        );
+        if (viewer && !viewer.isDestroyed() && moving && !isTextInputFocused()) {
           const carto = viewer.camera.positionCartographic;
           const heightAboveGround = carto ? Math.max(2, carto.height - resolvedEllipsoidalGround) : 40;
-          const isWalk = Boolean(callbacksRef.current.walkMode);
           const boost = pressedKeys.has("ShiftLeft") || pressedKeys.has("ShiftRight") ? 2.5 : 1.0;
           const step = isWalk
             ? (boost > 1.0 ? 14.0 : 5.5) * dt
             : Math.max(12, Math.min(180, heightAboveGround * 0.55)) * boost * dt;
 
-          if (pressedKeys.has("KeyW") || pressedKeys.has("ArrowUp")) viewer.camera.moveForward(step);
-          if (pressedKeys.has("KeyS") || pressedKeys.has("ArrowDown")) viewer.camera.moveBackward(step);
-          if (pressedKeys.has("KeyA") || pressedKeys.has("ArrowLeft")) viewer.camera.moveLeft(step);
-          if (pressedKeys.has("KeyD") || pressedKeys.has("ArrowRight")) viewer.camera.moveRight(step);
+          const forward = pressedKeys.has("KeyW") || pressedKeys.has("ArrowUp");
+          const backward = pressedKeys.has("KeyS") || pressedKeys.has("ArrowDown");
+          const left = pressedKeys.has("KeyA") || pressedKeys.has("ArrowLeft");
+          const right = pressedKeys.has("KeyD") || pressedKeys.has("ArrowRight");
           if (!isWalk) {
+            if (forward) viewer.camera.moveForward(step);
+            if (backward) viewer.camera.moveBackward(step);
+            if (left) viewer.camera.moveLeft(step);
+            if (right) viewer.camera.moveRight(step);
             if (pressedKeys.has("KeyQ")) viewer.camera.moveUp(step * 0.7);
             if (pressedKeys.has("KeyE")) viewer.camera.moveDown(step * 0.7);
-          } else if (nowMs - lastWalkSampleMs > 400) {
-            lastWalkSampleMs = nowMs;
-            const movedCarto = viewer.camera.positionCartographic;
-            if (movedCarto) {
-              const clampedH = viewer.scene.sampleHeight(movedCarto);
-              if (typeof clampedH === "number" && Number.isFinite(clampedH)) {
-                viewer.camera.setView({
-                  destination: Cesium.Cartesian3.fromRadians(
-                    movedCarto.longitude,
-                    movedCarto.latitude,
-                    clampedH + 2.2
-                  ),
-                  orientation: {
-                    heading: viewer.camera.heading,
-                    pitch: viewer.camera.pitch,
-                    roll: viewer.camera.roll,
-                  },
-                });
+            viewer.scene.requestRender();
+          } else if (carto) {
+            const { heading, pitch, roll } = viewer.camera;
+            const start = toStreetPoint(carto);
+            const displacement = streetDisplacement(heading, Number(forward) - Number(backward),
+              Number(right) - Number(left), step);
+            const barriers = callbacksRef.current.walkBarriers;
+            const mappedEnd = streetDestination(start, displacement, barriers,
+              WALK_EXTERIOR_CLEARANCE_M);
+            let end = mappedEnd;
+            let limit: PhotorealisticDiagnostics["walkLimit"];
+            const length = Math.hypot(mappedEnd.x - start.x, mappedEnd.z - start.z);
+            if (length === 0 && (displacement.x !== 0 || displacement.z !== 0)) limit = "mapped_building";
+            if (length > 0 && tileset && frameVisibleContentTiles > 0 && viewer.scene.pickPositionSupported &&
+                (barriers.length === 0 || streetBarriersNearby(start, barriers, WALK_DEPTH_SEARCH_RADIUS_M))) {
+              const direction = { x: (mappedEnd.x - start.x) / length, z: (mappedEnd.z - start.z) / length };
+              const sample = depthSample?.version === cameraNavigationVersion &&
+                depthSample.direction.x * direction.x + depthSample.direction.z * direction.z >= 0.97
+                ? depthSample : undefined;
+              if (!sample || nowMs - sample.at >= WALK_DEPTH_SAMPLE_INTERVAL_MS) {
+                pendingDepthRequest = { direction, version: cameraNavigationVersion };
+                viewer.scene.requestRender();
               }
+              if (sample && nowMs - sample.at <= WALK_DEPTH_MAX_AGE_MS) {
+                for (const hit of sample.hits) end = clipStreetStepAtDepth(start, end, hit, WALK_EXTERIOR_CLEARANCE_M);
+                if (end !== mappedEnd) limit = "visible_depth";
+              } else {
+                // Let the first rendered depth check complete before advancing near a wall.
+                end = start;
+              }
+            }
+            if (walkLimit !== limit || walkLimitVersion !== cameraNavigationVersion) {
+              walkLimit = limit;
+              walkLimitVersion = cameraNavigationVersion;
+              scheduleDiagnostics();
+            }
+            if (end !== start) {
+              const { lat, lon } = localMetersToLatLon(end.x, end.z, siteTwin.lat, siteTwin.lon);
+              let eyeHeight = carto.height;
+              if (viewer.scene.sampleHeightSupported && nowMs - lastWalkSampleMs > 400) {
+                lastWalkSampleMs = nowMs;
+                const ground = viewer.scene.sampleHeight(Cesium.Cartographic.fromDegrees(lon, lat));
+                if (typeof ground === "number" && Number.isFinite(ground) &&
+                    Math.abs(ground + WALK_EYE_HEIGHT_M - eyeHeight) <= MAX_WALK_SURFACE_CORRECTION_M) {
+                  eyeHeight = ground + WALK_EYE_HEIGHT_M;
+                }
+              }
+              viewer.camera.setView({
+                destination: Cesium.Cartesian3.fromDegrees(lon, lat, eyeHeight),
+                orientation: { heading, pitch, roll },
+              });
+              viewer.scene.requestRender();
             }
           }
         }
 
-        if (viewer && !viewer.isDestroyed()) {
+        if (viewer && !viewer.isDestroyed() && callbacksRef.current.audioEnabled) {
           const camCarto = viewer.camera.positionCartographic;
           if (camCarto) {
             audioCamPos.set(
@@ -771,8 +1016,19 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
         }
       });
 
+      removePreRender = viewer.scene.preRender.addEventListener(() => {
+        frameVisibleContentTiles = 0;
+        frameVisibleTriangles = 0;
+      });
       removePostRender = viewer.scene.postRender.addEventListener(() => {
-        queueMicrotask(() => emitDiagnostics(false));
+        scheduleDiagnostics();
+        refineQueuedStreetWaypoint();
+        const request = pendingDepthRequest;
+        pendingDepthRequest = undefined;
+        if (request && viewer && request.version === cameraNavigationVersion && callbacksRef.current.walkMode) {
+          depthSample = { ...request, at: performance.now(), hits: readWalkDepth(viewer, request.direction) };
+          walkDepthVersion = request.version;
+        }
       });
 
       removeRenderError = viewer.scene.renderError.addEventListener((_scene, err) => {
@@ -792,18 +1048,27 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
       }, 18000);
 
       // Stream Google Photorealistic 3D Tiles via Cesium ion using the supplied read-only token directly.
+      let stationSamplePending = false;
+      let stationSampleAttempts = 0;
+      const sampledStationHeights = new Map<string, number>();
       const clampStationsToTilesetSurface = async (v: Cesium.Viewer) => {
-        if (disposed || v.isDestroyed() || stationEntitiesRef.current.size === 0) return;
+        if (
+          disposed || v.isDestroyed() || !v.scene.sampleHeightSupported ||
+          stationSamplePending || stationSampleAttempts >= 2
+        ) return;
+        const entries = Array.from(stationEntitiesRef.current.entries())
+          .filter(([id]) => !sampledStationHeights.has(id));
+        if (entries.length === 0) return;
+        stationSampleAttempts += 1;
+        stationSamplePending = true;
         try {
-          const entries = Array.from(stationEntitiesRef.current.values());
-          const cartos = entries.map((e) => Cesium.Cartographic.fromDegrees(e.lon, e.lat));
+          const cartos = entries.map(([, rec]) => Cesium.Cartographic.fromDegrees(rec.lon, rec.lat));
           const sampled = await v.scene.sampleHeightMostDetailed(cartos);
           if (disposed || v.isDestroyed()) return;
-          const finiteHeights: number[] = [];
-          entries.forEach((rec, i) => {
+          entries.forEach(([id, rec], i) => {
             const c = sampled[i];
             if (c && Number.isFinite(c.height)) {
-              finiteHeights.push(c.height);
+              sampledStationHeights.set(id, c.height);
               rec.surfaceHeight = c.height;
               const pinH = c.height + 14.0;
               rec.entity.position = new Cesium.ConstantPositionProperty(
@@ -817,12 +1082,15 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
               }
             }
           });
-          if (finiteHeights.length > 0) {
-            const sorted = [...finiteHeights].sort((a, b) => a - b);
+          if (sampledStationHeights.size > 0) {
+            const sorted = Array.from(sampledStationHeights.values()).sort((a, b) => a - b);
             resolvedEllipsoidalGround = sorted[Math.floor(sorted.length / 2)];
+            v.scene.requestRender();
           }
         } catch {
           // Keep initial elevation fallback silently if tile surface isn't ready for sampling yet.
+        } finally {
+          stationSamplePending = false;
         }
       };
 
@@ -861,7 +1129,7 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
           ts.showCreditsOnScreen = true;
 
           ts.tileLoad.addEventListener((tile: Cesium.Cesium3DTile) => {
-            const payload = inspectContentPayload(tile.content);
+            const payload = statsFor(tile.content);
             if (payload.hasRenderable) {
               totalLoadedContentTiles += 1;
               timedOutWithNoContent = false;
@@ -870,7 +1138,7 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
 
           ts.tileVisible.addEventListener((tile: Cesium.Cesium3DTile) => {
             if (!tile.content?.ready) return;
-            const payload = inspectContentPayload(tile.content);
+            const payload = statsFor(tile.content);
             if (payload.hasRenderable) {
               frameVisibleContentTiles += 1;
               frameVisibleTriangles += payload.triangles;
@@ -878,28 +1146,28 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
             }
           });
 
-          ts.tileFailed.addEventListener((ev: { message?: string; url?: string }) => {
+          ts.tileFailed.addEventListener((ev: { message?: string }) => {
             failedTilesCount += 1;
-            lastTileError = sanitizeTokenMessage(ev?.message || "A Google 3D Tile failed to load.", cleanToken);
-            emitDiagnostics(true);
+            lastTileError = summarizeTileLoadFailure(ev.message);
+            scheduleDiagnostics();
           });
 
           ts.initialTilesLoaded.addEventListener(() => {
             if (viewer && !viewer.isDestroyed()) {
               void clampStationsToTilesetSurface(viewer);
             }
-            emitDiagnostics(true);
+            scheduleDiagnostics();
           });
 
           ts.allTilesLoaded.addEventListener(() => {
-            allTilesLoaded = true;
             if (viewer && !viewer.isDestroyed()) {
               void clampStationsToTilesetSurface(viewer);
             }
-            emitDiagnostics(true);
+            scheduleDiagnostics();
           });
 
           viewer.scene.primitives.add(ts);
+          viewer.scene.requestRender();
           emitDiagnostics(true);
         } catch (err) {
           if (disposed) return;
@@ -915,6 +1183,8 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
     return () => {
       disposed = true;
       if (timeoutId !== null) window.clearTimeout(timeoutId);
+      if (diagnosticsTimer !== null) window.clearTimeout(diagnosticsTimer);
+      removePreUpdate?.();
       removePreRender?.();
       removePostRender?.();
       removeRenderError?.();
@@ -948,6 +1218,7 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
     const ts = tilesetRef.current;
     if (!ts || ts.isDestroyed()) return;
     ts.maximumScreenSpaceError = sseForQuality(sseQuality);
+    viewerRef.current?.scene.requestRender();
   }, [sseQuality]);
 
   // Toggle 3D Spatial Soundscape in Photorealistic mode without rebuilding Viewer.
@@ -958,7 +1229,16 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
   // Enter Street-Level Eye-Height Walk Mode when walkMode switches ON.
   useEffect(() => {
     const v = viewerRef.current;
-    if (!v || v.isDestroyed() || !walkMode) return;
+    if (!v || v.isDestroyed()) return;
+    // Orbit collision snaps above the highest mesh surface, which may be a roof.
+    const controls = v.scene.screenSpaceCameraController;
+    controls.enableCollisionDetection = !walkMode;
+    controls.enableZoom = !walkMode;
+    if (!walkMode) return;
+    if (siteTwin.walk_route?.length && !siteTwin.walk_route[0].id.endsWith("_interior")) {
+      flyToWaypointRef.current?.(0);
+      return;
+    }
     let cancelled = false;
     void (async () => {
       try {
@@ -980,7 +1260,7 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
         const surfaceH =
           sampled[0] && Number.isFinite(sampled[0].height) ? sampled[0].height : groundFallback;
         v.camera.flyTo({
-          destination: Cesium.Cartesian3.fromDegrees(sampleLon, sampleLat, surfaceH + 2.2),
+          destination: Cesium.Cartesian3.fromDegrees(sampleLon, sampleLat, surfaceH + WALK_EYE_HEIGHT_M),
           orientation: {
             heading: v.camera.heading,
             pitch: Cesium.Math.toRadians(-2),
@@ -995,13 +1275,14 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
     return () => {
       cancelled = true;
     };
-  }, [walkMode, siteTwin.lat, siteTwin.lon, siteTwin.elevation_m, siteTwin.district_id]);
+  }, [walkMode, siteTwin.lat, siteTwin.lon, siteTwin.elevation_m, siteTwin.district_id, siteTwin.walk_route, flyToWaypointRef]);
 
   // Sync Sun Hour lighting without rebuilding Cesium Viewer.
   useEffect(() => {
     const viewer = viewerRef.current;
     if (!viewer || viewer.isDestroyed()) return;
     viewer.clock.currentTime = computeJulianDateForSunHour(sunHour, siteTwin.lon);
+    viewer.scene.requestRender();
   }, [sunHour, siteTwin.lon]);
 
   // Update station marker selection highlights without rebuilding Cesium Viewer.
@@ -1028,6 +1309,7 @@ export const PhotorealisticDistrictViewport: React.FC<PhotorealisticDistrictView
         );
       }
     });
+    viewerRef.current?.scene.requestRender();
   }, [selectedStationId]);
 
   return (

@@ -31,7 +31,7 @@ class BiologyBiophysicsPack(PhysicsPack):
     world_kind = WorldKind.SETTLED_SCIENCE
     fidelity_rung = FidelityRung.CONTINUUM
     solver_name = "SciPy Radau Michaelis-Menten Denaturation + RK45 Hodgkin-Huxley 1952"
-    solver_version = "scipy-1.17-ymir-bio-v1"
+    solver_version = "scipy-1.17-ymir-bio-v2"
     calibration_status = CalibrationStatus.CALIBRATED
     reality_gap_pct = 2.4
 
@@ -151,7 +151,14 @@ class BiologyBiophysicsPack(PhysicsPack):
             return [dV, dm, dh, dn]
 
         t_hh = np.linspace(0.0, 40.0, 400)
-        sol_hh = solve_ivp(hh_ode, (0.0, 40.0), [V0, m0, h0, n0], t_eval=t_hh, method="RK45", rtol=1e-7, atol=1e-9)
+        # Bound trial steps even during the nearly flat pre-stimulus interval.
+        sol_hh = solve_ivp(
+            hh_ode, (0.0, 40.0), [V0, m0, h0, n0],
+            t_eval=t_hh, method="RK45", rtol=1e-7, atol=1e-9,
+            max_step=float(t_hh[1] - t_hh[0]),
+        )
+        if not sol_hh.success or len(sol_hh.t) != len(t_hh) or not np.isfinite(sol_hh.y).all():
+            raise RuntimeError(f"Incomplete Hodgkin-Huxley trajectory: {sol_hh.message}")
         V_trace = sol_hh.y[0]
         peak_ap_mV = float(np.max(V_trace))
         # Count spikes crossing 0 mV upward

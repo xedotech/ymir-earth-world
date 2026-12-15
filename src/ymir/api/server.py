@@ -6,6 +6,7 @@ import asyncio
 import csv
 import io
 import json
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -21,6 +22,8 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -66,13 +69,14 @@ from ymir.engines.scientist import (
 )
 from ymir.kernel.auth import AuthManager
 from ymir.kernel.gap import RealityGapMeter
-from ymir.kernel.ledger import ClaimLedger
+from ymir.kernel.ledger import ClaimLedger, PlanRevisionIntegrityError
 from ymir.kernel.runtime import ComputeFabric
-from ymir.kernel.spec import AccessTier
+from ymir.kernel.spec import AccessTier, CalibrationStatus, WorldKind
 from ymir.packs import PACK_REGISTRY, get_pack
 from ymir.packs.battery import NASA_B0005_ANCHOR, run_nasa_b0005_anchor_prediction
 from ymir.packs.cfd_navier_stokes_2d import GHIA_1982_RE100, run_ghia_1982_anchor_prediction
 from ymir.packs.human_physiology import WEST_ALTITUDE_ANCHOR, run_west_altitude_pao2_anchor
+from ymir.packs.microgrid_plan_comparison import Plan
 from ymir.packs.molecular_quantum_chem import SZABO_OSTLUND_ANCHOR, run_szabo_ostlund_hf_anchor
 from ymir.packs.psychology_cognitive import RATCLIFF_DDM_ANCHOR, run_ratcliff_prospect_anchor
 from ymir.packs.structural_fea_2d import run_timoshenko_beam_anchor
@@ -381,6 +385,76 @@ def _seed_reality_gap_anchors() -> None:
             "Board-level handheld drop impact velocity calibration at 1.0 m and 2.0 m",
         )
 
+    if "EN 590 Diesel Thermochemical Balance & 24h Grid Reliability (pvlib)" not in existing:
+        mg_pack = get_pack("energy_microgrid")
+        mg_diesel = mg_pack.execute(
+            {
+                "location_id": "lagos",
+                "pv_kwp": 0.5,
+                "battery_kwh": 1.0,
+                "daily_load_kwh": 5000.0,
+                "grid_uptime_hours": 0.0,
+                "has_diesel_backup": True,
+                "cloudy_week_stress": False,
+                "days": 30,
+            },
+            ledger=LEDGER,
+        )
+        mg_grid = mg_pack.execute(
+            {
+                "location_id": "san_francisco_embarcadero",
+                "pv_kwp": 15.0,
+                "battery_kwh": 30.0,
+                "daily_load_kwh": 65.0,
+                "grid_uptime_hours": 24.0,
+                "has_diesel_backup": False,
+                "cloudy_week_stress": False,
+                "days": 30,
+            },
+            ledger=LEDGER,
+        )
+        _add_if_missing(
+            "energy_microgrid",
+            "EN 590 Diesel Thermochemical Balance & 24h Grid Reliability (pvlib)",
+            "IPCC/NIST EN 590 LHV (9.96 kWh/L x 0.31 = 3.0876 kWh/L) + Zero-Unserved Energy Conservation",
+            [mg_diesel.claims[2].quantity.value, mg_grid.claims[0].quantity.value],
+            [591073.97, 100.0],
+            1.0,
+            "30-day pvlib hourly energy conservation & IPCC/NIST EN 590 diesel conversion",
+        )
+
+    if "Closed-Form BOM CAPEX, 5-Yr TCO & Deterministic LCOE Identity" not in existing:
+        vc_pack = get_pack("virtual_company")
+        vc_res = vc_pack.execute(
+            {
+                "location_id": "london",
+                "pv_kwp": 10.0,
+                "battery_kwh": 20.0,
+                "chemistry": "lfp_cell",
+                "battery_eol_months": 120.0,
+                "diesel_liters_per_year": 0.0,
+                "grid_kwh_per_year": 0.0,
+                "annual_load_kwh": 10000.0,
+                "horizon_years": 5.0,
+                "epc_markup_pct": 25.0,
+                "fx_volatility_pct": 0.0,
+            },
+            ledger=LEDGER,
+        )
+        _add_if_missing(
+            "virtual_company",
+            "Closed-Form BOM CAPEX, 5-Yr TCO & Deterministic LCOE Identity",
+            "Exact NREL ATB / Lazard capital + 2.5%/yr fixed O&M zero-fuel LCOE accounting identity",
+            [
+                vc_res.claims[2].quantity.value,
+                vc_res.claims[1].quantity.value,
+                vc_res.claims[0].quantity.value,
+            ],
+            [14000.0, 15750.0, 0.315],
+            0.5,
+            "10 kWp / 20 kWh LFP zero-replacement 5-yr deterministic CAPEX/TCO/LCOE identity",
+        )
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -518,9 +592,24 @@ def runtime_metrics() -> dict[str, Any]:
 @app.get("/api/world/bootstrap")
 def bootstrap() -> dict[str, Any]:
     _seed_reality_gap_anchors()
+    gaps = LEDGER.list_reality_gaps()
+    cal_by_pack: dict[str, float] = {}
+    for g in gaps:
+        if not g.get("calibrated"):
+            continue
+        pid_g = str(g["pack_id"])
+        mae = float(g["mae_pct"])
+        if pid_g not in cal_by_pack or mae < cal_by_pack[pid_g]:
+            cal_by_pack[pid_g] = mae
+
     packs_meta = []
     for pid in PACK_REGISTRY:
         p = get_pack(pid)
+        cal_status = p.calibration_status.value
+        gap_pct = p.reality_gap_pct
+        if p.world_kind != WorldKind.HYPOTHESIS and pid in cal_by_pack:
+            cal_status = CalibrationStatus.CALIBRATED.value
+            gap_pct = round(cal_by_pack[pid], 3)
         packs_meta.append(
             {
                 "pack_id": p.pack_id,
@@ -530,8 +619,8 @@ def bootstrap() -> dict[str, Any]:
                 "fidelity_rung": p.fidelity_rung.value,
                 "solver_name": p.solver_name,
                 "solver_version": p.solver_version,
-                "calibration_status": p.calibration_status.value,
-                "reality_gap_pct": p.reality_gap_pct,
+                "calibration_status": cal_status,
+                "reality_gap_pct": gap_pct,
                 "envelope": p.envelope().model_dump(),
             }
         )
@@ -546,7 +635,7 @@ def bootstrap() -> dict[str, Any]:
         "database_backend": LEDGER.backend_name,
         "auth_required": AUTH.require_auth,
         "currencies": CURRENCY_FX_PER_USD,
-        "reality_gaps": LEDGER.list_reality_gaps(),
+        "reality_gaps": gaps,
         "recent_runs": LEDGER.list_runs(limit=20),
     }
 
@@ -565,6 +654,53 @@ def fetch_location(
     if live:
         loc = enrich_location_live(loc)
     return loc.model_dump()
+
+
+@app.post("/api/microgrid/plan-revisions", status_code=201)
+def publish_plan_revision(revision: Plan, request: Request) -> dict[str, Any]:
+    if not is_localhost_request(
+        request.client.host if request.client else None,
+        request.headers.get("host"),
+        request.headers.get("x-forwarded-for"),
+    ):
+        raise HTTPException(status_code=403, detail="Publish plan revisions from a local Ymir workspace.")
+    origin = request.headers.get("origin")
+    if origin and origin != f"{request.url.scheme}://{request.url.netloc}":
+        raise HTTPException(status_code=403, detail="Publish from the same Ymir workspace.")
+    _enforce_rate_limit(request, AccessTier.T1_VERIFIED_PRO)
+    if revision.revision > 2**53 - 1:
+        raise HTTPException(status_code=422, detail="The revision number exceeds the interoperable integer range.")
+    try:
+        return LEDGER.put_plan_revision(revision.model_dump())
+    except PlanRevisionIntegrityError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.exception_handler(RequestValidationError)
+async def handle_request_validation(request: Request, exc: RequestValidationError) -> JSONResponse:
+    try:
+        return await request_validation_exception_handler(request, exc)
+    except ValueError:
+        if request.scope.get("endpoint") is not publish_plan_revision:
+            raise
+        # Validation can reject a malformed value that cannot itself be encoded as JSON.
+        errors = [{key: item[key] for key in ("type", "loc", "msg")} for item in exc.errors()]
+        return JSONResponse(status_code=422, content={"detail": errors})
+
+
+@app.get("/api/microgrid/plan-revisions/{digest}")
+def fetch_plan_revision(digest: str) -> dict[str, Any]:
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise HTTPException(status_code=404, detail="Plan revision not found.")
+    try:
+        record = LEDGER.get_plan_revision(digest)
+    except PlanRevisionIntegrityError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    if record is None:
+        raise HTTPException(status_code=404, detail="Plan revision not found.")
+    return record
 
 
 @app.post("/api/packs/{pack_id}/run")

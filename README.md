@@ -16,7 +16,7 @@ See [Ymir World completion criteria](docs/WORLD_SCOPE.md) for the full scope and
   - **Day/Night & Weather (Sight + 3D Spatial Sound):** Dynamic sky dome, sun shadows, wet reflective rain pavement, coastal marine fog, illuminated night skyline & streetlights, coupled to 100% original procedural WebAudio HRTF 3D spatial sound (Bay surf, foghorn, streetcar bell, rain patter, wet tires, BESS 120 Hz transformer hum, footsteps).
   - **Inspectable In-Scene Solver Stations:** Click (or press `E` near) the **Ferry Plaza Solar Canopy & LFP BESS Substation** (`energy_microgrid` + `battery_electrochem`), **Embarcadero 6-Bus Switchgear** (`urban_grid_supply_chain`), or **Bayfront Coastal Airflow Mast** (`cfd_navier_stokes_2d`) to solve live physics in-scene and open full analytics & Claim Ledger provenance in one click.
   - **Global Real Earth:** Search any city/GPS coordinates or click anywhere on the 3D Globe to fetch live Overpass 3D buildings, streets, DEM elevation, Open-Meteo weather, and ESRI imagery.
-  - See [docs/REAL_DISTRICT_BENCHMARK.md](docs/REAL_DISTRICT_BENCHMARK.md) for continuous walkthrough recording, side-by-side real reference comparisons, measured PC hardware FPS, and explicit approximation labels.
+  - See [hardware and runtime benchmarks](docs/BENCHMARKS.md) for measured rendering performance and [world completion criteria](docs/WORLD_SCOPE.md) for the remaining reference and coverage checks.
 
 ## Installed Scientific Solver Packs (23 Real Solvers)
 - **Energy & Electrochemistry:** `battery_electrochem` (PyBaMM SPM + coupled Arrhenius/SEI ageing + NASA PCoE B0005 anchor), `energy_microgrid` (`pvlib` solar irradiance, Faiman thermal derating, 720-hour cloudy-blackout/grid/diesel dispatch)

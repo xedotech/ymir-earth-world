@@ -1,4 +1,4 @@
-"""Registry of all 23 installed Ymir World scientific, engineering, physiology, psychology, and economics packs."""
+"""Registry of installed Ymir World scientific, engineering, physiology, psychology, and economics packs."""
 
 from ymir.engines.economics import VirtualCompanyPack
 from ymir.kernel.pack_contract import PhysicsPack
@@ -8,6 +8,7 @@ from ymir.packs.biology import BiologyBiophysicsPack
 from ymir.packs.cfd_navier_stokes_2d import CFDNavierStokes2DPack
 from ymir.packs.chemistry import ChemistryKineticsMDPack
 from ymir.packs.circuits_tech import CircuitsTechnologyPack
+from ymir.packs.coastal_tide_replay import CoastalTideReplayPack
 from ymir.packs.earth_environment import EarthEnvironmentPack
 from ymir.packs.electromagnetics import ElectromagneticsPack
 from ymir.packs.energy_microgrid import EnergyMicrogridPack
@@ -16,6 +17,7 @@ from ymir.packs.genetics_healthcare import GeneticsHealthcarePack
 from ymir.packs.human_physiology import HumanPhysiologyPack
 from ymir.packs.hypothesis_relativity import HypothesisRelativityPack
 from ymir.packs.mathematics import MathematicsVerifierPack
+from ymir.packs.microgrid_plan_comparison import MicrogridPlanComparisonPack
 from ymir.packs.molecular_quantum_chem import MolecularQuantumChemPack
 from ymir.packs.orbital_satellite import OrbitalSatellitePack
 from ymir.packs.psychology_cognitive import PsychologyCognitivePack
@@ -27,8 +29,10 @@ from ymir.packs.urban_infrastructure import UrbanInfrastructurePack
 
 PACK_REGISTRY: dict[str, type[PhysicsPack]] = {
     "earth_environment": EarthEnvironmentPack,
+    "coastal_tide_replay": CoastalTideReplayPack,
     "battery_electrochem": BatteryElectrochemPack,
     "energy_microgrid": EnergyMicrogridPack,
+    "microgrid_plan_comparison": MicrogridPlanComparisonPack,
     "ev_vehicle": EVVehiclePack,
     "semiconductor_euv": SemiconductorEUVPack,
     "orbital_satellite": OrbitalSatellitePack,

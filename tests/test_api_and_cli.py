@@ -8,6 +8,7 @@ import io
 from fastapi.testclient import TestClient
 
 from ymir.api.server import app
+from ymir.packs import PACK_REGISTRY
 
 client = TestClient(app)
 
@@ -17,13 +18,15 @@ def test_api_health_and_bootstrap() -> None:
     assert r.status_code == 200
     data = r.json()
     assert data["status"] == "ok"
-    assert data["packs_installed"] == 23
+    assert data["packs_installed"] == 25
 
     b = client.get("/api/world/bootstrap")
     assert b.status_code == 200
     bd = b.json()
     assert len(bd["locations"]) == 10
-    assert len(bd["packs"]) == 23
+    assert len(bd["packs"]) == data["packs_installed"]
+    assert {pack["pack_id"] for pack in bd["packs"]} == set(PACK_REGISTRY)
+    assert any(pack["pack_id"] == "coastal_tide_replay" for pack in bd["packs"])
     assert len(bd["reality_gaps"]) >= 10
 
 
@@ -90,7 +93,12 @@ def test_api_field_csv_calibration_discovery_and_mcp_agents() -> None:
     # External AI Agent MCP Tool Connector Manifest & Execution
     mres = client.get("/api/agents/tools")
     assert mres.status_code == 200
-    assert len(mres.json()["tools"]) == 27
+    names = [tool["name"] for tool in mres.json()["tools"]]
+    assert len(names) == len(set(names))
+    assert set(names) == {f"ymir_run_{pid}" for pid in PACK_REGISTRY} | {
+        "ymir_synthesize_chemistry", "ymir_inverse_design", "ymir_audit_epc_quote",
+        "ymir_run_coupled_chain",
+    }
 
     call_res = client.post(
         "/api/agents/call",

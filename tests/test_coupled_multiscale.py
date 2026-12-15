@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from ymir.api.server import LEDGER, _seed_reality_gap_anchors, app
 from ymir.engines.coupled_worlds import COUPLED_CHAINS, run_coupled_world_chain
-from ymir.packs import get_pack
+from ymir.packs import PACK_REGISTRY, get_pack
 from ymir.proofpack.builder import build_proof_pack_json, verify_proof_pack_bundle
 
 
@@ -39,7 +39,9 @@ def test_bootstrap_exposes_all_12_seeded_reality_gap_anchors_calibrated() -> Non
     with TestClient(app) as tc:
         boot = tc.get("/api/world/bootstrap")
         assert boot.status_code == 200
-        gaps = boot.json()["reality_gaps"]
+        boot_json = boot.json()
+        gaps = boot_json["reality_gaps"]
+        packs_meta = {p["pack_id"]: p for p in boot_json["packs"]}
 
     expected_names = {
         "Chen et al. (2000) Supply-Chain Bullwhip Bound (L=14 & L=28 d)",
@@ -52,12 +54,29 @@ def test_bootstrap_exposes_all_12_seeded_reality_gap_anchors_calibrated() -> Non
         "Newton-Euler EV Highway Consumption (90 & 110 km/h, 21 degC)",
         "Clinical 2-Compartment Pharmacokinetics AUC (500 mg Dose, CL=8 L/h)",
         "JESD22-B111 Drop-Shock Impact Velocity (1.0 m & 2.0 m)",
+        "EN 590 Diesel Thermochemical Balance & 24h Grid Reliability (pvlib)",
+        "Closed-Form BOM CAPEX, 5-Yr TCO & Deterministic LCOE Identity",
     }
     found = {g["anchor_name"]: g for g in gaps}
-    assert len(found) >= 20
+    assert len(found) >= 22
     for name in expected_names:
         assert name in found, f"Missing blind anchor '{name}'"
         assert found[name]["calibrated"] is True, f"Anchor '{name}' failed tolerance: {found[name]}"
+
+    calibrated_pack_ids = {g["pack_id"] for g in gaps if g["calibrated"]}
+    for pid in PACK_REGISTRY:
+        if pid == "hypothesis_relativity":
+            assert packs_meta[pid]["calibration_status"] == "HYPOTHESIS_ONLY"
+        elif pid in {"coastal_tide_replay", "microgrid_plan_comparison"}:
+            # Neither newer pack ships a calibrated anchor. Do not inherit the base grid's badge.
+            assert pid not in calibrated_pack_ids
+            assert packs_meta[pid]["calibration_status"] == "NOT_YET_CALIBRATED"
+            assert packs_meta[pid]["reality_gap_pct"] is None
+        else:
+            assert pid in calibrated_pack_ids, f"Pack '{pid}' has no calibrated blind anchor"
+            assert packs_meta[pid]["calibration_status"] == "CALIBRATED", (
+                f"Pack '{pid}' reported {packs_meta[pid]['calibration_status']}"
+            )
 
 
 def test_proof_pack_export_and_tamper_detection_roundtrip() -> None:

@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from ymir.kernel.spec import Claim, PackRunResult, sha256_of
+from ymir.kernel.spec import Claim, PackRunResult, canonical_json, sha256_of
 
 try:
     import psycopg
@@ -18,6 +20,23 @@ try:
 except ImportError:  # pragma: no cover
     psycopg = None  # type: ignore[assignment]
     dict_row = None  # type: ignore[assignment]
+
+
+class PlanRevisionIntegrityError(RuntimeError):
+    """A published revision cannot be verified against its saved digest."""
+
+
+def _decode_plan_revision(revision_json: str) -> dict[str, Any]:
+    def parse_finite_number(value: str) -> float:
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError("Plan revisions must use finite numbers.")
+        return number
+
+    revision = json.loads(revision_json, parse_float=parse_finite_number, parse_constant=parse_finite_number)
+    if not isinstance(revision, dict):
+        raise TypeError("A plan revision must be a JSON object.")
+    return revision
 
 
 class ClaimLedger:
@@ -123,6 +142,11 @@ class ClaimLedger:
                         reason TEXT NOT NULL,
                         created_at TEXT NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS plan_revisions (
+                        digest TEXT PRIMARY KEY,
+                        revision_json TEXT NOT NULL,
+                        published_at_utc TEXT NOT NULL
+                    );
                     CREATE OR REPLACE FUNCTION ymir_prevent_claim_mutation() RETURNS trigger AS $$
                     BEGIN
                         RAISE EXCEPTION 'ClaimLedger is append-only: claims cannot be modified or deleted';
@@ -194,6 +218,11 @@ class ClaimLedger:
                         reason TEXT NOT NULL,
                         created_at TEXT NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS plan_revisions (
+                        digest TEXT PRIMARY KEY,
+                        revision_json TEXT NOT NULL,
+                        published_at_utc TEXT NOT NULL
+                    );
                     CREATE TRIGGER IF NOT EXISTS prevent_claim_update
                     BEFORE UPDATE ON claims
                     BEGIN
@@ -206,6 +235,51 @@ class ClaimLedger:
                     END;
                     """
                 )
+
+    def put_plan_revision(self, revision: dict[str, Any]) -> dict[str, Any]:
+        """Store a normalized revision by digest, preserving its first publication time."""
+        revision_json = canonical_json(revision)
+        if _decode_plan_revision(revision_json) != revision:
+            raise ValueError("Plan values must survive canonical serialization exactly. Use at most 10 decimal places.")
+        digest = sha256_of(revision_json.encode("utf-8"))
+        sql = """
+            INSERT INTO plan_revisions (digest, revision_json, published_at_utc)
+            VALUES (?, ?, ?)
+            ON CONFLICT (digest) DO NOTHING
+        """
+        with self._conn() as conn:
+            conn.execute(
+                self._p(sql),
+                (digest, revision_json, datetime.now(UTC).isoformat()),
+            )
+            record = self._read_plan_revision(conn, digest)
+        if record is None:
+            raise PlanRevisionIntegrityError("Stored plan revision could not be read.")
+        return record
+
+    def get_plan_revision(self, digest: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            return self._read_plan_revision(conn, digest)
+
+    def _read_plan_revision(self, conn: Any, digest: str) -> dict[str, Any] | None:
+        sql = "SELECT digest, revision_json, published_at_utc FROM plan_revisions WHERE digest = ?"
+        row = conn.execute(self._p(sql), (digest,)).fetchone()
+        if row is None:
+            return None
+        revision_json = row["revision_json"]
+        try:
+            if not isinstance(revision_json, str) or sha256_of(revision_json.encode("utf-8")) != digest:
+                raise ValueError("Plan revision digest mismatch.")
+            revision = _decode_plan_revision(revision_json)
+            if canonical_json(revision) != revision_json:
+                raise ValueError("Plan revision digest is unstable after decoding.")
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise PlanRevisionIntegrityError("The saved plan contents do not match this link.") from exc
+        return {
+            "digest": digest,
+            "revision": revision,
+            "published_at_utc": row["published_at_utc"],
+        }
 
     def record_run(self, result: PackRunResult) -> str:
         created_at = (
@@ -386,6 +460,26 @@ class ClaimLedger:
             d["calibrated"] = bool(d["calibrated"])
             out.append(d)
         return out
+
+    def get_calibrated_gap_for_pack(self, pack_id: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                self._p(
+                    """
+                    SELECT gap_id, pack_id, anchor_name, mae_pct, max_error_pct, rmse, calibrated, measured_at
+                    FROM reality_gaps
+                    WHERE pack_id = ? AND calibrated = 1
+                    ORDER BY mae_pct ASC
+                    LIMIT 1
+                    """
+                ),
+                (pack_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        d = dict(row)
+        d["calibrated"] = bool(d["calibrated"])
+        return d
 
     def log_audit_event(
         self, tier: str, pack_id: str, allowed: bool, category: str | None, reason: str, created_at: str
