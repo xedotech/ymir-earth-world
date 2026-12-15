@@ -19,7 +19,12 @@ import {
 } from "./cpuComputeGraphics";
 import { DistrictSoundscape } from "./spatialAudio";
 import { computeSolarDirectionENU } from "./solarEphemeris";
-import { computeBuildingFacadeDoorAnchor, detectRoadIntersections } from "./streetscapeHelpers";
+import {
+  computeBuildingFacadeDoorAnchor,
+  computeBuildingParapetSegments,
+  computeRoadCurbSegments,
+  detectRoadIntersections,
+} from "./streetscapeHelpers";
 
 export type BuildingInteriorLevel = "ground" | "sky";
 
@@ -689,13 +694,8 @@ export function createRealDistrictScene(
         }
 
         float fbmCloud(vec2 p) {
-          float sum = 0.0;
-          float amp = 0.55;
-          for (int i = 0; i < 3; i++) {
-            sum += amp * noise2D(p);
-            p = p * 2.07 + vec2(13.7, 7.3);
-            amp *= 0.48;
-          }
+          float sum = 0.65 * noise2D(p);
+          sum += 0.35 * noise2D(p * 2.15 + vec2(13.7, 7.3));
           return sum;
         }
 
@@ -750,6 +750,7 @@ export function createRealDistrictScene(
     })
   );
   const skyDome = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(560, 28, 20)), skyMat);
+  skyDome.renderOrder = 999;
   root.add(skyDome);
 
   // --- 3. Displaced Copernicus DEM Ground + Exact-Aligned ESRI World Imagery Context ---
@@ -1657,6 +1658,20 @@ export function createRealDistrictScene(
         addRoofPart(new THREE.BoxGeometry(barW, 0.06, barLen), hx - heliR * 0.28, crossY, hz, 0xdcb03c);
         addRoofPart(new THREE.BoxGeometry(barW, 0.06, barLen), hx + heliR * 0.28, crossY, hz, 0xdcb03c);
         addRoofPart(new THREE.BoxGeometry(heliR * 0.56, 0.06, barW), hx, crossY, hz, 0xdcb03c);
+      }
+      if (
+        totalH >= 9 &&
+        arch !== "waterfront_pier" &&
+        poly.length >= 3 &&
+        Math.hypot(b.center_m[0], b.center_m[1]) <= 220
+      ) {
+        const parapetSegs = computeBuildingParapetSegments(poly, 2.0);
+        for (const { cx, cz, len, yaw } of parapetSegs) {
+          const pBox = new THREE.BoxGeometry(0.36, 0.46, len);
+          pBox.rotateY(yaw);
+          pBox.translate(cx, roofTopY + 0.23, cz);
+          pushColoredGeo(roofCapGeos, pBox, 0x8c9298);
+        }
       }
 
       if (b.footprint_m2 >= 180 && arch !== "waterfront_pier" && poly.length >= 2) {
@@ -3720,6 +3735,11 @@ export function createRealDistrictScene(
 
   const tmpZ = new THREE.Color();
   const tmpH = new THREE.Color();
+  const cWaterDay = new THREE.Color(0x1b5c78);
+  const cWaterDusk = new THREE.Color(0x2c4760);
+  const cWaterRain = new THREE.Color(0x1e3f52);
+  const cWaterNight = new THREE.Color(0x0d2130);
+  const tmpWaterCol = new THREE.Color();
   const carPosWork = new THREE.Vector3();
   const pedPosWork = new THREE.Vector3();
   const allBuildings = twin.buildings || [];
@@ -4640,6 +4660,15 @@ export function createRealDistrictScene(
         const rotY = Math.atan2(anc.roadDirX, anc.roadDirZ);
         addTrafficSignalParts(targetBucket, px, py + 0.08, pz, rotY);
       }
+      const curbSegs = computeRoadCurbSegments(twin.roads_typed || [], 175, 12);
+      for (const { cx, cz, len, yaw } of curbSegs) {
+        const cy = sampleTerrainY(cx, cz);
+        if (cy < -0.25 || isWalkBlocked(cx, cz) || isNearStation(cx, cz)) continue;
+        const curb = new THREE.BoxGeometry(0.34, 0.15, len);
+        curb.rotateY(yaw);
+        curb.translate(cx, cy + 0.135, cz);
+        pushColoredGeo(targetBucket, curb, 0xc8c3b8);
+      }
       const sortedBuildings = [...allBuildings]
         .filter(
           (b) =>
@@ -5323,10 +5352,25 @@ export function createRealDistrictScene(
         ferryFlagMesh.rotation.y = Math.sin(t * 2.8) * 0.16;
       }
 
-      // Animate water normal drift & ferry boat cruise across SF Bay and mapped rivers/canals
+      // Animate wind-coupled water ripple advection, wave choppiness & time-of-day/weather color
       if (bayWaterMat) {
-        waterNormal.offset.set(t * 0.015, -t * 0.011);
-        bayWaterMat.color.setHex(nightFactor > 0.65 ? 0x0d2130 : activeWeather === "rain" ? 0x1e3f52 : 0x1b5c78);
+        const windNorm = THREE.MathUtils.clamp(windSpeedMs / 15.0, 0.15, 1.8);
+        waterNormal.offset.set(t * 0.012 * windNorm, -t * 0.009 * windNorm);
+        const waveScale = THREE.MathUtils.clamp(
+          0.42 + windNorm * 0.32 + (activeWeather === "rain" ? 0.22 : 0),
+          0.35,
+          1.15
+        );
+        bayWaterMat.normalScale.set(waveScale, waveScale);
+        bayWaterMat.roughness = THREE.MathUtils.clamp(
+          0.11 + windNorm * 0.06 + (activeWeather === "rain" ? 0.08 : 0),
+          0.10,
+          0.32
+        );
+        tmpWaterCol.copy(cWaterDay).lerp(cWaterDusk, twilight * 0.55);
+        if (activeWeather === "rain") tmpWaterCol.lerp(cWaterRain, 0.65);
+        tmpWaterCol.lerp(cWaterNight, nightFactor);
+        bayWaterMat.color.copy(tmpWaterCol);
       }
       if (ferryBoatGroup) {
         const fPhase = (t * 0.014) % 1;

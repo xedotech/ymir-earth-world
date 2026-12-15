@@ -149,3 +149,97 @@ export function detectRoadIntersections(
 
   return anchors;
 }
+
+export interface CurbSegment {
+  cx: number;
+  cz: number;
+  len: number;
+  yaw: number;
+}
+
+export interface ParapetEdgeSegment {
+  cx: number;
+  cz: number;
+  len: number;
+  yaw: number;
+}
+
+const CURB_ROAD_HIGHWAYS = new Set(["primary", "secondary", "tertiary", "trunk"]);
+
+/**
+ * Generate left and right raised curb segments along major vehicular roadways,
+ * subdivided into maxChunkLenM pieces so curbs follow underlying terrain elevations.
+ */
+export function computeRoadCurbSegments(
+  roads: RoadPolylineLike[],
+  maxRadiusM = 175,
+  maxChunkLenM = 12
+): CurbSegment[] {
+  const segments: CurbSegment[] = [];
+  if (!roads || roads.length === 0) return segments;
+
+  for (const rd of roads) {
+    if (!CURB_ROAD_HIGHWAYS.has(rd.highway) || rd.points_m.length < 2) continue;
+    const lateralOffset = rd.width_m * 0.5 + 0.18;
+
+    for (let i = 0; i < rd.points_m.length - 1; i++) {
+      const a = rd.points_m[i];
+      const b = rd.points_m[i + 1];
+      if (a.length < 2 || b.length < 2) continue;
+      const dx = b[0] - a[0];
+      const dz = b[1] - a[1];
+      const segLen = Math.hypot(dx, dz);
+      if (segLen < 5.0) continue;
+
+      const fx = dx / segLen;
+      const fz = dz / segLen;
+      const rx = -fz;
+      const rz = fx;
+      const yaw = Math.atan2(dx, dz);
+
+      const nChunks = Math.max(1, Math.ceil(segLen / maxChunkLenM));
+      const chunkLen = segLen / nChunks;
+      for (let ci = 0; ci < nChunks; ci++) {
+        const s = (ci + 0.5) * chunkLen;
+        for (const side of [-1, 1] as const) {
+          const cx = a[0] + fx * s + rx * lateralOffset * side;
+          const cz = a[1] + fz * s + rz * lateralOffset * side;
+          if (Math.hypot(cx, cz) <= maxRadiusM) {
+            segments.push({ cx, cz, len: chunkLen, yaw });
+          }
+        }
+      }
+    }
+  }
+
+  return segments;
+}
+
+/**
+ * Compute perimeter rooftop parapet coping segments along consecutive building footprint edges.
+ */
+export function computeBuildingParapetSegments(
+  polygon: ReadonlyArray<ReadonlyArray<number>>,
+  minEdgeLen = 2.0
+): ParapetEdgeSegment[] {
+  const segments: ParapetEdgeSegment[] = [];
+  if (!polygon || polygon.length < 3) return segments;
+
+  for (let i = 0; i < polygon.length; i++) {
+    const a = polygon[i];
+    const c = polygon[(i + 1) % polygon.length];
+    if (a.length < 2 || c.length < 2) continue;
+    const dx = c[0] - a[0];
+    const dz = c[1] - a[1];
+    const len = Math.hypot(dx, dz);
+    if (len < minEdgeLen) continue;
+    segments.push({
+      cx: (a[0] + c[0]) * 0.5,
+      cz: (a[1] + c[1]) * 0.5,
+      len,
+      yaw: Math.atan2(dx, dz),
+    });
+  }
+
+  return segments;
+}

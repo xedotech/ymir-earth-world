@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   computeBuildingFacadeDoorAnchor,
+  computeBuildingParapetSegments,
+  computeRoadCurbSegments,
   detectRoadIntersections,
 } from "../src/components/streetscapeHelpers.ts";
 
@@ -124,4 +126,75 @@ test("detectRoadIntersections enforces spacing deduplication and ignores isolate
   // Second crossing at x=20 is only 20 m from x=0 (< minSpacingM=42), and tertiary at (100,100) is isolated
   assert.equal(anchors.length, 1);
   assert.ok(Math.abs(anchors[0].x) < 1e-6);
+});
+
+test("computeRoadCurbSegments emits left/right curbs at width*0.5 + 0.18 split into <= maxChunkLenM chunks", () => {
+  const roads = [
+    {
+      highway: "primary",
+      width_m: 12,
+      points_m: [
+        [0, 0],
+        [0, 24],
+      ],
+    },
+  ];
+  const segs = computeRoadCurbSegments(roads, 175, 12);
+  // 24 m split into 2 chunks x 2 sides = 4 segments
+  assert.equal(segs.length, 4);
+  for (const s of segs) {
+    assert.ok(s.len <= 12.0 + 1e-9);
+    assert.ok(Math.abs(Math.abs(s.cx) - 6.18) < 1e-9, `Expected |cx|=6.18, got ${s.cx}`);
+  }
+});
+
+test("computeRoadCurbSegments ignores pedestrian paths and clips outside maxRadiusM", () => {
+  const roads = [
+    {
+      highway: "pedestrian",
+      width_m: 6,
+      points_m: [
+        [0, 0],
+        [0, 30],
+      ],
+    },
+    {
+      highway: "secondary",
+      width_m: 10,
+      points_m: [
+        [0, 200],
+        [0, 240],
+      ],
+    },
+  ];
+  const segs = computeRoadCurbSegments(roads, 175, 12);
+  assert.equal(segs.length, 0);
+});
+
+test("computeBuildingParapetSegments emits all 4 perimeter segments of a rectangle", () => {
+  const rect = [
+    [-10, -5],
+    [10, -5],
+    [10, 5],
+    [-10, 5],
+  ];
+  const segs = computeBuildingParapetSegments(rect, 2.0);
+  assert.equal(segs.length, 4);
+  assert.equal(segs[0].len, 20);
+  assert.ok(Math.abs(segs[0].cx - 0) < 1e-9 && Math.abs(segs[0].cz + 5) < 1e-9);
+  assert.equal(segs[1].len, 10);
+  assert.ok(Math.abs(segs[1].cx - 10) < 1e-9 && Math.abs(segs[1].cz - 0) < 1e-9);
+});
+
+test("computeBuildingParapetSegments filters out short chamfer/micro edges", () => {
+  const poly = [
+    [0, 0],
+    [10, 0],
+    [10.8, 0.8], // short 1.13 m bevel (< 2.0 m)
+    [10, 8],
+    [0, 8],
+  ];
+  const segs = computeBuildingParapetSegments(poly, 2.0);
+  assert.equal(segs.length, 4);
+  assert.ok(segs.every((s) => s.len >= 2.0));
 });
