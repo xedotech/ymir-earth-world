@@ -18,6 +18,7 @@ import {
   getCachedInteriorPbrSuite,
 } from "./cpuComputeGraphics";
 import { DistrictSoundscape } from "./spatialAudio";
+import { computeSolarDirectionENU } from "./solarEphemeris";
 
 export type BuildingInteriorLevel = "ground" | "sky";
 
@@ -3801,6 +3802,92 @@ export function createRealDistrictScene(
       deskZ
     );
 
+    // 1-DC Inhabited Architectural Interior Decor (Reception Monitor, Lounge Armchairs + Rug, Potted Ficus Trees & Transom Frame)
+    {
+      const lobbyDecorGeos: THREE.BufferGeometry[] = [];
+      const pushLobbyPart = (
+        raw: THREE.BufferGeometry,
+        x: number,
+        y: number,
+        z: number,
+        hex: number,
+        rotY = 0
+      ) => {
+        if (rotY !== 0) raw.rotateY(rotY);
+        raw.translate(x, y, z);
+        pushColoredGeo(lobbyDecorGeos, raw, hex);
+      };
+
+      // Desk reception monitor + aluminum stand
+      pushLobbyPart(new THREE.BoxGeometry(0.24, 0.03, 0.18), deskX, 0.815, deskZ, 0x8e99a4);
+      pushLobbyPart(new THREE.BoxGeometry(0.06, 0.16, 0.05), deskX, 0.90, deskZ - 0.04, 0x7c8792);
+      pushLobbyPart(new THREE.BoxGeometry(0.66, 0.38, 0.04), deskX, 1.06, deskZ - 0.02, 0x1e242b);
+      pushLobbyPart(new THREE.BoxGeometry(0.60, 0.32, 0.015), deskX, 1.06, deskZ + 0.005, 0x5db7cc);
+
+      // Lounge seating group positioned cleanly in central-right glazed waiting bay
+      const equipEstX = Math.max(1.25, halfW - 1.35);
+      const loungeX = Math.min(Math.max(1.2, equipEstX - 4.4), halfW * 0.26);
+      const loungeZ = Math.min(halfD - 1.35, Math.max(deskZ + 2.0, halfD * 0.64));
+      if (halfW >= 4.2 && halfD >= 4.0 && loungeZ + 0.95 < halfD) {
+        pushLobbyPart(new THREE.BoxGeometry(2.6, 0.02, 1.75), loungeX, 0.01, loungeZ, 0x363d45);
+        pushLobbyPart(new THREE.BoxGeometry(0.95, 0.05, 0.54), loungeX, 0.38, loungeZ, 0x5c3e28);
+        pushLobbyPart(new THREE.BoxGeometry(0.05, 0.36, 0.48), loungeX - 0.40, 0.18, loungeZ, 0x252d34);
+        pushLobbyPart(new THREE.BoxGeometry(0.05, 0.36, 0.48), loungeX + 0.40, 0.18, loungeZ, 0x252d34);
+
+        for (const side of [-1, 1]) {
+          const cxArm = loungeX + side * 0.95;
+          pushLobbyPart(new THREE.BoxGeometry(0.62, 0.18, 0.68), cxArm, 0.32, loungeZ, 0x9e6b43);
+          pushLobbyPart(new THREE.BoxGeometry(0.16, 0.52, 0.68), cxArm + side * 0.23, 0.58, loungeZ, 0x8c5e3a);
+          pushLobbyPart(new THREE.BoxGeometry(0.58, 0.24, 0.10), cxArm, 0.46, loungeZ - 0.30, 0x8c5e3a);
+          pushLobbyPart(new THREE.BoxGeometry(0.58, 0.24, 0.10), cxArm, 0.46, loungeZ + 0.30, 0x8c5e3a);
+          for (const lx of [-0.24, 0.24]) {
+            for (const lz of [-0.26, 0.26]) {
+              pushLobbyPart(new THREE.BoxGeometry(0.05, 0.24, 0.05), cxArm + lx, 0.12, loungeZ + lz, 0x262e34);
+            }
+          }
+        }
+      }
+
+      // Ceramic-potted indoor ficus trees flanking opposite corners near curtain-wall glazing
+      if (halfW >= 3.4) {
+        const treePlacements: Array<[number, number]> = [
+          [-halfW + 0.78, -halfD + 0.82],
+          [Math.min(equipEstX - 2.0, halfW * 0.56), halfD - 0.86],
+        ];
+        for (const [treeX, treeZ] of treePlacements) {
+          pushLobbyPart(new THREE.CylinderGeometry(0.32, 0.24, 0.56, 8), treeX, 0.28, treeZ, 0xd5d0c7);
+          pushLobbyPart(new THREE.CylinderGeometry(0.28, 0.28, 0.04, 8), treeX, 0.57, treeZ, 0x3a2d22);
+          pushLobbyPart(new THREE.CylinderGeometry(0.055, 0.075, 1.05, 6), treeX, 1.05, treeZ, 0x5a4332);
+          pushLobbyPart(new THREE.IcosahedronGeometry(0.42, 1), treeX, 1.72, treeZ, 0x3b6938);
+          pushLobbyPart(new THREE.IcosahedronGeometry(0.30, 1), treeX + 0.16, 1.56, treeZ + 0.12, 0x4c7c44);
+          pushLobbyPart(new THREE.IcosahedronGeometry(0.28, 1), treeX - 0.14, 1.88, treeZ - 0.10, 0x2f582d);
+        }
+      }
+
+      // Slim bronze-steel ground-level entrance transom & doorway mullions framing street glazing
+      if (isGround) {
+        const portalSpan = Math.min(span * 0.44, 3.6);
+        const portalHalf = portalSpan * 0.5;
+        for (const wz of [-halfD + 0.05, halfD - 0.05]) {
+          pushLobbyPart(new THREE.BoxGeometry(portalSpan, 0.10, 0.12), 0, 2.68, wz, 0x3a322c);
+          pushLobbyPart(new THREE.BoxGeometry(0.10, 2.68, 0.12), -portalHalf, 1.34, wz, 0x3a322c);
+          pushLobbyPart(new THREE.BoxGeometry(0.10, 2.68, 0.12), portalHalf, 1.34, wz, 0x3a322c);
+        }
+      }
+
+      if (lobbyDecorGeos.length > 0) {
+        const mergedDecorGeo = mergeGeometries(lobbyDecorGeos, false);
+        lobbyDecorGeos.forEach((g) => g.dispose());
+        const decorMat = new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          roughness: 0.62,
+          metalness: 0.12,
+          vertexColors: true,
+        });
+        addMesh(mergedDecorGeo, decorMat, 0, 0, 0);
+      }
+    }
+
     const wallNSGeo = new THREE.BoxGeometry(span, roomH, 0.08);
     const wallEWGeo = new THREE.BoxGeometry(0.08, roomH, halfD * 2);
     geos.push(wallNSGeo, wallEWGeo);
@@ -3984,8 +4071,14 @@ export function createRealDistrictScene(
       const len = Math.hypot(dx, dz) || 1;
       const outX = dx / len;
       const outZ = dz / len;
+      const minInX = cx - halfW + 0.9;
+      const maxInX = Math.max(minInX + 0.4, cx + halfW - Math.min(2.7, halfW * 0.56));
+      const minInZ = cz - halfD + 0.9;
+      const maxInZ = Math.max(minInZ + 0.4, cz + halfD - 0.9);
+      const spawnX = THREE.MathUtils.clamp(cx - outX * Math.min(halfW * 0.48, 2.5), minInX, maxInX);
+      const spawnZ = THREE.MathUtils.clamp(cz - outZ * Math.min(halfD * 0.48, 2.2), minInZ, maxInZ);
       return {
-        pos: new THREE.Vector3(cx - outX * Math.min(halfW * 0.34, 1.6), floorY + 1.77, cz - outZ * Math.min(halfD * 0.34, 1.5)),
+        pos: new THREE.Vector3(spawnX, floorY + 1.77, spawnZ),
         look: new THREE.Vector3(cx + outX * 26.0, floorY + 2.0, cz + outZ * 26.0),
         label,
         level,
@@ -4189,15 +4282,14 @@ export function createRealDistrictScene(
     return [prevX, prevZ];
   };
 
-  // SF Embarcadero Promenade Streetscape Furniture (Teak Benches + Evergreen Planters + Seawall Bollards in 1 DC)
-  if (isSF) {
-    const sfFurnitureGeos: THREE.BufferGeometry[] = [];
-    const rotSf = -0.939;
+  // Shared Streetscape Furniture Builders (1-DC Merged Batch in SF + Universal 1-DC Batch across All Global Cities)
+  {
     const isNearStation = (wx: number, wz: number): boolean =>
       (twin.inspectable_stations || []).some(
         (st) => Math.hypot(wx - st.pos_m[0], wz - st.pos_m[1]) < 4.5
       );
-    const pushPlaced = (
+    const pushPlacedToBucket = (
+      bucket: THREE.BufferGeometry[],
       raw: THREE.BufferGeometry,
       lx: number,
       ly: number,
@@ -4211,82 +4303,191 @@ export function createRealDistrictScene(
       raw.translate(lx, ly, lz);
       if (rotY !== 0) raw.rotateY(rotY);
       raw.translate(wx, wy, wz);
-      pushColoredGeo(sfFurnitureGeos, raw, hex);
+      pushColoredGeo(bucket, raw, hex);
+    };
+    const addStreetBenchParts = (
+      bucket: THREE.BufferGeometry[],
+      bx: number,
+      by: number,
+      bz: number,
+      rotY: number
+    ) => {
+      for (const legX of [-0.76, 0.76]) {
+        pushPlacedToBucket(bucket, new THREE.BoxGeometry(0.08, 0.44, 0.52), legX, 0.22, 0, bx, by, bz, rotY, 0x262e34);
+      }
+      pushPlacedToBucket(bucket, new THREE.BoxGeometry(1.9, 0.08, 0.52), 0, 0.46, 0, bx, by, bz, rotY, 0x9c6b42);
+      pushPlacedToBucket(bucket, new THREE.BoxGeometry(1.9, 0.42, 0.07), 0, 0.74, -0.22, bx, by, bz, rotY, 0x8c5e38);
+    };
+    const addPlanterBoxParts = (
+      bucket: THREE.BufferGeometry[],
+      px: number,
+      py: number,
+      pz: number,
+      rotY: number
+    ) => {
+      pushPlacedToBucket(bucket, new THREE.BoxGeometry(2.2, 0.68, 1.15), 0, 0.34, 0, px, py, pz, rotY, 0xb5b0a5);
+      pushPlacedToBucket(bucket, new THREE.BoxGeometry(2.0, 0.06, 0.96), 0, 0.69, 0, px, py, pz, rotY, 0x3d3025);
+      pushPlacedToBucket(bucket, new THREE.IcosahedronGeometry(0.46, 1), -0.55, 1.02, 0, px, py, pz, rotY, 0x3b6636);
+      pushPlacedToBucket(bucket, new THREE.IcosahedronGeometry(0.46, 1), 0, 1.12, 0.04, px, py, pz, rotY, 0x4a7841);
+      pushPlacedToBucket(bucket, new THREE.IcosahedronGeometry(0.46, 1), 0.55, 1.0, -0.02, px, py, pz, rotY, 0x2f562c);
     };
 
-    // 1. Teak & Cast-Iron Plaza Benches along Harry Bridges Plaza & Ferry Arcade outer flank
-    const benchCoords: Array<[number, number]> = [
-      ...[-46, -16, 18, 44, 70].map((s): [number, number] => [9.6 + s * 0.591, 13.8 + s * 0.807]),
-      ...[-68, -42, 42, 68, 94].map((s): [number, number] => [39.8 + s * 0.591, -8.3 + s * 0.807]),
-    ];
-    for (const [bx, bz] of benchCoords) {
-      if (isWalkBlocked(bx, bz) || isNearStation(bx, bz)) continue;
-      const by = sampleTerrainY(bx, bz) + 0.11;
-      for (const legX of [-0.76, 0.76]) {
-        pushPlaced(new THREE.BoxGeometry(0.08, 0.44, 0.52), legX, 0.22, 0, bx, by, bz, rotSf, 0x262e34);
+    if (isSF) {
+      const sfFurnitureGeos: THREE.BufferGeometry[] = [];
+      const rotSf = -0.939;
+
+      // 1. Teak & Cast-Iron Plaza Benches along Harry Bridges Plaza & Ferry Arcade outer flank
+      const benchCoords: Array<[number, number]> = [
+        ...[-46, -16, 18, 44, 70].map((s): [number, number] => [9.6 + s * 0.591, 13.8 + s * 0.807]),
+        ...[-68, -42, 42, 68, 94].map((s): [number, number] => [39.8 + s * 0.591, -8.3 + s * 0.807]),
+      ];
+      for (const [bx, bz] of benchCoords) {
+        if (isWalkBlocked(bx, bz) || isNearStation(bx, bz)) continue;
+        addStreetBenchParts(sfFurnitureGeos, bx, sampleTerrainY(bx, bz) + 0.11, bz, rotSf);
       }
-      pushPlaced(new THREE.BoxGeometry(1.9, 0.08, 0.52), 0, 0.46, 0, bx, by, bz, rotSf, 0x9c6b42);
-      pushPlaced(new THREE.BoxGeometry(1.9, 0.42, 0.07), 0, 0.74, -0.22, bx, by, bz, rotSf, 0x8c5e38);
-    }
 
-    // 2. Architectural Concrete & Evergreen Planter Boxes
-    const planterCoords: Array<[number, number]> = [
-      ...[-32, 4, 32, 58].map((s): [number, number] => [7.8 + s * 0.591, 15.2 + s * 0.807]),
-      ...[-55, 55].map((s): [number, number] => [41.2 + s * 0.591, -9.4 + s * 0.807]),
-    ];
-    for (const [px, pz] of planterCoords) {
-      if (isWalkBlocked(px, pz) || isNearStation(px, pz)) continue;
-      const py = sampleTerrainY(px, pz) + 0.11;
-      pushPlaced(new THREE.BoxGeometry(2.2, 0.68, 1.15), 0, 0.34, 0, px, py, pz, rotSf, 0xb5b0a5);
-      pushPlaced(new THREE.BoxGeometry(2.0, 0.06, 0.96), 0, 0.69, 0, px, py, pz, rotSf, 0x3d3025);
-      pushPlaced(new THREE.IcosahedronGeometry(0.46, 1), -0.55, 1.02, 0, px, py, pz, rotSf, 0x3b6636);
-      pushPlaced(new THREE.IcosahedronGeometry(0.46, 1), 0, 1.12, 0.04, px, py, pz, rotSf, 0x4a7841);
-      pushPlaced(new THREE.IcosahedronGeometry(0.46, 1), 0.55, 1.0, -0.02, px, py, pz, rotSf, 0x2f562c);
-    }
+      // 2. Architectural Concrete & Evergreen Planter Boxes
+      const planterCoords: Array<[number, number]> = [
+        ...[-32, 4, 32, 58].map((s): [number, number] => [7.8 + s * 0.591, 15.2 + s * 0.807]),
+        ...[-55, 55].map((s): [number, number] => [41.2 + s * 0.591, -9.4 + s * 0.807]),
+      ];
+      for (const [px, pz] of planterCoords) {
+        if (isWalkBlocked(px, pz) || isNearStation(px, pz)) continue;
+        addPlanterBoxParts(sfFurnitureGeos, px, sampleTerrainY(px, pz) + 0.11, pz, rotSf);
+      }
 
-    // 3. Herb Caen Way Seawall Bollards & Safety Rail
-    const bollardRuns: number[][] = [
-      [-132, -121, -110, -99],
-      [82, 93, 104, 115, 126, 137, 148],
-    ];
-    for (const run of bollardRuns) {
-      let prevPos: [number, number, number] | null = null;
-      for (const s of run) {
-        const bx = 74.0 + s * 0.591;
-        const bz = 8.2 + s * 0.807;
-        const ground = sampleTerrainY(bx, bz);
-        if (ground < -0.4 || isWalkBlocked(bx, bz)) {
-          prevPos = null;
-          continue;
+      // 3. Herb Caen Way Seawall Bollards & Safety Rail
+      const bollardRuns: number[][] = [
+        [-132, -121, -110, -99],
+        [82, 93, 104, 115, 126, 137, 148],
+      ];
+      for (const run of bollardRuns) {
+        let prevPos: [number, number, number] | null = null;
+        for (const s of run) {
+          const bx = 74.0 + s * 0.591;
+          const bz = 8.2 + s * 0.807;
+          const ground = sampleTerrainY(bx, bz);
+          if (ground < -0.4 || isWalkBlocked(bx, bz)) {
+            prevPos = null;
+            continue;
+          }
+          const by = ground + 0.11;
+          pushPlacedToBucket(sfFurnitureGeos, new THREE.CylinderGeometry(0.10, 0.15, 0.92, 7), 0, 0.46, 0, bx, by, bz, 0, 0x252d33);
+          pushPlacedToBucket(sfFurnitureGeos, new THREE.SphereGeometry(0.105, 7, 5), 0, 0.94, 0, bx, by, bz, 0, 0x3a464e);
+          if (prevPos) {
+            const dx = bx - prevPos[0];
+            const dz = bz - prevPos[2];
+            const segLen = Math.hypot(dx, dz);
+            if (segLen > 1.0 && segLen < 16.0) {
+              const rail = new THREE.BoxGeometry(0.055, 0.055, segLen);
+              rail.rotateY(Math.atan2(dx, dz));
+              rail.translate((bx + prevPos[0]) * 0.5, (by + prevPos[1]) * 0.5 + 0.72, (bz + prevPos[2]) * 0.5);
+              pushColoredGeo(sfFurnitureGeos, rail, 0x4b565e);
+            }
+          }
+          prevPos = [bx, by, bz];
         }
-        const by = ground + 0.11;
-        pushPlaced(new THREE.CylinderGeometry(0.10, 0.15, 0.92, 7), 0, 0.46, 0, bx, by, bz, 0, 0x252d33);
-        pushPlaced(new THREE.SphereGeometry(0.105, 7, 5), 0, 0.94, 0, bx, by, bz, 0, 0x3a464e);
-        if (prevPos) {
-          const dx = bx - prevPos[0];
-          const dz = bz - prevPos[2];
+      }
+
+      if (sfFurnitureGeos.length > 0) {
+        const mergedFurniture = trackGeo(mergeGeometries(sfFurnitureGeos, false));
+        sfFurnitureGeos.forEach((g) => g.dispose());
+        const furnitureMesh = new THREE.Mesh(
+          mergedFurniture,
+          trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72, metalness: 0.18, vertexColors: true }))
+        );
+        furnitureMesh.receiveShadow = true;
+        furnitureMesh.castShadow = false;
+        root.add(furnitureMesh);
+      }
+    } else {
+      // Universal 1-DC Global City Streetscape Batch (Sidewalk Benches + Evergreen Planters + Zebra Crosswalks)
+      const cityFurnitureGeos: THREE.BufferGeometry[] = [];
+      const placedProps: Array<[number, number]> = [];
+      const placedCrosswalks: Array<[number, number]> = [];
+      const streetTypes = new Set(["primary", "secondary", "tertiary", "trunk", "residential", "pedestrian"]);
+      const crosswalkTypes = new Set(["primary", "secondary", "tertiary"]);
+
+      for (const rd of twin.roads_typed || []) {
+        if (!streetTypes.has(rd.highway) || rd.points_m.length < 2) continue;
+        for (let i = 0; i < rd.points_m.length - 1; i++) {
+          const [x0, z0] = rd.points_m[i];
+          const [x1, z1] = rd.points_m[i + 1];
+          const dx = x1 - x0;
+          const dz = z1 - z0;
           const segLen = Math.hypot(dx, dz);
-          if (segLen > 1.0 && segLen < 16.0) {
-            const rail = new THREE.BoxGeometry(0.055, 0.055, segLen);
-            rail.rotateY(Math.atan2(dx, dz));
-            rail.translate((bx + prevPos[0]) * 0.5, (by + prevPos[1]) * 0.5 + 0.72, (bz + prevPos[2]) * 0.5);
-            pushColoredGeo(sfFurnitureGeos, rail, 0x4b565e);
+          if (segLen < 16) continue;
+
+          if (placedProps.length < 22) {
+            const side = (placedProps.length + i) % 2 === 0 ? 1 : -1;
+            const offset = rd.width_m * 0.5 + 1.45;
+            const fx = (x0 + x1) * 0.5 + (-dz / segLen) * offset * side;
+            const fz = (z0 + z1) * 0.5 + (dx / segLen) * offset * side;
+            const fy = sampleTerrainY(fx, fz);
+            if (
+              Math.hypot(fx, fz) <= 165 &&
+              fy >= -0.25 &&
+              !isWalkBlocked(fx, fz) &&
+              !isNearStation(fx, fz) &&
+              !placedProps.some(([px, pz]) => Math.hypot(px - fx, pz - fz) < 36)
+            ) {
+              const rotY = Math.atan2(dx, dz);
+              if (placedProps.length % 2 === 0) {
+                addStreetBenchParts(cityFurnitureGeos, fx, fy + 0.08, fz, rotY);
+              } else {
+                addPlanterBoxParts(cityFurnitureGeos, fx, fy + 0.08, fz, rotY);
+              }
+              placedProps.push([fx, fz]);
+            }
+          }
+
+          if (crosswalkTypes.has(rd.highway) && segLen >= 18 && placedCrosswalks.length < 12) {
+            const cx = x0 + dx * 0.25;
+            const cz = z0 + dz * 0.25;
+            const cy = sampleTerrainY(cx, cz);
+            if (
+              Math.hypot(cx, cz) <= 145 &&
+              cy >= -0.25 &&
+              !isWalkBlocked(cx, cz) &&
+              !placedCrosswalks.some(([px, pz]) => Math.hypot(px - cx, pz - cz) < 42)
+            ) {
+              const roadYaw = Math.atan2(dx, dz);
+              const nx = -dz / segLen;
+              const nz = dx / segLen;
+              const stripeSpan = Math.min(rd.width_m * 0.78, 8.0);
+              for (let sIdx = 0; sIdx < 5; sIdx++) {
+                const u = -0.5 + (sIdx + 0.5) / 5;
+                const lat = u * stripeSpan;
+                pushPlacedToBucket(
+                  cityFurnitureGeos,
+                  new THREE.BoxGeometry(0.55, 0.025, 3.2),
+                  0,
+                  0,
+                  0,
+                  cx + nx * lat,
+                  cy + 0.115,
+                  cz + nz * lat,
+                  roadYaw,
+                  0xf1f0ea
+                );
+              }
+              placedCrosswalks.push([cx, cz]);
+            }
           }
         }
-        prevPos = [bx, by, bz];
       }
-    }
 
-    if (sfFurnitureGeos.length > 0) {
-      const mergedFurniture = trackGeo(mergeGeometries(sfFurnitureGeos, false));
-      sfFurnitureGeos.forEach((g) => g.dispose());
-      const furnitureMesh = new THREE.Mesh(
-        mergedFurniture,
-        trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72, metalness: 0.18, vertexColors: true }))
-      );
-      furnitureMesh.receiveShadow = true;
-      furnitureMesh.castShadow = false;
-      root.add(furnitureMesh);
+      if (cityFurnitureGeos.length > 0) {
+        const mergedCityFurniture = trackGeo(mergeGeometries(cityFurnitureGeos, false));
+        cityFurnitureGeos.forEach((g) => g.dispose());
+        const cityFurnitureMesh = new THREE.Mesh(
+          mergedCityFurniture,
+          trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.74, metalness: 0.14, vertexColors: true }))
+        );
+        cityFurnitureMesh.receiveShadow = true;
+        cityFurnitureMesh.castShadow = false;
+        root.add(cityFurnitureMesh);
+      }
     }
   }
 
@@ -4667,21 +4868,21 @@ export function createRealDistrictScene(
       selectedStationId,
       renderer,
     }) => {
-      // 1. Dynamic Sun Elevation, Sky Shader, Fog & Night Window/Streetlight Glow
-      const sunAngle = ((sunHour - 6.0) / 12.0) * Math.PI;
-      const elev = Math.sin(sunAngle);
-      const daylight = THREE.MathUtils.clamp((elev + 0.14) / 1.14, 0, 1);
+      // 1. Dynamic Earth-Latitude Astronomical Sun Elevation, Sky Shader, Fog & Night Glow
+      const { east, up, south, noonMaxUp } = computeSolarDirectionENU(twin.lat ?? 37.7953, sunHour, 0);
+      const elev = up;
+      const daylight = THREE.MathUtils.clamp((elev + 0.14) / (noonMaxUp + 0.14), 0, 1);
       const nightFactor = 1.0 - daylight;
       const twilight = Math.exp(-Math.pow((elev - 0.05) / 0.24, 2));
       const activeWeather = weatherEnabled ? weather : "clear";
       const overcast = activeWeather === "rain" ? 0.85 : activeWeather === "fog" ? 0.72 : activeWeather === "dust" ? 0.45 : 0.0;
 
       const sunDist = 180;
-      const sunX = -Math.cos(sunAngle) * sunDist;
-      const sunY = Math.max(12, elev * sunDist + 16);
-      const sunZ = 65 + Math.sin(sunAngle) * 45;
+      const sunX = east * sunDist;
+      const sunY = Math.max(14, up * sunDist + 8);
+      const sunZ = south * sunDist;
       sunLight.position.set(sunX, sunY, sunZ);
-      skyUniforms.uSunDir.value.set(sunX, Math.max(-20, elev * sunDist), sunZ).normalize();
+      skyUniforms.uSunDir.value.set(east, up, south).normalize();
       skyUniforms.uNightFactor.value = nightFactor;
       skyUniforms.uOvercast.value = overcast;
 
