@@ -70,6 +70,7 @@ interface WorldViewport3DProps {
   onExitBuildingInterior?: () => void;
   onTriggerBuildingEquipment?: (kind: "pv" | "fea" | "hvac" | "elevator") => void;
   gpuQualityMode?: "auto" | "fast_igpu" | "full_pbr";
+  tideOffsetM?: number;
 }
 
 function latLonToVec3(lat: number, lon: number, radius: number): THREE.Vector3 {
@@ -430,6 +431,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
   onExitBuildingInterior,
   onTriggerBuildingEquipment,
   gpuQualityMode = "auto",
+  tideOffsetM = 0,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const customGroupRef = useRef<THREE.Group | null>(null);
@@ -474,6 +476,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     onExitBuildingInterior,
     onTriggerBuildingEquipment,
     gpuQualityMode,
+    tideOffsetM,
     siteTwin,
   });
   stateRef.current = {
@@ -507,6 +510,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     onExitBuildingInterior,
     onTriggerBuildingEquipment,
     gpuQualityMode,
+    tideOffsetM,
     siteTwin,
   };
 
@@ -742,6 +746,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       );
       districtRef.current = districtCtrl;
       districtCtrl.setAudioEnabled(Boolean(stateRef.current.audioEnabled));
+      districtCtrl.setTideOffsetM(stateRef.current.tideOffsetM ?? 0);
 
       // Disable the small generic lab weather cloud because realDistrictScene renders a camera-following 1:1 meter weather volume
       weatherPoints.visible = false;
@@ -1701,6 +1706,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         districtId: stateRef.current.siteTwin?.district_id ?? null,
         buildingCount: stateRef.current.siteTwin?.building_count ?? 0,
         roadCount: stateRef.current.siteTwin?.road_count ?? 0,
+        bayWaterY: districtCtrl ? districtCtrl.getBayWaterY() : null,
       }),
       setCameraPose: (px: number, py: number, pz: number, lx: number, ly: number, lz: number) => {
         // Place controls.target cleanly 3m along the exact look ray so OrbitControls never clamps camera position!
@@ -2081,6 +2087,11 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     dc.setShaderDetailMode(resolveLowGpuFastRef.current(gpuQualityMode));
     markShadowDirtyRef.current?.();
   }, [gpuQualityMode]);
+
+  // Sync live NOAA tidal elevation directly into SF Bay surface height without scene rebuild
+  useEffect(() => {
+    districtRef.current?.setTideOffsetM(tideOffsetM ?? 0);
+  }, [tideOffsetM, sceneRebuildKey]);
 
   // Smooth Drive Mode camera framing & step-out pose beside parked EV
   useEffect(() => {

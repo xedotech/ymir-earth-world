@@ -265,6 +265,8 @@ export const App: React.FC = () => {
     synthetic_preview: "Generated preview geometry",
   }[districtGeometry];
   const [siteLabel, setSiteLabel] = useState<string>("San Francisco — Embarcadero & Ferry Building");
+  const [tideOffsetM, setTideOffsetM] = useState<number>(0);
+  const handleTideLevelChange = useCallback((lvl: number | null) => setTideOffsetM(lvl ?? 0), []);
   const [coupledChains, setCoupledChains] = useState<CoupledChainMeta[]>([]);
   const [selectedChain, setSelectedChain] = useState<string>("atomic_to_grid_economics");
   const [coupledResult, setCoupledResult] = useState<CoupledRunResult | null>(null);
@@ -568,6 +570,7 @@ export const App: React.FC = () => {
     setDriveMode(false);
     setSelectedBuilding(null);
     setEnteredBuilding(null);
+    setTideOffsetM(0);
     setLeftTab("lab");
     runCurrentScene(nextScene, selectedLocId);
   };
@@ -581,6 +584,7 @@ export const App: React.FC = () => {
     setDriveMode(false);
     setSelectedBuilding(null);
     setEnteredBuilding(null);
+    setTideOffsetM(0);
     pendingBuildingEnterRef.current = null;
     setInspectedStation(null);
     setActiveResult(null);
@@ -1432,6 +1436,7 @@ export const App: React.FC = () => {
           enterBuildingRef={enterBuildingRef}
           onExitBuildingInterior={() => setEnteredBuilding(null)}
           gpuQualityMode={gpuQualityMode}
+          tideOffsetM={tideOffsetM}
           onTriggerBuildingEquipment={(kind) => {
             const target = enteredBuilding || selectedBuilding;
             if (!target) return;
@@ -2245,7 +2250,7 @@ export const App: React.FC = () => {
                           {siteTwin.district_id === "sf_embarcadero" && (
                             <>
                               <ShorelineElevationPanel />
-                              <CoastalTideReplayPanel />
+                              <CoastalTideReplayPanel onTideLevelChange={handleTideLevelChange} />
                             </>
                           )}
                           {perfMetrics?.audioSummary && (

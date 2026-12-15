@@ -59,12 +59,22 @@ function TideTrace({ replay, hour }: { replay: TideReplay; hour: number }) {
   return <canvas ref={canvas} width={580} height={128} aria-hidden="true" style={{ width: "100%", display: "block" }} />;
 }
 
-export function CoastalTideReplayPanel() {
+export function CoastalTideReplayPanel({
+  onTideLevelChange,
+}: {
+  onTideLevelChange?: (levelM: number | null) => void;
+} = {}) {
   const [result, setResult] = useState<PackRunResult | null>(null);
   const [hour, setHour] = useState(0);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState("");
   const replay = result?.series.tide_replay as TideReplay | undefined;
+  const onTideChangeRef = useRef(onTideLevelChange);
+  onTideChangeRef.current = onTideLevelChange;
+  useEffect(() => {
+    onTideChangeRef.current?.(replay ? replay.measured_m[hour] : null);
+  }, [replay, hour]);
+  useEffect(() => () => onTideChangeRef.current?.(null), []);
   const hourUtc = replay && new Date(Date.parse(`${replay.holdout_start_utc}T00:00:00Z`) +
     hour * replay.interval_hours * 3_600_000).toISOString().slice(0, 16).replace("T", " ") + " UTC";
 

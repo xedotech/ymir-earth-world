@@ -50,6 +50,8 @@ export interface DistrictSceneController {
   getActiveBuildingInteriorLevel: () => BuildingInteriorLevel | null;
   setShaderDetailMode: (lowGpuFast: boolean) => void;
   isLowGpuFastMode: () => boolean;
+  setTideOffsetM: (offsetM: number) => void;
+  getBayWaterY: () => number;
   exitBuildingInterior: () => { pos: THREE.Vector3; look: THREE.Vector3 } | null;
   getActiveBuildingInterior: () => BuildingFootprint | null;
   getDefaultWalkStart: () => { pos: THREE.Vector3; look: THREE.Vector3 };
@@ -788,6 +790,8 @@ export function createRealDistrictScene(
   const waterNormal = createWaterNormalTexture();
   textures.push(waterNormal);
   let bayWaterMat: THREE.MeshStandardMaterial | null = null;
+  let sfBayMesh: THREE.Mesh | null = null;
+  let sfTideOffsetM = 0;
   let ferryBoatGroup: THREE.Group | null = null;
   const nightEmissiveMats: Array<{ mat: THREE.MeshStandardMaterial; base: number; nightPeak: number }> = [];
 
@@ -888,9 +892,10 @@ export function createRealDistrictScene(
     bayGeo.rotateX(-Math.PI / 2);
     const bayMesh = new THREE.Mesh(bayGeo, bayWaterMat);
     // Align water edge along seawall diagonal
-    bayMesh.position.set(390, -1.55, -210);
+    bayMesh.position.set(390, -1.55 + sfTideOffsetM, -210);
     bayMesh.rotation.y = -0.939;
     bayMesh.receiveShadow = true;
+    sfBayMesh = bayMesh;
     root.add(bayMesh);
 
     // Real OSM Waterfront Piers (Pier 1, Ferry Building Gates C/D/E, Pier 14)
@@ -2452,22 +2457,68 @@ export function createRealDistrictScene(
   }
 
   if (deciduous.length > 0) {
-    const dTrunkGeo = trackGeo(new THREE.CylinderGeometry(0.18, 0.28, 4.2, 6));
-    dTrunkGeo.translate(0, 2.1, 0);
-    const dCrownGeo = trackGeo(new THREE.IcosahedronGeometry(2.8, 1));
-    dCrownGeo.scale(1.0, 0.82, 1.0);
-    dCrownGeo.translate(0, 5.8, 0);
+    const dTrunkParts: THREE.BufferGeometry[] = [];
+    const addTrunkLimb = (
+      rTop: number,
+      rBot: number,
+      h: number,
+      x: number,
+      y: number,
+      z: number,
+      hex: number,
+      rotZ = 0,
+      rotY = 0
+    ) => {
+      const g = new THREE.CylinderGeometry(rTop, rBot, h, 7);
+      if (rotZ !== 0) g.rotateZ(rotZ);
+      if (rotY !== 0) g.rotateY(rotY);
+      g.translate(x, y, z);
+      pushColoredGeo(dTrunkParts, g, hex);
+    };
+    addTrunkLimb(0.24, 0.38, 0.72, 0, 0.36, 0, 0xd8d0c6);
+    addTrunkLimb(0.16, 0.26, 3.6, 0, 2.15, 0, 0xffffff);
+    addTrunkLimb(0.06, 0.11, 1.75, -0.46, 4.15, 0.12, 0xebe3d8, 0.48, 0);
+    addTrunkLimb(0.06, 0.11, 1.65, 0.38, 4.05, 0.32, 0xe6ddd2, -0.46, 2.1);
+    addTrunkLimb(0.055, 0.10, 1.55, 0.14, 4.0, -0.44, 0xf2eae0, 0.44, 4.2);
+    const dTrunkGeo = trackGeo(mergeGeometries(dTrunkParts, false));
+    dTrunkParts.forEach((g) => g.dispose());
+
+    const dCrownParts: THREE.BufferGeometry[] = [];
+    const addCrownLobe = (
+      rad: number,
+      sx: number,
+      sy: number,
+      sz: number,
+      x: number,
+      y: number,
+      z: number,
+      hex: number
+    ) => {
+      const lobe = new THREE.IcosahedronGeometry(rad, 1);
+      lobe.scale(sx, sy, sz);
+      lobe.translate(x, y, z);
+      pushColoredGeo(dCrownParts, lobe, hex);
+    };
+    addCrownLobe(1.75, 1.12, 0.84, 1.05, 0, 6.45, 0, 0xffffff);
+    addCrownLobe(1.55, 1.05, 0.82, 1.0, -1.28, 5.45, 0.55, 0xeaf5e2);
+    addCrownLobe(1.50, 1.0, 0.80, 1.08, 1.22, 5.55, 0.62, 0xd4e8c9);
+    addCrownLobe(1.48, 1.08, 0.85, 0.96, 0.25, 5.35, -1.25, 0xf2f8e6);
+    addCrownLobe(1.42, 1.18, 0.65, 1.15, -0.32, 4.75, -0.18, 0xbfd7b4);
+    const dCrownGeo = trackGeo(mergeGeometries(dCrownParts, false));
+    dCrownParts.forEach((g) => g.dispose());
 
     const dTrunks = new THREE.InstancedMesh(
       dTrunkGeo,
-      trackMat(new THREE.MeshStandardMaterial({ color: 0x5c4c3e, roughness: 0.92 })),
+      trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, vertexColors: true })),
       deciduous.length
     );
     const dCrowns = new THREE.InstancedMesh(
       dCrownGeo,
-      trackMat(new THREE.MeshStandardMaterial({ color: 0x4b6c39, roughness: 0.84 })),
+      trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.84, vertexColors: true })),
       deciduous.length
     );
+    const barkPalette = [0x5c4c3e, 0x524234, 0x675647, 0x4b3d30];
+    const leafPalette = [0x466d37, 0x3b5e2e, 0x537a41, 0x3f653b, 0x5d8242];
     deciduous.forEach((tr, i) => {
       const y = sampleTerrainY(tr.x, tr.z);
       const sc = 0.85 + ((i * 13) % 6) * 0.06;
@@ -2477,7 +2528,11 @@ export function createRealDistrictScene(
       dummy.updateMatrix();
       dTrunks.setMatrixAt(i, dummy.matrix);
       dCrowns.setMatrixAt(i, dummy.matrix);
+      dTrunks.setColorAt(i, new THREE.Color(barkPalette[i % barkPalette.length]));
+      dCrowns.setColorAt(i, new THREE.Color(leafPalette[i % leafPalette.length]));
     });
+    if (dTrunks.instanceColor) dTrunks.instanceColor.needsUpdate = true;
+    if (dCrowns.instanceColor) dCrowns.instanceColor.needsUpdate = true;
     dTrunks.castShadow = true;
     dCrowns.castShadow = true;
     root.add(dTrunks, dCrowns);
@@ -2983,10 +3038,49 @@ export function createRealDistrictScene(
       [0xc75b17, 0xf5ebd2], // Classic Milan/SF Orange & Cream
       [0xb5342a, 0xf4ede0], // Classic Pacific Electric Red & Cream
     ];
-    const tLowGeo = trackGeo(new THREE.BoxGeometry(2.6, 1.55, 13.6));
-    tLowGeo.translate(0, 1.15, 0);
-    const tUpGeo = trackGeo(new THREE.BoxGeometry(2.5, 1.1, 12.8));
-    tUpGeo.translate(0, 2.45, 0);
+    const tLowParts: THREE.BufferGeometry[] = [];
+    const pushTramLowPart = (
+      raw: THREE.BufferGeometry,
+      x: number,
+      y: number,
+      z: number,
+      hex: number,
+      rotZ = 0
+    ) => {
+      if (rotZ !== 0) raw.rotateZ(rotZ);
+      raw.translate(x, y, z);
+      pushColoredGeo(tLowParts, raw, hex);
+    };
+    pushTramLowPart(new THREE.BoxGeometry(2.58, 1.38, 13.4), 0, 1.18, 0, 0xffffff);
+    pushTramLowPart(new THREE.BoxGeometry(2.62, 0.24, 0.32), 0, 0.56, 6.76, 0x252b31);
+    pushTramLowPart(new THREE.BoxGeometry(2.62, 0.24, 0.32), 0, 0.56, -6.76, 0x252b31);
+    pushTramLowPart(new THREE.BoxGeometry(2.22, 0.36, 11.4), 0, 0.34, 0, 0x1f242a);
+    for (const wz of [-4.45, -3.15, 3.15, 4.45]) {
+      pushTramLowPart(new THREE.CylinderGeometry(0.32, 0.32, 2.38, 10), 0, 0.32, wz, 0x2c333b, Math.PI / 2);
+    }
+    const tLowGeo = trackGeo(mergeGeometries(tLowParts, false));
+    tLowParts.forEach((g) => g.dispose());
+
+    const tUpParts: THREE.BufferGeometry[] = [];
+    const pushTramUpPart = (
+      raw: THREE.BufferGeometry,
+      x: number,
+      y: number,
+      z: number,
+      hex: number,
+      rotX = 0
+    ) => {
+      if (rotX !== 0) raw.rotateX(rotX);
+      raw.translate(x, y, z);
+      pushColoredGeo(tUpParts, raw, hex);
+    };
+    pushTramUpPart(new THREE.BoxGeometry(2.48, 0.96, 12.6), 0, 2.38, 0, 0xffffff);
+    pushTramUpPart(new THREE.BoxGeometry(2.26, 0.22, 12.1), 0, 2.94, 0, 0xe6e0d4);
+    pushTramUpPart(new THREE.BoxGeometry(1.05, 0.24, 4.6), 0, 3.16, -0.4, 0x636a70);
+    pushTramUpPart(new THREE.CylinderGeometry(0.032, 0.042, 4.2, 6), 0, 3.85, -2.55, 0x8c6d42, -0.42);
+    const tUpGeo = trackGeo(mergeGeometries(tUpParts, false));
+    tUpParts.forEach((g) => g.dispose());
+
     const tWinGeo = trackGeo(new THREE.BoxGeometry(2.56, 0.78, 11.4));
     tWinGeo.translate(0, 2.22, 0);
     const tCycGeo = trackGeo(new THREE.CircleGeometry(0.28, 12));
@@ -2994,12 +3088,12 @@ export function createRealDistrictScene(
 
     tramLowersInst = new THREE.InstancedMesh(
       tLowGeo,
-      trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.34, metalness: 0.32 })),
+      trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.34, metalness: 0.32, vertexColors: true })),
       tramLiveries.length
     );
     tramUppersInst = new THREE.InstancedMesh(
       tUpGeo,
-      trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.38 })),
+      trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.38, vertexColors: true })),
       tramLiveries.length
     );
     tramWindowsInst = new THREE.InstancedMesh(
@@ -3021,6 +3115,8 @@ export function createRealDistrictScene(
       tramUppersInst!.setColorAt(idx, new THREE.Color(roofCol));
       tramSpecs.push({ phase: idx / 3, dir: idx % 2 === 0 ? 1 : -1 });
     });
+    if (tramLowersInst.instanceColor) tramLowersInst.instanceColor.needsUpdate = true;
+    if (tramUppersInst.instanceColor) tramUppersInst.instanceColor.needsUpdate = true;
     tramLowersInst.frustumCulled = false;
     tramUppersInst.frustumCulled = false;
     tramWindowsInst.frustumCulled = false;
@@ -4608,6 +4704,15 @@ export function createRealDistrictScene(
 
     isLowGpuFastMode: () => lowGpuFastActive,
 
+    setTideOffsetM: (offsetM: number) => {
+      sfTideOffsetM = Number.isFinite(offsetM) ? THREE.MathUtils.clamp(offsetM, -2.0, 2.5) : 0;
+      if (sfBayMesh) {
+        sfBayMesh.position.y = -1.55 + sfTideOffsetM;
+      }
+    },
+
+    getBayWaterY: () => (sfBayMesh ? Number(sfBayMesh.position.y.toFixed(3)) : -1.55),
+
     pickInteriorEquipmentAtRay: (raycaster: THREE.Raycaster): "pv" | "fea" | "hvac" | "elevator" | null => {
       if (!activeBuildingInterior || activeBuildingInterior.equipClickables.length === 0) return null;
       const hits = raycaster.intersectObjects(
@@ -4972,7 +5077,7 @@ export function createRealDistrictScene(
       }
       if (ferryBoatGroup) {
         const fPhase = (t * 0.014) % 1;
-        ferryBoatGroup.position.set(220 + Math.sin(fPhase * Math.PI * 2) * 35, -1.52 + Math.sin(t * 1.4) * 0.09, -220 + fPhase * 420);
+        ferryBoatGroup.position.set(220 + Math.sin(fPhase * Math.PI * 2) * 35, -1.52 + sfTideOffsetM + Math.sin(t * 1.4) * 0.09, -220 + fPhase * 420);
         ferryBoatGroup.rotation.y = -Math.PI * 0.5 + Math.cos(fPhase * Math.PI * 2) * 0.15;
       }
 
