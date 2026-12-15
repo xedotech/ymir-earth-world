@@ -19,6 +19,7 @@ import {
 } from "./cpuComputeGraphics";
 import { DistrictSoundscape } from "./spatialAudio";
 import { computeSolarDirectionENU } from "./solarEphemeris";
+import { computeBuildingFacadeDoorAnchor, detectRoadIntersections } from "./streetscapeHelpers";
 
 export type BuildingInteriorLevel = "ground" | "sky";
 
@@ -645,6 +646,7 @@ export function createRealDistrictScene(
     uSunColor: { value: new THREE.Color(0xfff0cc) },
     uNightFactor: { value: 0.0 },
     uOvercast: { value: 0.0 },
+    uTime: { value: 0.0 },
   };
   const skyMat = trackMat(
     new THREE.ShaderMaterial({
@@ -666,7 +668,36 @@ export function createRealDistrictScene(
         uniform vec3 uSunColor;
         uniform float uNightFactor;
         uniform float uOvercast;
+        uniform float uTime;
         varying vec3 vWorldDir;
+
+        float hash21(vec2 p) {
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
+        }
+
+        float noise2D(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          float a = hash21(i);
+          float b = hash21(i + vec2(1.0, 0.0));
+          float c = hash21(i + vec2(0.0, 1.0));
+          float d = hash21(i + vec2(1.0, 1.0));
+          return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+        }
+
+        float fbmCloud(vec2 p) {
+          float sum = 0.0;
+          float amp = 0.55;
+          for (int i = 0; i < 3; i++) {
+            sum += amp * noise2D(p);
+            p = p * 2.07 + vec2(13.7, 7.3);
+            amp *= 0.48;
+          }
+          return sum;
+        }
 
         float hash31(vec3 p) {
           p = fract(p * 0.1031);
@@ -684,6 +715,24 @@ export function createRealDistrictScene(
           float disc = smoothstep(0.9985, 0.9996, sunDot) * 2.2 * (1.0 - uOvercast * 0.9) * (1.0 - uNightFactor);
           col += uSunColor * (halo + disc);
 
+          // Procedural wind-driven cumulus/stratus cloud deck (+0 DC)
+          float cloudAlpha = 0.0;
+          if (d.y > 0.03) {
+            vec2 cloudUv = d.xz / (d.y + 0.16) * 0.62 + vec2(uTime * 0.42, uTime * 0.16);
+            float cVal = fbmCloud(cloudUv);
+            vec2 sunOffsetDir = normalize(uSunDir.xz + vec2(0.0001));
+            float cSun = noise2D(cloudUv + sunOffsetDir * 0.14);
+            float cLow = mix(0.55, 0.27, uOvercast);
+            float cHigh = mix(0.80, 0.60, uOvercast);
+            float horizonFade = smoothstep(0.03, 0.22, d.y);
+            cloudAlpha = smoothstep(cLow, cHigh, cVal) * horizonFade * mix(0.76, 0.94, uOvercast);
+            float puffLight = clamp((cVal - cSun) * 1.65 + 0.62, 0.22, 1.0);
+            vec3 cloudLit = mix(vec3(0.95, 0.96, 0.98), uSunColor * 1.12, 0.26 + 0.44 * pow(sunDot, 3.0));
+            vec3 cloudShade = mix(uHorizon * 0.84, vec3(0.52, 0.58, 0.68), 0.42 + uOvercast * 0.35);
+            vec3 cloudCol = mix(cloudShade, cloudLit, puffLight) * mix(1.0, 0.12, uNightFactor);
+            col = mix(col, cloudCol, cloudAlpha);
+          }
+
           // Crisp pinpoint night stars in upper hemisphere
           if (uNightFactor > 0.15 && d.y > 0.08 && uOvercast < 0.7) {
             vec3 sp = d * 360.0;
@@ -691,7 +740,7 @@ export function createRealDistrictScene(
             vec3 f = fract(sp) - 0.5;
             float rnd = hash31(cell);
             if (rnd > 0.9968 && length(f) < 0.24) {
-              float starBright = smoothstep(0.9968, 0.9996, rnd) * uNightFactor * (1.0 - uOvercast) * smoothstep(0.08, 0.32, d.y);
+              float starBright = smoothstep(0.9968, 0.9996, rnd) * uNightFactor * (1.0 - uOvercast) * smoothstep(0.08, 0.32, d.y) * (1.0 - cloudAlpha * 0.9);
               col += vec3(0.88, 0.94, 1.0) * starBright * 1.15;
             }
           }
@@ -1112,9 +1161,58 @@ export function createRealDistrictScene(
     } else {
       const g = buildRoadRibbonGeometry(rd.points_m, hw, 0.08, sampleTerrainY, 7.0);
       if (g) roadGeos.push(normalizeForMerge(g));
-      if (rd.highway === "primary" || rd.highway === "secondary" || rd.highway === "tertiary") {
-        const m = buildRoadRibbonGeometry(rd.points_m, 0.15, 0.102, sampleTerrainY, 6.0);
-        if (m) laneMarkGeos.push(normalizeForMerge(m));
+      if (
+        rd.highway === "primary" ||
+        rd.highway === "secondary" ||
+        rd.highway === "tertiary" ||
+        rd.highway === "trunk"
+      ) {
+        const pushLaneStrip = (cx: number, cz: number, width: number, len: number, yaw: number, hex: number) => {
+          const box = new THREE.BoxGeometry(width, 0.02, len);
+          box.rotateY(yaw);
+          box.translate(cx, sampleTerrainY(cx, cz) + 0.105, cz);
+          pushColoredGeo(laneMarkGeos, box, hex);
+        };
+        for (let idx = 0; idx < rd.points_m.length - 1; idx++) {
+          const [x0, z0] = rd.points_m[idx];
+          const [x1, z1] = rd.points_m[idx + 1];
+          const dx = x1 - x0;
+          const dz = z1 - z0;
+          const segLen = Math.hypot(dx, dz);
+          if (segLen < 4.5) continue;
+          const fx = dx / segLen;
+          const fz = dz / segLen;
+          const rx = -fz;
+          const rz = fx;
+          const yaw = Math.atan2(dx, dz);
+
+          if ((rd.highway === "primary" || rd.highway === "trunk") && rd.width_m >= 8.5) {
+            const usableLen = segLen - 0.6;
+            const nChunks = Math.max(1, Math.ceil(usableLen / 10.0));
+            const chunkLen = usableLen / nChunks;
+            for (let ci = 0; ci < nChunks; ci++) {
+              const s = 0.3 + (ci + 0.5) * chunkLen;
+              const bx = x0 + fx * s;
+              const bz = z0 + fz * s;
+              pushLaneStrip(bx - rx * 0.16, bz - rz * 0.16, 0.13, chunkLen, yaw, 0xe6be4c);
+              pushLaneStrip(bx + rx * 0.16, bz + rz * 0.16, 0.13, chunkLen, yaw, 0xe6be4c);
+            }
+            if (rd.width_m >= 12.0) {
+              const laneOff = rd.width_m * 0.24;
+              for (let s = 2.0; s <= segLen - 2.0; s += 7.2) {
+                const bx = x0 + fx * s;
+                const bz = z0 + fz * s;
+                pushLaneStrip(bx - rx * laneOff, bz - rz * laneOff, 0.12, 3.0, yaw, 0xebeae4);
+                pushLaneStrip(bx + rx * laneOff, bz + rz * laneOff, 0.12, 3.0, yaw, 0xebeae4);
+              }
+            }
+          } else {
+            const centerHex = rd.highway === "tertiary" ? 0xebeae4 : 0xe6be4c;
+            for (let s = 2.0; s <= segLen - 2.0; s += 7.0) {
+              pushLaneStrip(x0 + fx * s, z0 + fz * s, 0.14, 3.2, yaw, centerHex);
+            }
+          }
+        }
       }
     }
   });
@@ -1162,7 +1260,7 @@ export function createRealDistrictScene(
     laneMarkGeos.forEach((g) => g.dispose());
     const markMesh = new THREE.Mesh(
       mergedMarks,
-      trackMat(new THREE.MeshStandardMaterial({ color: 0xe6d49c, roughness: 0.7 }))
+      trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72, vertexColors: true }))
     );
     markMesh.receiveShadow = true;
     root.add(markMesh);
@@ -4272,6 +4370,23 @@ export function createRealDistrictScene(
     const baseAng = Math.atan2(dz, dx);
     const poly = b.polygon_m || [];
 
+    if (poly.length >= 3) {
+      const facadeAnchor = computeBuildingFacadeDoorAnchor(poly, b.center_m, [sx, sz]);
+      if (facadeAnchor) {
+        const candX = facadeAnchor.x + facadeAnchor.nx * 4.4;
+        const candZ = facadeAnchor.z + facadeAnchor.nz * 4.4;
+        const candEdgeDist = minDistanceToPolygonEdges2D(candX, candZ, poly);
+        if (!isWalkBlocked(candX, candZ) && candEdgeDist <= 6.8) {
+          const candY = sampleTerrainY(candX, candZ);
+          const portalY = sampleTerrainY(facadeAnchor.x, facadeAnchor.z);
+          return {
+            pos: new THREE.Vector3(candX, candY + 1.77, candZ),
+            look: new THREE.Vector3(facadeAnchor.x, portalY + 2.0, facadeAnchor.z),
+          };
+        }
+      }
+    }
+
     let doorX: number | null = null;
     let doorZ: number | null = null;
     let fallbackClearX: number | null = null;
@@ -4472,6 +4587,94 @@ export function createRealDistrictScene(
       pushPlacedToBucket(bucket, new THREE.IcosahedronGeometry(0.46, 1), 0, 1.12, 0.04, px, py, pz, rotY, 0x4a7841);
       pushPlacedToBucket(bucket, new THREE.IcosahedronGeometry(0.46, 1), 0.55, 1.0, -0.02, px, py, pz, rotY, 0x2f562c);
     };
+    const addTrafficSignalParts = (
+      bucket: THREE.BufferGeometry[],
+      px: number,
+      py: number,
+      pz: number,
+      rotY: number
+    ) => {
+      pushPlacedToBucket(bucket, new THREE.CylinderGeometry(0.10, 0.13, 4.8, 8), 0, 2.40, 0, px, py, pz, rotY, 0x262d34);
+      const arm = new THREE.CylinderGeometry(0.065, 0.085, 3.2, 7);
+      arm.rotateZ(-Math.PI / 2);
+      pushPlacedToBucket(bucket, arm, 1.6, 4.65, 0, px, py, pz, rotY, 0x2d353d);
+      for (const armX of [1.75, 2.85]) {
+        pushPlacedToBucket(bucket, new THREE.BoxGeometry(0.32, 0.86, 0.24), armX, 4.30, 0, px, py, pz, rotY, 0x161a1e);
+        pushPlacedToBucket(bucket, new THREE.BoxGeometry(0.18, 0.18, 0.27), armX, 4.54, 0, px, py, pz, rotY, 0xe63939);
+        pushPlacedToBucket(bucket, new THREE.BoxGeometry(0.18, 0.18, 0.27), armX, 4.30, 0, px, py, pz, rotY, 0xebb328);
+        pushPlacedToBucket(bucket, new THREE.BoxGeometry(0.18, 0.18, 0.27), armX, 4.06, 0, px, py, pz, rotY, 0x2fd16b);
+      }
+      pushPlacedToBucket(bucket, new THREE.BoxGeometry(0.28, 0.34, 0.28), 0, 2.40, 0, px, py, pz, rotY, 0x1b2229);
+      pushPlacedToBucket(bucket, new THREE.BoxGeometry(0.18, 0.14, 0.30), 0, 2.40, 0, px, py, pz, rotY, 0xebb328);
+    };
+    const addBuildingEntranceCanopyParts = (
+      bucket: THREE.BufferGeometry[],
+      cx: number,
+      cy: number,
+      cz: number,
+      rotY: number
+    ) => {
+      pushPlacedToBucket(bucket, new THREE.BoxGeometry(3.2, 3.15, 0.14), 0, 1.575, 0.05, cx, cy, cz, rotY, 0x1b2229);
+      pushPlacedToBucket(bucket, new THREE.BoxGeometry(2.76, 2.74, 0.06), 0, 1.46, 0.15, cx, cy, cz, rotY, 0xdfba7a);
+      pushPlacedToBucket(bucket, new THREE.BoxGeometry(0.08, 2.76, 0.08), 0, 1.46, 0.19, cx, cy, cz, rotY, 0x1f2730);
+      pushPlacedToBucket(bucket, new THREE.BoxGeometry(2.84, 0.08, 0.08), 0, 2.24, 0.19, cx, cy, cz, rotY, 0x1f2730);
+      for (const sx of [-0.68, 0.68]) {
+        pushPlacedToBucket(bucket, new THREE.BoxGeometry(0.85, 0.055, 0.06), sx, 1.06, 0.24, cx, cy, cz, rotY, 0xcbd2d8);
+      }
+      pushPlacedToBucket(bucket, new THREE.BoxGeometry(4.0, 0.22, 1.85), 0, 3.28, 0.96, cx, cy, cz, rotY, 0x2e3740);
+      pushPlacedToBucket(bucket, new THREE.BoxGeometry(4.04, 0.08, 0.06), 0, 3.30, 1.88, cx, cy, cz, rotY, 0x9aa6b2);
+      for (const sx of [-1.62, 1.62]) {
+        const rod = new THREE.BoxGeometry(0.05, 1.82, 0.05);
+        rod.rotateX(-1.053);
+        pushPlacedToBucket(bucket, rod, sx, 3.80, 0.93, cx, cy, cz, rotY, 0x46515c);
+      }
+    };
+    const populateSharedUrbanCanopiesAndSignals = (targetBucket: THREE.BufferGeometry[]) => {
+      const interAnchors = detectRoadIntersections(twin.roads_typed || [], 42, 14, 165);
+      for (const anc of interAnchors) {
+        const curbDist = anc.roadWidthM * 0.5 + 0.85;
+        const px = anc.x + -anc.roadDirZ * curbDist;
+        const pz = anc.z + anc.roadDirX * curbDist;
+        const py = sampleTerrainY(px, pz);
+        if (py < -0.25 || isWalkBlocked(px, pz) || isNearStation(px, pz)) continue;
+        const rotY = Math.atan2(anc.roadDirX, anc.roadDirZ);
+        addTrafficSignalParts(targetBucket, px, py + 0.08, pz, rotY);
+      }
+      const sortedBuildings = [...allBuildings]
+        .filter(
+          (b) =>
+            (b.polygon_m?.length || 0) >= 3 &&
+            b.footprint_m2 >= 180 &&
+            b.height_m >= 9 &&
+            b.archetype !== "ferry_tower" &&
+            !(isSF && b.id === "osm_24212650") &&
+            Math.hypot(b.center_m[0], b.center_m[1]) <= 180
+        )
+        .sort(
+          (a, b) =>
+            Math.hypot(a.center_m[0], a.center_m[1]) - Math.hypot(b.center_m[0], b.center_m[1])
+        );
+      let canopyCount = 0;
+      for (const b of sortedBuildings) {
+        if (canopyCount >= 24) break;
+        const [sx, sz] = findNearestStreetPoint(b.center_m[0], b.center_m[1]);
+        const anchor = computeBuildingFacadeDoorAnchor(b.polygon_m, b.center_m, [sx, sz]);
+        if (!anchor) continue;
+        if (
+          isWalkBlocked(anchor.x + anchor.nx * 2.0, anchor.z + anchor.nz * 2.0) ||
+          isNearStation(anchor.x + anchor.nx * 1.5, anchor.z + anchor.nz * 1.5)
+        ) {
+          continue;
+        }
+        const groundPortalY = Math.max(
+          sampleTerrainY(anchor.x, anchor.z),
+          sampleTerrainY(anchor.x + anchor.nx * 1.2, anchor.z + anchor.nz * 1.2)
+        );
+        if (groundPortalY < -0.25) continue;
+        addBuildingEntranceCanopyParts(targetBucket, anchor.x, groundPortalY + 0.04, anchor.z, anchor.yaw);
+        canopyCount += 1;
+      }
+    };
 
     if (isSF) {
       const sfFurnitureGeos: THREE.BufferGeometry[] = [];
@@ -4529,6 +4732,8 @@ export function createRealDistrictScene(
           prevPos = [bx, by, bz];
         }
       }
+
+      populateSharedUrbanCanopiesAndSignals(sfFurnitureGeos);
 
       if (sfFurnitureGeos.length > 0) {
         const mergedFurniture = trackGeo(mergeGeometries(sfFurnitureGeos, false));
@@ -4617,6 +4822,8 @@ export function createRealDistrictScene(
           }
         }
       }
+
+      populateSharedUrbanCanopiesAndSignals(cityFurnitureGeos);
 
       if (cityFurnitureGeos.length > 0) {
         const mergedCityFurniture = trackGeo(mergeGeometries(cityFurnitureGeos, false));
@@ -5035,6 +5242,7 @@ export function createRealDistrictScene(
       skyUniforms.uSunDir.value.set(east, up, south).normalize();
       skyUniforms.uNightFactor.value = nightFactor;
       skyUniforms.uOvercast.value = overcast;
+      skyUniforms.uTime.value = t * (0.010 + Math.min(18, windSpeedMs) * 0.0014);
 
       tmpZ.copy(cZenithNight).lerp(cZenithDay, daylight).lerp(cZenithDusk, twilight * 0.55).lerp(cZenithOvercast, overcast * daylight * 0.75);
       tmpH.copy(cHorizonNight).lerp(cHorizonDay, daylight).lerp(cHorizonDusk, twilight * 0.75);
