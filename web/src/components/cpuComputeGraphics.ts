@@ -216,13 +216,15 @@ export function bakeUrbanRadiosityVertexColors(
   geo: THREE.BufferGeometry,
   grid: OccluderGrid,
   sampleTerrainY: (x: number, z: number) => number,
-  worldTransform?: WorldBakeTransform
+  worldTransform?: WorldBakeTransform,
+  multiplyExisting = false
 ): { vertexCount: number; bakeMs: number } {
   const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
   const pos = geo.attributes.position;
   if (!pos) return { vertexCount: 0, bakeMs: 0 };
   if (!geo.attributes.normal) geo.computeVertexNormals();
   const norm = geo.attributes.normal;
+  const existingColor = multiplyExisting ? geo.attributes.color : undefined;
   const count = pos.count;
   const colors = new Float32Array(count * 3);
 
@@ -264,9 +266,15 @@ export function bakeUrbanRadiosityVertexColors(
     const gY = sampleTerrainY(wx, wz);
     const [r, g, b] = computeVertexRadiosityRgb(wx, wy, wz, nx, ny, nz, gY, grid, scratch);
     const idx = i * 3;
-    colors[idx] = r;
-    colors[idx + 1] = g;
-    colors[idx + 2] = b;
+    if (existingColor && i < existingColor.count) {
+      colors[idx] = r * existingColor.getX(i);
+      colors[idx + 1] = g * existingColor.getY(i);
+      colors[idx + 2] = b * existingColor.getZ(i);
+    } else {
+      colors[idx] = r;
+      colors[idx + 1] = g;
+      colors[idx + 2] = b;
+    }
   }
 
   geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));

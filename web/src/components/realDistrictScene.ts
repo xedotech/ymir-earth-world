@@ -1506,16 +1506,60 @@ export function createRealDistrictScene(
       pitchedRoofGeos.push(normalizeForMerge(pGeo));
       pGeo.dispose();
     } else if (arch !== "ferry_tower" && b.footprint_m2 > 140) {
-      // Rooftop mechanical penthouse / chiller housing + aligned monocrystalline solar PV array
+      // Multi-tone rooftop mechanical penthouse, twin HVAC chiller drums + grilles, helipad & solar PV array
       const capSpan = Math.min(14, Math.sqrt(b.footprint_m2) * 0.28);
-      const cap = new THREE.BoxGeometry(
-        capSpan,
-        Math.min(2.6, Math.max(1.0, totalH * 0.04)),
-        capSpan * 0.72
+      const pentH = Math.min(1.80, Math.max(0.95, totalH * 0.036));
+      const pentW = capSpan * 0.72;
+      const pentD = capSpan * 0.50;
+      const pentCx = -capSpan * 0.30;
+      const pentCz = -capSpan * 0.28;
+      const roofTopY = groundY + totalH;
+      const addRoofPart = (raw: THREE.BufferGeometry, dx: number, yCenter: number, dz: number, hex: number) => {
+        raw.translate(b.center_m[0] + dx, yCenter, b.center_m[1] + dz);
+        pushColoredGeo(roofCapGeos, raw, hex);
+      };
+      // Slate penthouse enclosure + recessed side louver intake grilles (top <= totalH + 1.80 m)
+      addRoofPart(new THREE.BoxGeometry(pentW, pentH, pentD), pentCx, roofTopY + pentH * 0.5, pentCz, 0x6f777f);
+      addRoofPart(
+        new THREE.BoxGeometry(pentW + 0.06, pentH * 0.40, pentD * 0.78),
+        pentCx,
+        roofTopY + pentH * 0.54,
+        pentCz,
+        0x21272e
       );
-      cap.translate(b.center_m[0] - capSpan * 0.25, groundY + totalH + 0.9, b.center_m[1] - capSpan * 0.2);
-      roofCapGeos.push(normalizeForMerge(cap));
-      cap.dispose();
+      // Twin brushed-steel cylindrical HVAC drums + dark top fan-intake grilles (top <= totalH + 2.34 m < 2.6 m Sky-Lobby floor)
+      const drumR = Math.min(0.92, Math.max(0.36, capSpan * 0.12));
+      const drumH = 0.46;
+      for (const side of [-1, 1] as const) {
+        const dx = pentCx + side * pentW * 0.24;
+        addRoofPart(
+          new THREE.CylinderGeometry(drumR, drumR, drumH, 10),
+          dx,
+          roofTopY + pentH + drumH * 0.5,
+          pentCz,
+          0x9aa4ae
+        );
+        addRoofPart(
+          new THREE.CylinderGeometry(drumR * 0.78, drumR * 0.78, 0.08, 10),
+          dx,
+          roofTopY + pentH + drumH + 0.04,
+          pentCz,
+          0x21272e
+        );
+      }
+      // Concrete rooftop helipad pad + crisp yellow H inlay on qualified high-rise towers
+      if (totalH >= 42 && b.footprint_m2 >= 450) {
+        const heliR = Math.min(4.6, Math.max(2.3, Math.sqrt(b.footprint_m2) * 0.10));
+        const hx = -capSpan * 0.34;
+        const hz = capSpan * 0.38;
+        addRoofPart(new THREE.CylinderGeometry(heliR, heliR * 1.04, 0.18, 12), hx, roofTopY + 0.09, hz, 0x5d646b);
+        const barW = heliR * 0.18;
+        const barLen = heliR * 0.96;
+        const crossY = roofTopY + 0.21;
+        addRoofPart(new THREE.BoxGeometry(barW, 0.06, barLen), hx - heliR * 0.28, crossY, hz, 0xdcb03c);
+        addRoofPart(new THREE.BoxGeometry(barW, 0.06, barLen), hx + heliR * 0.28, crossY, hz, 0xdcb03c);
+        addRoofPart(new THREE.BoxGeometry(heliR * 0.56, 0.06, barW), hx, crossY, hz, 0xdcb03c);
+      }
 
       if (b.footprint_m2 >= 180 && arch !== "waterfront_pier" && poly.length >= 2) {
         let bestLen = 0;
@@ -1586,14 +1630,15 @@ export function createRealDistrictScene(
   if (roofCapGeos.length > 0) {
     const mergedCaps = trackGeo(mergeGeometries(roofCapGeos, false));
     roofCapGeos.forEach((g) => g.dispose());
-    const bakeStat = bakeUrbanRadiosityVertexColors(mergedCaps, occluderGrid, sampleTerrainY);
+    const bakeStat = bakeUrbanRadiosityVertexColors(mergedCaps, occluderGrid, sampleTerrainY, undefined, true);
     cpuGiTotalVerts += bakeStat.vertexCount;
     cpuGiTotalMs += bakeStat.bakeMs;
     const capMesh = new THREE.Mesh(
       mergedCaps,
-      trackMat(new THREE.MeshStandardMaterial({ color: 0x7e8487, roughness: 0.78, metalness: 0.15, vertexColors: true }))
+      trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72, metalness: 0.18, vertexColors: true }))
     );
     capMesh.castShadow = true;
+    capMesh.receiveShadow = true;
     root.add(capMesh);
   }
 

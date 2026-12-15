@@ -31,3 +31,14 @@ export function computeSolarDirectionENU(
 
   return { east, up, south, noonMaxUp };
 }
+
+/**
+ * Compute continuous local mean solar hour in [0, 24) from site longitude and UTC timestamp.
+ */
+export function computeLocalSolarHour(lonDeg: number, utcDate: Date = new Date()): number {
+  const safeLon = Number.isFinite(lonDeg) ? lonDeg : -122.3942;
+  const utcHours =
+    utcDate.getUTCHours() + utcDate.getUTCMinutes() / 60 + utcDate.getUTCSeconds() / 3600;
+  const raw = utcHours + safeLon / 15.0;
+  return ((raw % 24) + 24) % 24;
+}

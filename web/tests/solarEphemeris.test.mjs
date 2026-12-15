@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { computeSolarDirectionENU } from "../src/components/solarEphemeris.ts";
+import { computeLocalSolarHour, computeSolarDirectionENU } from "../src/components/solarEphemeris.ts";
 
 test("solar direction vector is unit length across global latitudes and hours", () => {
   for (const lat of [-54.8, -33.8614, 0, 37.7953, 51.5033, 78.2]) {
@@ -43,4 +43,25 @@ test("equatorial solar noon places the sun overhead near zenith", () => {
   assert.ok(eq.up > 0.999999);
   assert.ok(Math.abs(eq.east) < 1e-9);
   assert.ok(Math.abs(eq.south) < 1e-9);
+});
+
+test("computeLocalSolarHour matches Greenwich UTC at prime meridian 0°", () => {
+  const hr = computeLocalSolarHour(0, new Date("2026-06-21T14:30:00Z"));
+  assert.ok(Math.abs(hr - 14.5) < 1e-9, `Expected 14.5 at 0°, got ${hr}`);
+});
+
+test("computeLocalSolarHour wraps west-longitude UTC dates cleanly into [0, 24)", () => {
+  // San Francisco (-122.3942° -> -8.15961333h) across UTC midnight wrap
+  const hr = computeLocalSolarHour(-122.3942, new Date("2026-06-21T03:00:00Z"));
+  const expected = 24 + 3 - 122.3942 / 15.0;
+  assert.ok(hr >= 0 && hr < 24);
+  assert.ok(Math.abs(hr - expected) < 1e-9, `Expected ${expected}, got ${hr}`);
+});
+
+test("computeLocalSolarHour wraps east-longitude UTC dates cleanly into [0, 24)", () => {
+  // Sydney (+151.2108° -> +10.08072h) wrapping past 24:00
+  const hr = computeLocalSolarHour(151.2108, new Date("2026-06-21T20:00:00Z"));
+  const expected = 20 + 151.2108 / 15.0 - 24;
+  assert.ok(hr >= 0 && hr < 24);
+  assert.ok(Math.abs(hr - expected) < 1e-9, `Expected ${expected}, got ${hr}`);
 });

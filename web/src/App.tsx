@@ -53,6 +53,7 @@ import {
   sanitizeTokenMessage,
 } from "./components/photorealisticHelpers";
 import { WorldViewport3D } from "./components/WorldViewport3D";
+import { computeLocalSolarHour } from "./components/solarEphemeris";
 import { SiteSourceEvidence } from "./components/SiteSourceEvidence";
 import { CoastalTideReplayPanel } from "./components/CoastalTideReplayPanel";
 import { ShorelineElevationPanel } from "./components/ShorelineElevationPanel";
@@ -3578,6 +3579,15 @@ export const App: React.FC = () => {
               <button className="pill-btn" style={{ padding: "2px 5px", fontSize: 9.5 }} onClick={() => setSunHour(13.5)} title="Midday">Day</button>
               <button className="pill-btn" style={{ padding: "2px 5px", fontSize: 9.5 }} onClick={() => setSunHour(18.0)} title="Golden Hour">Dusk</button>
               <button className="pill-btn" style={{ padding: "2px 5px", fontSize: 9.5 }} onClick={() => setSunHour(22.0)} title="Night Skyline">Night</button>
+              <button
+                data-testid="btn-live-sun"
+                className="pill-btn"
+                style={{ padding: "2px 5px", fontSize: 9.5 }}
+                onClick={() => setSunHour(computeLocalSolarHour(siteTwin?.lon ?? -122.3942))}
+                title="Live Real-World Local Solar Time (Longitude UTC Ephemeris)"
+              >
+                Live
+              </button>
             </div>
           </div>
 
