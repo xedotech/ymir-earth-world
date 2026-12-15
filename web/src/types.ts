@@ -376,6 +376,8 @@ export interface PerfMetrics {
   cpuComputeSummary?: string;
   walkProgressPct: number;
   nearbyStationId: string | null;
+  nearbyBuildingId?: string | null;
+  nearbyBuildingName?: string | null;
   interiorLabel?: string | null;
   vehicleTelemetry?: VehicleTelemetry | null;
 }

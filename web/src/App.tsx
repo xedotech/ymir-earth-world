@@ -1316,6 +1316,11 @@ export const App: React.FC = () => {
     return siteTwin.inspectable_stations.find((s) => s.id === perfMetrics.nearbyStationId) || null;
   }, [perfMetrics?.nearbyStationId, siteTwin?.inspectable_stations]);
 
+  const nearbyBuilding = useMemo(() => {
+    if (!perfMetrics?.nearbyBuildingId || !siteTwin?.buildings) return null;
+    return siteTwin.buildings.find((b) => b.id === perfMetrics.nearbyBuildingId) || null;
+  }, [perfMetrics?.nearbyBuildingId, siteTwin?.buildings]);
+
   const showEnergyWidgets = sceneId === "microgrid" && activeResult?.pack_id === "battery_electrochem";
   const showQuotePanel = leftTab === "quote" && quoteResult !== null;
   const energyBaseline = energyCamp?.baseline as Record<string, unknown> | undefined;
@@ -1420,6 +1425,10 @@ export const App: React.FC = () => {
           siteTwin={siteTwin}
           onPickGlobeCoords={handlePickGlobeCoords}
           onInspectBuilding={handleInspectBuilding}
+          onEnterNearbyBuilding={(b, level) => {
+            setSelectedBuilding(b);
+            handleEnterSelectedBuilding(b, level ?? "ground");
+          }}
           enterBuildingRef={enterBuildingRef}
           onExitBuildingInterior={() => setEnteredBuilding(null)}
           gpuQualityMode={gpuQualityMode}
@@ -1641,7 +1650,7 @@ export const App: React.FC = () => {
               : autoWalk
               ? `WALKTHROUGH ${perfMetrics?.walkProgressPct ?? 0}% · 1.65m EYE LEVEL · ${activeWeatherLabel.toUpperCase()} · ${sunClockText}`
               : walkMode
-              ? `EYE-LEVEL WALK (1.65m) · WASD MOVE · DRAG LOOK · [E] INSPECT · [V] DRIVE EV · [F] ORBIT`
+              ? `EYE-LEVEL WALK (1.65m) · WASD MOVE · DRAG LOOK · [G] ENTER BLDG · [E] INSPECT · [V] DRIVE EV · [F] ORBIT`
               : `ORBIT VIEW · WASD FLY · [F] EYE-LEVEL WALK · [V] DRIVE EV · CLICK BUILDINGS OR STATIONS`
             : walkMode
             ? `WALK MODE (1.65m EYE LEVEL) · DRAG TO LOOK · WASD TO WALK · PRESS F TO EXIT`
@@ -1903,6 +1912,36 @@ export const App: React.FC = () => {
               onClick={() => handleInspectStation(nearbyStation)}
             >
               Inspect
+            </button>
+          </div>
+        </div>
+      )}
+
+      {sceneId === "real_earth" && !isPhotorealisticCanvasActive && !inspectedStation && !enteredBuilding && !driveMode && nearbyBuilding && (
+        <div
+          className="station-prompt"
+          data-testid="building-door-prompt"
+          style={{
+            padding: "7px 12px",
+            borderColor: "rgba(212, 138, 40, 0.72)",
+            bottom: nearbyStation ? "192px" : "144px",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, fontSize: 11 }}>
+            <span className="font-mono">
+              Press <strong style={{ color: "var(--ymir-amber)" }}>[G]</strong> to Enter{" "}
+              <strong>{nearbyBuilding.name || `OSM ${nearbyBuilding.archetype || "Building"}`}</strong> · 1F Lobby
+            </span>
+            <button
+              className="pill-btn primary"
+              style={{ padding: "3px 8px", fontSize: 10.5 }}
+              data-testid="btn-door-enter-1f"
+              onClick={() => {
+                setSelectedBuilding(nearbyBuilding);
+                handleEnterSelectedBuilding(nearbyBuilding, "ground");
+              }}
+            >
+              Enter 1F [G]
             </button>
           </div>
         </div>

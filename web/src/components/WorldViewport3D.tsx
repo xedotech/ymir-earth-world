@@ -65,6 +65,7 @@ interface WorldViewport3DProps {
   siteTwin?: RealEarthSiteTwin | null;
   onPickGlobeCoords?: (lat: number, lon: number) => void;
   onInspectBuilding?: (building: BuildingFootprint) => void;
+  onEnterNearbyBuilding?: (building: BuildingFootprint, level?: BuildingInteriorLevel) => void;
   enterBuildingRef?: React.MutableRefObject<((b: BuildingFootprint | null, level?: BuildingInteriorLevel) => void) | null>;
   onExitBuildingInterior?: () => void;
   onTriggerBuildingEquipment?: (kind: "pv" | "fea" | "hvac" | "elevator") => void;
@@ -424,6 +425,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
   siteTwin = null,
   onPickGlobeCoords,
   onInspectBuilding,
+  onEnterNearbyBuilding,
   enterBuildingRef,
   onExitBuildingInterior,
   onTriggerBuildingEquipment,
@@ -468,6 +470,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     onStudioToast,
     onPickGlobeCoords,
     onInspectBuilding,
+    onEnterNearbyBuilding,
     onExitBuildingInterior,
     onTriggerBuildingEquipment,
     gpuQualityMode,
@@ -500,6 +503,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     onStudioToast,
     onPickGlobeCoords,
     onInspectBuilding,
+    onEnterNearbyBuilding,
     onExitBuildingInterior,
     onTriggerBuildingEquipment,
     gpuQualityMode,
@@ -1533,6 +1537,24 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         }
         return;
       }
+      if (
+        k === "g" &&
+        !e.repeat &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        districtCtrl &&
+        !stateRef.current.driveMode &&
+        !districtCtrl.getActiveBuildingInterior()
+      ) {
+        const nearB = districtCtrl.getNearestEnterableBuilding(camera.position, 8.5);
+        if (nearB) {
+          stateRef.current.onEnterNearbyBuilding?.(nearB, "ground");
+        } else {
+          stateRef.current.onStudioToast?.("Walk close to any building facade to enter its 1F Lobby with [G] (or click any building)");
+        }
+        return;
+      }
       keys.add(k);
     };
     const onKeyUp = (e: KeyboardEvent) => keys.delete(e.key.toLowerCase());
@@ -1654,6 +1676,8 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       cpuComputeSummary: "",
       walkProgressPct: 0,
       nearbyStationId: null,
+      nearbyBuildingId: null,
+      nearbyBuildingName: null,
       interiorLabel: null,
       vehicleTelemetry: null,
     };
@@ -1721,6 +1745,20 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         const dir = pose.look.clone().sub(pose.pos).normalize();
         controls.target.copy(pose.pos).addScaledVector(dir, 3.0);
         controls.maxDistance = 4.5;
+        controls.minDistance = 0.25;
+        controls.update();
+        return true;
+      },
+      moveToBuildingDoor: (buildingIdx = 0) => {
+        const list = stateRef.current.siteTwin?.buildings || [];
+        const b = list[buildingIdx];
+        if (!b || !districtCtrl) return false;
+        const pose = districtCtrl.getBuildingDoorPose(b);
+        if (!pose) return false;
+        camera.position.copy(pose.pos);
+        const dir = pose.look.clone().sub(pose.pos).normalize();
+        controls.target.copy(pose.pos).addScaledVector(dir, 3.0);
+        controls.maxDistance = 5.0;
         controls.minDistance = 0.25;
         controls.update();
         return true;
@@ -1975,6 +2013,8 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         const p1Ms = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.05))] || avgMs;
         const lastMs = frameTimesMs[frameTimesMs.length - 1] || avgMs;
         const nearSt = districtCtrl ? districtCtrl.getNearestStation(camera.position, 28.0) : null;
+        const nearBldg =
+          districtCtrl && !st.driveMode ? districtCtrl.getNearestEnterableBuilding(camera.position, 8.5) : null;
         latestMetrics = {
           fps: Math.round(1000 / Math.max(1, lastMs)),
           avgFps: Number((1000 / Math.max(1, avgMs)).toFixed(1)),
@@ -1987,6 +2027,8 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
           cpuComputeSummary: districtCtrl ? districtCtrl.getCpuComputeSummary() : "",
           walkProgressPct: Math.round(autoWalkProgress * 100),
           nearbyStationId: nearSt?.id ?? null,
+          nearbyBuildingId: nearBldg?.id ?? null,
+          nearbyBuildingName: nearBldg ? (nearBldg.name || `OSM ${nearBldg.archetype || "Building"}`) : null,
           interiorLabel: interiorLabelNow,
           vehicleTelemetry: latestDriveTel,
         };

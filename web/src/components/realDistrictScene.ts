@@ -56,6 +56,8 @@ export interface DistrictSceneController {
   getWaypointPose: (idx: number) => { pos: THREE.Vector3; look: THREE.Vector3; waypoint: WalkWaypoint } | null;
   getStationClickables: () => Array<{ mesh: THREE.Object3D; station: InspectableStation }>;
   getNearestStation: (pos: THREE.Vector3, maxDist?: number) => InspectableStation | null;
+  getNearestEnterableBuilding: (pos: THREE.Vector3, maxEdgeDist?: number) => BuildingFootprint | null;
+  getBuildingDoorPose: (b: BuildingFootprint) => { pos: THREE.Vector3; look: THREE.Vector3 } | null;
   getVehicleExitPose: () => { pos: THREE.Vector3; look: THREE.Vector3 };
   updateDriveVehicle: (params: {
     dt: number;
@@ -108,6 +110,22 @@ function normalizeForMerge(raw: THREE.BufferGeometry): THREE.BufferGeometry {
     }
   }
   return geo;
+}
+
+/** Normalize raw geometry first (stripping non-merged attrs), then assign uniform vertex colors for 1-DC merged batches. */
+function pushColoredGeo(bucket: THREE.BufferGeometry[], raw: THREE.BufferGeometry, hex: number): void {
+  const norm = normalizeForMerge(raw);
+  raw.dispose();
+  const count = norm.attributes.position.count;
+  const cols = new Float32Array(count * 3);
+  const c = new THREE.Color(hex);
+  for (let i = 0; i < count; i++) {
+    cols[i * 3] = c.r;
+    cols[i * 3 + 1] = c.g;
+    cols[i * 3 + 2] = c.b;
+  }
+  norm.setAttribute("color", new THREE.BufferAttribute(cols, 3));
+  bucket.push(norm);
 }
 
 /** Apply distortion-free world-meter UVs even on angled San Francisco diagonal walls. */
@@ -436,6 +454,26 @@ function pointInPolygon2D(x: number, z: number, poly: number[][]): boolean {
     }
   }
   return inside;
+}
+
+/** Minimum 2D Euclidean distance from point (x, z) to polygon boundary segments (0 if inside). */
+function minDistanceToPolygonEdges2D(x: number, z: number, poly: number[][]): number {
+  if (!poly || poly.length < 3) return Infinity;
+  if (pointInPolygon2D(x, z, poly)) return 0;
+  let bestDistSq = Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const [x0, z0] = poly[i];
+    const [x1, z1] = poly[(i + 1) % poly.length];
+    const vx = x1 - x0;
+    const vz = z1 - z0;
+    const lenSq = vx * vx + vz * vz;
+    const t = lenSq > 1e-6 ? THREE.MathUtils.clamp(((x - x0) * vx + (z - z0) * vz) / lenSq, 0, 1) : 0;
+    const px = x0 + vx * t;
+    const pz = z0 + vz * t;
+    const d2 = (x - px) * (x - px) + (z - pz) * (z - pz);
+    if (d2 < bestDistSq) bestDistSq = d2;
+  }
+  return Math.sqrt(bestDistSq);
 }
 
 /** Minimum inscribed perpendicular half-extent inside an OSM footprint polygon. */
@@ -922,6 +960,7 @@ export function createRealDistrictScene(
         metalness: 0.04,
       })
     );
+    registerPbrToggleMat(promMat, 0.84);
     const promMesh = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(340, 22)), promMat);
     promMesh.rotation.order = "YXZ";
     promMesh.rotation.y = -0.939;
@@ -2839,23 +2878,70 @@ export function createRealDistrictScene(
     }
   }
 
-  const carBodyGeo = trackGeo(new THREE.BoxGeometry(1.9, 0.95, 4.5));
-  carBodyGeo.translate(0, 0.72, 0);
-  const carCabinGeo = trackGeo(new THREE.BoxGeometry(1.66, 0.62, 2.35));
-  carCabinGeo.translate(0, 1.42, -0.15);
-  const headGeo = trackGeo(new THREE.BoxGeometry(1.5, 0.16, 0.12));
-  headGeo.translate(0, 0.72, 2.28);
-  const tailGeo = trackGeo(new THREE.BoxGeometry(1.5, 0.16, 0.12));
-  tailGeo.translate(0, 0.74, -2.28);
+  const carBodyParts: THREE.BufferGeometry[] = [];
+  const pushCarPart = (
+    raw: THREE.BufferGeometry,
+    x: number,
+    y: number,
+    z: number,
+    hex: number,
+    rotZ = 0
+  ) => {
+    if (rotZ !== 0) raw.rotateZ(rotZ);
+    raw.translate(x, y, z);
+    pushColoredGeo(carBodyParts, raw, hex);
+  };
+  // Painted chassis + upper hood/trunk deck tinted per-instance by carBodies.setColorAt
+  pushCarPart(new THREE.BoxGeometry(1.88, 0.56, 4.36), 0, 0.56, 0, 0xffffff);
+  pushCarPart(new THREE.BoxGeometry(1.78, 0.24, 4.02), 0, 0.90, 0.04, 0xf2f2f2);
+  // Charcoal bumpers & front grille (dark vertex colors stay deep charcoal under instanceColor multiply)
+  pushCarPart(new THREE.BoxGeometry(1.92, 0.22, 0.22), 0, 0.34, 2.18, 0x22262b);
+  pushCarPart(new THREE.BoxGeometry(1.92, 0.22, 0.22), 0, 0.34, -2.18, 0x22262b);
+  pushCarPart(new THREE.BoxGeometry(1.16, 0.24, 0.10), 0, 0.58, 2.19, 0x1b1f24);
+  // 4 Fitted Rubber Tires + Alloy Rims
+  for (const wx of [-0.925, 0.925]) {
+    for (const wz of [-1.35, 1.35]) {
+      pushCarPart(new THREE.CylinderGeometry(0.34, 0.34, 0.24, 10), wx, 0.34, wz, 0x1a1d21, Math.PI / 2);
+      pushCarPart(new THREE.CylinderGeometry(0.18, 0.18, 0.26, 8), wx, 0.34, wz, 0xb8c2cc, Math.PI / 2);
+    }
+  }
+  const carBodyGeo = trackGeo(mergeGeometries(carBodyParts, false));
+  carBodyParts.forEach((g) => g.dispose());
+
+  const carCabinParts: THREE.BufferGeometry[] = [];
+  const pushCabinPart = (raw: THREE.BufferGeometry, x: number, y: number, z: number, hex: number) => {
+    raw.translate(x, y, z);
+    pushColoredGeo(carCabinParts, raw, hex);
+  };
+  pushCabinPart(new THREE.BoxGeometry(1.64, 0.50, 2.28), 0, 1.24, -0.18, 0x1c2a35);
+  pushCabinPart(new THREE.BoxGeometry(1.56, 0.08, 2.02), 0, 1.52, -0.22, 0xd0d8e0);
+  pushCabinPart(new THREE.BoxGeometry(1.66, 0.08, 2.32), 0, 1.00, -0.18, 0x252d36);
+  const carCabinGeo = trackGeo(mergeGeometries(carCabinParts, false));
+  carCabinParts.forEach((g) => g.dispose());
+
+  const makeTwinLampGeo = (y: number, z: number): THREE.BufferGeometry => {
+    const lamps: THREE.BufferGeometry[] = [];
+    for (const lx of [-0.62, 0.62]) {
+      const box = new THREE.BoxGeometry(0.38, 0.14, 0.12);
+      box.translate(lx, y, z);
+      lamps.push(normalizeForMerge(box));
+      box.dispose();
+    }
+    const merged = trackGeo(mergeGeometries(lamps, false));
+    lamps.forEach((g) => g.dispose());
+    return merged;
+  };
+  const headGeo = makeTwinLampGeo(0.66, 2.21);
+  const tailGeo = makeTwinLampGeo(0.68, -2.21);
 
   const carBodies = new THREE.InstancedMesh(
     carBodyGeo,
-    trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.32, metalness: 0.48 })),
+    trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.32, metalness: 0.45, vertexColors: true })),
     carAgents.length
   );
   const carCabins = new THREE.InstancedMesh(
     carCabinGeo,
-    trackMat(new THREE.MeshStandardMaterial({ color: 0x1e2c36, roughness: 0.15, metalness: 0.72 })),
+    trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.16, metalness: 0.68, vertexColors: true })),
     carAgents.length
   );
   const headLightMat = trackMat(
@@ -2870,6 +2956,7 @@ export function createRealDistrictScene(
   const carHeads = new THREE.InstancedMesh(headGeo, headLightMat, carAgents.length);
   const carTails = new THREE.InstancedMesh(tailGeo, tailLightMat, carAgents.length);
   carAgents.forEach((a, i) => carBodies.setColorAt(i, new THREE.Color(a.color)));
+  if (carBodies.instanceColor) carBodies.instanceColor.needsUpdate = true;
   carBodies.castShadow = false;
   root.add(carBodies, carCabins, carHeads, carTails);
   instancedMeshes.push(carBodies, carCabins, carHeads, carTails);
@@ -3033,52 +3120,105 @@ export function createRealDistrictScene(
     });
   }
 
-  const pedTorsoGeo = trackGeo(new THREE.CylinderGeometry(0.19, 0.15, 0.72, 8));
-  pedTorsoGeo.translate(0, 1.15, 0);
-  const pedHeadGeo = trackGeo(new THREE.SphereGeometry(0.145, 10, 8));
-  pedHeadGeo.translate(0, 1.66, 0);
-  // Pivot leg cleanly at the HIP (local y=0) hanging downward to -0.78m!
-  const pedLegGeo = trackGeo(new THREE.CylinderGeometry(0.068, 0.056, 0.78, 6));
-  pedLegGeo.translate(0, -0.39, 0);
-  // Pivot arm cleanly at shoulder (local y=0) hanging downward to -0.56m!
-  const pedArmGeo = trackGeo(new THREE.CylinderGeometry(0.052, 0.044, 0.56, 6));
-  pedArmGeo.translate(0, -0.28, 0);
+  const pedTorsoParts: THREE.BufferGeometry[] = [];
+  const pushPedTorsoPart = (raw: THREE.BufferGeometry, x: number, y: number, z: number, hex: number) => {
+    raw.translate(x, y, z);
+    pushColoredGeo(pedTorsoParts, raw, hex);
+  };
+  pushPedTorsoPart(new THREE.CylinderGeometry(0.185, 0.145, 0.64, 8), 0, 1.15, 0, 0xffffff);
+  pushPedTorsoPart(new THREE.BoxGeometry(0.42, 0.13, 0.20), 0, 1.40, 0, 0xf2f2f2);
+  pushPedTorsoPart(new THREE.CylinderGeometry(0.155, 0.155, 0.07, 8), 0, 0.84, 0, 0x282b30);
+  pushPedTorsoPart(new THREE.CylinderGeometry(0.085, 0.10, 0.08, 7), 0, 1.47, 0.02, 0xdedbd4);
+  const pedTorsoGeo = trackGeo(mergeGeometries(pedTorsoParts, false));
+  pedTorsoParts.forEach((g) => g.dispose());
+
+  const pedHeadParts: THREE.BufferGeometry[] = [];
+  {
+    const neck = new THREE.CylinderGeometry(0.055, 0.065, 0.11, 7);
+    neck.translate(0, 1.52, 0);
+    pushColoredGeo(pedHeadParts, neck, 0xf2f2f2);
+
+    const cranium = new THREE.SphereGeometry(0.125, 10, 8);
+    cranium.scale(0.92, 1.06, 0.96);
+    cranium.translate(0, 1.66, 0);
+    pushColoredGeo(pedHeadParts, cranium, 0xffffff);
+
+    const hair = new THREE.SphereGeometry(0.132, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.56);
+    hair.scale(0.95, 1.02, 1.0);
+    hair.translate(0, 1.68, -0.015);
+    pushColoredGeo(pedHeadParts, hair, 0x26211e);
+  }
+  const pedHeadGeo = trackGeo(mergeGeometries(pedHeadParts, false));
+  pedHeadParts.forEach((g) => g.dispose());
+
+  // Pivot leg cleanly at the HIP (local y=0) hanging downward to -0.78m (trouser + shoe + sole trim)
+  const pedLegParts: THREE.BufferGeometry[] = [];
+  const pushPedLegPart = (raw: THREE.BufferGeometry, x: number, y: number, z: number, hex: number) => {
+    raw.translate(x, y, z);
+    pushColoredGeo(pedLegParts, raw, hex);
+  };
+  pushPedLegPart(new THREE.CylinderGeometry(0.070, 0.052, 0.69, 6), 0, -0.345, 0, 0xffffff);
+  pushPedLegPart(new THREE.BoxGeometry(0.10, 0.085, 0.22), 0, -0.735, 0.045, 0x26282c);
+  pushPedLegPart(new THREE.BoxGeometry(0.104, 0.025, 0.225), 0, -0.77, 0.045, 0xd4d6d8);
+  const pedLegGeo = trackGeo(mergeGeometries(pedLegParts, false));
+  pedLegParts.forEach((g) => g.dispose());
+
+  // Pivot arm cleanly at shoulder (local y=0) hanging downward to -0.56m (sleeve + hand)
+  const pedArmParts: THREE.BufferGeometry[] = [];
+  const pushPedArmPart = (raw: THREE.BufferGeometry, x: number, y: number, z: number, hex: number) => {
+    raw.translate(x, y, z);
+    pushColoredGeo(pedArmParts, raw, hex);
+  };
+  pushPedArmPart(new THREE.CylinderGeometry(0.056, 0.044, 0.46, 6), 0, -0.23, 0, 0xffffff);
+  pushPedArmPart(new THREE.SphereGeometry(0.042, 6, 6), 0, -0.50, 0.01, 0xd8b498);
+  const pedArmGeo = trackGeo(mergeGeometries(pedArmParts, false));
+  pedArmParts.forEach((g) => g.dispose());
 
   const pedTorsos = new THREE.InstancedMesh(
     pedTorsoGeo,
-    trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72 })),
+    trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72, vertexColors: true })),
     pedAgents.length
   );
   const pedHeads = new THREE.InstancedMesh(
     pedHeadGeo,
-    trackMat(new THREE.MeshStandardMaterial({ color: 0xd9b89c, roughness: 0.65 })),
+    trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.65, vertexColors: true })),
     pedAgents.length
   );
   const pedLegsL = new THREE.InstancedMesh(
     pedLegGeo,
-    trackMat(new THREE.MeshStandardMaterial({ color: 0x242930, roughness: 0.85 })),
+    trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, vertexColors: true })),
     pedAgents.length
   );
   const pedLegsR = new THREE.InstancedMesh(
     pedLegGeo,
-    trackMat(new THREE.MeshStandardMaterial({ color: 0x242930, roughness: 0.85 })),
+    trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, vertexColors: true })),
     pedAgents.length
   );
   const pedArmsL = new THREE.InstancedMesh(
     pedArmGeo,
-    trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72 })),
+    trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72, vertexColors: true })),
     pedAgents.length
   );
   const pedArmsR = new THREE.InstancedMesh(
     pedArmGeo,
-    trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72 })),
+    trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72, vertexColors: true })),
     pedAgents.length
   );
+  const skinPalette = [0xf1c7a6, 0xd8a37c, 0xb67a52, 0x8d5736, 0xe8b994, 0x6c4229];
+  const trouserPalette = [0x242b35, 0x323b48, 0x453d34, 0x1e2228, 0x3b4856];
   pedAgents.forEach((p, i) => {
     const coat = new THREE.Color(p.coatColor);
+    const skin = new THREE.Color(skinPalette[i % skinPalette.length]);
+    const trouser = new THREE.Color(trouserPalette[i % trouserPalette.length]);
     pedTorsos.setColorAt(i, coat);
+    pedHeads.setColorAt(i, skin);
+    pedLegsL.setColorAt(i, trouser);
+    pedLegsR.setColorAt(i, trouser);
     pedArmsL.setColorAt(i, coat);
     pedArmsR.setColorAt(i, coat);
+  });
+  [pedTorsos, pedHeads, pedLegsL, pedLegsR, pedArmsL, pedArmsR].forEach((im) => {
+    if (im.instanceColor) im.instanceColor.needsUpdate = true;
   });
   pedTorsos.castShadow = false;
   root.add(pedTorsos, pedHeads, pedLegsL, pedLegsR, pedArmsL, pedArmsR);
@@ -3860,15 +4000,113 @@ export function createRealDistrictScene(
     };
   };
 
+  const getNearestEnterableBuildingFn = (
+    pos: THREE.Vector3,
+    maxEdgeDist = 8.5
+  ): BuildingFootprint | null => {
+    if (activeBuildingInterior || isInsideBuilding(pos)) return null;
+    let best: BuildingFootprint | null = null;
+    let bestDist = maxEdgeDist;
+    for (const b of allBuildings) {
+      if (b.archetype === "ferry_tower" || b.archetype === "ferry_nave" || b.footprint_m2 < 35) continue;
+      const edgeDist =
+        b.polygon_m && b.polygon_m.length >= 3
+          ? minDistanceToPolygonEdges2D(pos.x, pos.z, b.polygon_m)
+          : Math.max(
+              0,
+              Math.hypot(pos.x - b.center_m[0], pos.z - b.center_m[1]) - Math.sqrt(b.footprint_m2) * 0.5
+            );
+      if (edgeDist <= bestDist) {
+        bestDist = edgeDist;
+        best = b;
+      }
+    }
+    return best;
+  };
+
+  const getBuildingDoorPoseFn = (
+    b: BuildingFootprint
+  ): { pos: THREE.Vector3; look: THREE.Vector3 } | null => {
+    const cx = b.center_m[0];
+    const cz = b.center_m[1];
+    const [sx, sz] = findNearestStreetPoint(cx, cz);
+    const dx = sx - cx;
+    const dz = sz - cz;
+    const len = Math.hypot(dx, dz) || 1;
+    const outX = dx / len;
+    const outZ = dz / len;
+    const baseAng = Math.atan2(dz, dx);
+    const poly = b.polygon_m || [];
+
+    let doorX: number | null = null;
+    let doorZ: number | null = null;
+    let fallbackClearX: number | null = null;
+    let fallbackClearZ: number | null = null;
+    for (let r = 2.0; r <= 75.0; r += 1.5) {
+      const px = cx + outX * r;
+      const pz = cz + outZ * r;
+      if (!isWalkBlocked(px, pz)) {
+        const edgeDist =
+          poly.length >= 3
+            ? minDistanceToPolygonEdges2D(px, pz, poly)
+            : Math.max(0, r - Math.sqrt(b.footprint_m2) * 0.5);
+        if (fallbackClearX === null && edgeDist <= 6.8) {
+          fallbackClearX = px;
+          fallbackClearZ = pz;
+        }
+        const clearWall = !isWalkBlocked(px - outX * 2.2, pz - outZ * 2.2);
+        const clearBehind = !isWalkBlocked(px + outX * 1.4, pz + outZ * 1.4);
+        if (edgeDist >= 2.2 && edgeDist <= 6.8 && clearWall && clearBehind) {
+          doorX = px;
+          doorZ = pz;
+          break;
+        }
+      }
+    }
+    if (doorX === null && fallbackClearX !== null && fallbackClearZ !== null) {
+      doorX = fallbackClearX;
+      doorZ = fallbackClearZ;
+    }
+    if (doorX === null || doorZ === null) {
+      const fallbackRadius = Math.max(4.5, Math.sqrt(Math.max(48, b.footprint_m2)) * 0.56);
+      for (let k = 0; k < 12; k++) {
+        const ang = baseAng + (k * Math.PI * 2) / 12;
+        const px = cx + Math.cos(ang) * fallbackRadius;
+        const pz = cz + Math.sin(ang) * fallbackRadius;
+        if (!isWalkBlocked(px, pz)) {
+          doorX = px;
+          doorZ = pz;
+          break;
+        }
+      }
+    }
+    if (doorX === null || doorZ === null) return null;
+    const ty = sampleTerrainY(doorX, doorZ);
+    const lookY = Math.max(ty + 2.4, sampleTerrainY(cx, cz) + Math.min(8.5, Math.max(3.6, b.height_m * 0.24)));
+    return {
+      pos: new THREE.Vector3(doorX, ty + 1.77, doorZ),
+      look: new THREE.Vector3(cx, lookY, cz),
+    };
+  };
+
   const exitBuildingInteriorFn = (): { pos: THREE.Vector3; look: THREE.Vector3 } | null => {
     if (!activeBuildingInterior) return null;
-    const { cx, cz, halfW, halfD } = activeBuildingInterior;
+    const { building, cx, cz, halfW, halfD } = activeBuildingInterior;
     disposeActiveBuildingInterior();
+    const doorPose = getBuildingDoorPoseFn(building);
+    if (doorPose) {
+      return {
+        pos: doorPose.pos,
+        look: new THREE.Vector3(cx, Math.max(doorPose.pos.y, sampleTerrainY(cx, cz) + 8.0), cz),
+      };
+    }
+    const [sx, sz] = findNearestStreetPoint(cx, cz);
+    const baseAng = Math.atan2(sz - cz, sx - cx);
     const radius = Math.max(halfW, halfD) + 5.0;
     let streetX = routeWps[0]?.pos_m[0] ?? cx;
     let streetZ = routeWps[0]?.pos_m[1] ?? cz;
     for (let k = 0; k < 12; k++) {
-      const ang = (k * Math.PI * 2) / 12;
+      const ang = baseAng + (k * Math.PI * 2) / 12;
       const px = cx + Math.cos(ang) * radius;
       const pz = cz + Math.sin(ang) * radius;
       if (!isWalkBlocked(px, pz)) {
@@ -3950,6 +4188,107 @@ export function createRealDistrictScene(
     if (!isWalkBlocked(prevX, clampedZ)) return [prevX, clampedZ];
     return [prevX, prevZ];
   };
+
+  // SF Embarcadero Promenade Streetscape Furniture (Teak Benches + Evergreen Planters + Seawall Bollards in 1 DC)
+  if (isSF) {
+    const sfFurnitureGeos: THREE.BufferGeometry[] = [];
+    const rotSf = -0.939;
+    const isNearStation = (wx: number, wz: number): boolean =>
+      (twin.inspectable_stations || []).some(
+        (st) => Math.hypot(wx - st.pos_m[0], wz - st.pos_m[1]) < 4.5
+      );
+    const pushPlaced = (
+      raw: THREE.BufferGeometry,
+      lx: number,
+      ly: number,
+      lz: number,
+      wx: number,
+      wy: number,
+      wz: number,
+      rotY: number,
+      hex: number
+    ) => {
+      raw.translate(lx, ly, lz);
+      if (rotY !== 0) raw.rotateY(rotY);
+      raw.translate(wx, wy, wz);
+      pushColoredGeo(sfFurnitureGeos, raw, hex);
+    };
+
+    // 1. Teak & Cast-Iron Plaza Benches along Harry Bridges Plaza & Ferry Arcade outer flank
+    const benchCoords: Array<[number, number]> = [
+      ...[-46, -16, 18, 44, 70].map((s): [number, number] => [9.6 + s * 0.591, 13.8 + s * 0.807]),
+      ...[-68, -42, 42, 68, 94].map((s): [number, number] => [39.8 + s * 0.591, -8.3 + s * 0.807]),
+    ];
+    for (const [bx, bz] of benchCoords) {
+      if (isWalkBlocked(bx, bz) || isNearStation(bx, bz)) continue;
+      const by = sampleTerrainY(bx, bz) + 0.11;
+      for (const legX of [-0.76, 0.76]) {
+        pushPlaced(new THREE.BoxGeometry(0.08, 0.44, 0.52), legX, 0.22, 0, bx, by, bz, rotSf, 0x262e34);
+      }
+      pushPlaced(new THREE.BoxGeometry(1.9, 0.08, 0.52), 0, 0.46, 0, bx, by, bz, rotSf, 0x9c6b42);
+      pushPlaced(new THREE.BoxGeometry(1.9, 0.42, 0.07), 0, 0.74, -0.22, bx, by, bz, rotSf, 0x8c5e38);
+    }
+
+    // 2. Architectural Concrete & Evergreen Planter Boxes
+    const planterCoords: Array<[number, number]> = [
+      ...[-32, 4, 32, 58].map((s): [number, number] => [7.8 + s * 0.591, 15.2 + s * 0.807]),
+      ...[-55, 55].map((s): [number, number] => [41.2 + s * 0.591, -9.4 + s * 0.807]),
+    ];
+    for (const [px, pz] of planterCoords) {
+      if (isWalkBlocked(px, pz) || isNearStation(px, pz)) continue;
+      const py = sampleTerrainY(px, pz) + 0.11;
+      pushPlaced(new THREE.BoxGeometry(2.2, 0.68, 1.15), 0, 0.34, 0, px, py, pz, rotSf, 0xb5b0a5);
+      pushPlaced(new THREE.BoxGeometry(2.0, 0.06, 0.96), 0, 0.69, 0, px, py, pz, rotSf, 0x3d3025);
+      pushPlaced(new THREE.IcosahedronGeometry(0.46, 1), -0.55, 1.02, 0, px, py, pz, rotSf, 0x3b6636);
+      pushPlaced(new THREE.IcosahedronGeometry(0.46, 1), 0, 1.12, 0.04, px, py, pz, rotSf, 0x4a7841);
+      pushPlaced(new THREE.IcosahedronGeometry(0.46, 1), 0.55, 1.0, -0.02, px, py, pz, rotSf, 0x2f562c);
+    }
+
+    // 3. Herb Caen Way Seawall Bollards & Safety Rail
+    const bollardRuns: number[][] = [
+      [-132, -121, -110, -99],
+      [82, 93, 104, 115, 126, 137, 148],
+    ];
+    for (const run of bollardRuns) {
+      let prevPos: [number, number, number] | null = null;
+      for (const s of run) {
+        const bx = 74.0 + s * 0.591;
+        const bz = 8.2 + s * 0.807;
+        const ground = sampleTerrainY(bx, bz);
+        if (ground < -0.4 || isWalkBlocked(bx, bz)) {
+          prevPos = null;
+          continue;
+        }
+        const by = ground + 0.11;
+        pushPlaced(new THREE.CylinderGeometry(0.10, 0.15, 0.92, 7), 0, 0.46, 0, bx, by, bz, 0, 0x252d33);
+        pushPlaced(new THREE.SphereGeometry(0.105, 7, 5), 0, 0.94, 0, bx, by, bz, 0, 0x3a464e);
+        if (prevPos) {
+          const dx = bx - prevPos[0];
+          const dz = bz - prevPos[2];
+          const segLen = Math.hypot(dx, dz);
+          if (segLen > 1.0 && segLen < 16.0) {
+            const rail = new THREE.BoxGeometry(0.055, 0.055, segLen);
+            rail.rotateY(Math.atan2(dx, dz));
+            rail.translate((bx + prevPos[0]) * 0.5, (by + prevPos[1]) * 0.5 + 0.72, (bz + prevPos[2]) * 0.5);
+            pushColoredGeo(sfFurnitureGeos, rail, 0x4b565e);
+          }
+        }
+        prevPos = [bx, by, bz];
+      }
+    }
+
+    if (sfFurnitureGeos.length > 0) {
+      const mergedFurniture = trackGeo(mergeGeometries(sfFurnitureGeos, false));
+      sfFurnitureGeos.forEach((g) => g.dispose());
+      const furnitureMesh = new THREE.Mesh(
+        mergedFurniture,
+        trackMat(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72, metalness: 0.18, vertexColors: true }))
+      );
+      furnitureMesh.receiveShadow = true;
+      furnitureMesh.castShadow = false;
+      root.add(furnitureMesh);
+    }
+  }
 
   // Universal Instanced Urban Streetlamps spaced cleanly along mapped OSM roads across all cities
   {
@@ -4059,6 +4398,10 @@ export function createRealDistrictScene(
     getActiveBuildingInterior: () => activeBuildingInterior?.building ?? null,
 
     getActiveBuildingInteriorLevel: () => activeBuildingInterior?.level ?? null,
+
+    getNearestEnterableBuilding: getNearestEnterableBuildingFn,
+
+    getBuildingDoorPose: getBuildingDoorPoseFn,
 
     setShaderDetailMode: applyShaderDetailMode,
 
