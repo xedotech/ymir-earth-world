@@ -4,7 +4,9 @@ import {
   computeBuildingFacadeDoorAnchor,
   computeBuildingParapetSegments,
   computeRoadCurbSegments,
+  computeTerrainAnchoredFoundationDrop,
   detectRoadIntersections,
+  isExcludedFromGlbExport,
 } from "../src/components/streetscapeHelpers.ts";
 
 test("computeBuildingFacadeDoorAnchor returns street-facing outward normal for CCW polygon", () => {
@@ -197,4 +199,42 @@ test("computeBuildingParapetSegments filters out short chamfer/micro edges", () 
   const segs = computeBuildingParapetSegments(poly, 2.0);
   assert.equal(segs.length, 4);
   assert.ok(segs.every((s) => s.len >= 2.0));
+});
+
+test("computeTerrainAnchoredFoundationDrop returns minDrop on flat terrain", () => {
+  const poly = [
+    [-10, -10],
+    [10, -10],
+    [10, 10],
+    [-10, 10],
+  ];
+  const drop = computeTerrainAnchoredFoundationDrop(poly, 5.0, () => 5.0, 0.6, 3.5);
+  assert.ok(Math.abs(drop - 0.6) < 1e-9);
+});
+
+test("computeTerrainAnchoredFoundationDrop increases depth for downhill polygon corners", () => {
+  const poly = [
+    [-10, -10],
+    [10, -10],
+    [10, 10],
+    [-10, 10],
+  ];
+  const drop = computeTerrainAnchoredFoundationDrop(poly, 5.0, (x) => (x < 0 ? 3.2 : 5.2), 0.6, 3.5);
+  assert.ok(Math.abs(drop - 2.4) < 1e-9, `Expected 2.4 m foundation drop, got ${drop}`);
+});
+
+test("computeTerrainAnchoredFoundationDrop clamps extreme slope drop at maxDrop", () => {
+  const poly = [
+    [-20, -20],
+    [20, 20],
+  ];
+  const drop = computeTerrainAnchoredFoundationDrop(poly, 12.0, (x) => (x < 0 ? 1.0 : 12.0), 0.6, 3.5);
+  assert.ok(Math.abs(drop - 3.5) < 1e-9);
+});
+
+test("isExcludedFromGlbExport flags only skyDome/hitbox/weather helpers", () => {
+  assert.equal(isExcludedFromGlbExport({ excludeFromGlb: true }), true);
+  assert.equal(isExcludedFromGlbExport({ excludeFromGlb: false }), false);
+  assert.equal(isExcludedFromGlbExport({}), false);
+  assert.equal(isExcludedFromGlbExport(undefined), false);
 });

@@ -54,6 +54,8 @@ async function jsonReq<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  roofLayout: <T>(grid: object) =>
+    jsonReq<T>("/api/earth/roof-layout", { method: "POST", body: JSON.stringify(grid) }),
   bootstrap: () => jsonReq<BootstrapData>("/api/world/bootstrap"),
   location: (id: string, live = false) =>
     jsonReq<EarthLocation>(`/api/locations/${encodeURIComponent(id)}?live=${live}`),
@@ -69,6 +71,10 @@ export const api = {
     }),
   planRevision: (digest: string) =>
     jsonReq<PublishedPlanRevision>(`/api/microgrid/plan-revisions/${encodeURIComponent(digest)}`),
+  reviewMicrogridProof: (body: string) =>
+    jsonReq<{ source_bundle_sha256: string; source: PackRunResult }>("/api/microgrid/review-proof", {
+      method: "POST", body,
+    }),
   runEnergyCampaign: (spec: Record<string, unknown>) =>
     jsonReq<Record<string, unknown>>("/api/campaigns/energy", {
       method: "POST",

@@ -1,0 +1,40 @@
+.solar-panel {
+  margin-top: 10px;
+  color: var(--ymir-cream-dim);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.solar-panel :is(summary, a) { cursor: pointer; color: var(--ymir-cyan); }
+.solar-panel :is(legend, strong, caption, figcaption, time, dd, td) { color: var(--ymir-cream); }
+.solar-panel p { margin: 7px 0; }
+.solar-panel [role="alert"] { color: #ffad9a; }
+.solar-panel :is(fieldset, .solar-result) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 8px;
+  margin: 8px 0;
+  padding: 9px;
+  border: 1px solid var(--ymir-panel-border);
+  border-radius: 8px;
+}
+.solar-panel label { display: grid; min-width: 0; gap: 3px; }
+.solar-panel :is(input, select) { width: 100%; min-width: 0; font: inherit; }
+.solar-capacity { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(92px, 100%), 1fr)); gap: 7px; }
+.solar-panel .pill-btn { justify-content: center; white-space: normal; }
+.solar-panel :is(.solar-trace, .solar-result p, dl, dd) { margin: 0; }
+.solar-trace { background: #100b08; padding: 9px; border-radius: 5px; }
+.solar-trace svg { width: 100%; display: block; margin: 4px 0; }
+.solar-trace input[type="range"] { accent-color: var(--ymir-cyan); margin: 3px 0; }
+.solar-key, .solar-links, .solar-result dl div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 3px 8px;
+}
+.solar-key i { display: inline-block; width: 14px; border-top-width: 2px; margin: 0 4px 3px 0; }
+.solar-result table { width: 100%; table-layout: fixed; border-collapse: collapse; text-align: right; }
+.solar-result caption, .solar-result th:first-child { text-align: left; }
+.solar-result :is(th, td) { vertical-align: top; font-weight: 400; padding: 5px 2px; border-bottom: 1px solid var(--ymir-panel-border); }
+.solar-result code { font-size: inherit; }

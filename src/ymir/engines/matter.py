@@ -52,6 +52,19 @@ CONSTANTS: dict[str, PhysicalQuantity] = {
     ),
 }
 
+_REC_SHEET = "https://www.recgroup.com/sites/default/files/2025-01/Web_DS_REC_Alpha_Pure-R_EN.pdf#page=2"
+ROOF_MODULE = MaterialSpec(
+    material_id="rec420aa_pure_r",
+    name="REC420AA Pure-R",
+    category="photovoltaics",
+    source=_REC_SHEET,
+    properties={
+        "width": PhysicalQuantity(value=1118, unit="mm", uncertainty=2.5, source=_REC_SHEET),
+        "length": PhysicalQuantity(value=1730, unit="mm", uncertainty=2.5, source=_REC_SHEET),
+        "rated_power": PhysicalQuantity(value=420, unit="W", uncertainty=420 * 0.03, source=_REC_SHEET),
+    },
+)
+
 MATERIALS: dict[str, MaterialSpec] = {
     "lfp_cell": MaterialSpec(
         material_id="lfp_cell",

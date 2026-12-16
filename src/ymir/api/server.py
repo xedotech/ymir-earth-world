@@ -22,6 +22,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -63,6 +64,8 @@ from ymir.engines.quote_audit import (
     QuoteAuditSpec,
     run_quote_underwriting_audit,
 )
+from ymir.engines.roof_design import Grid as RoofGrid
+from ymir.engines.roof_design import preview as preview_roof
 from ymir.engines.scientist import (
     run_device_counterfactual_campaign,
     run_energy_counterfactual_campaign,
@@ -72,6 +75,7 @@ from ymir.kernel.gap import RealityGapMeter
 from ymir.kernel.ledger import ClaimLedger, PlanRevisionIntegrityError
 from ymir.kernel.runtime import ComputeFabric
 from ymir.kernel.spec import AccessTier, CalibrationStatus, WorldKind
+from ymir.kernel.tiers import screen_request
 from ymir.packs import PACK_REGISTRY, get_pack
 from ymir.packs.battery import NASA_B0005_ANCHOR, run_nasa_b0005_anchor_prediction
 from ymir.packs.cfd_navier_stokes_2d import GHIA_1982_RE100, run_ghia_1982_anchor_prediction
@@ -80,12 +84,14 @@ from ymir.packs.microgrid_plan_comparison import Plan
 from ymir.packs.molecular_quantum_chem import SZABO_OSTLUND_ANCHOR, run_szabo_ostlund_hf_anchor
 from ymir.packs.psychology_cognitive import RATCLIFF_DDM_ANCHOR, run_ratcliff_prospect_anchor
 from ymir.packs.structural_fea_2d import run_timoshenko_beam_anchor
+from ymir.proofpack import meter_receipt
 from ymir.proofpack.builder import (
     build_proof_pack_json,
     build_proof_pack_pdf,
     build_quote_underwriting_pdf,
     verify_proof_pack_bundle,
 )
+from ymir.proofpack.microgrid_review import MicrogridProofReviewError, review_microgrid_proof
 
 LEDGER = ClaimLedger("data/ymir_ledger.sqlite")
 AUTH = AuthManager("data/ymir_ledger.sqlite")
@@ -630,6 +636,7 @@ def bootstrap() -> dict[str, Any]:
         "agents": AGENTS,
         "standards": STANDARDS_LIBRARY,
         "materials_count": len(MATERIALS),
+        "meter_replay_enabled": screen_request("", meter_receipt.MeterDispatchReplayPack.pack_id).allowed,
         "constants_count": len(CONSTANTS),
         "claims_total": LEDGER.count_claims(),
         "database_backend": LEDGER.backend_name,
@@ -654,6 +661,39 @@ def fetch_location(
     if live:
         loc = enrich_location_live(loc)
     return loc.model_dump()
+
+
+@app.get("/api/microgrid/meter-sample")
+def meter_sample():
+    return meter_receipt.sample()
+
+
+@app.post("/api/microgrid/meter-replay")
+async def replay_meters(request: Request):
+    if (not is_localhost_request(request.client.host if request.client else None,
+                                  request.headers.get("host"), request.headers.get("x-forwarded-for"))
+            or request.headers.get("origin", str(request.base_url).rstrip("/")) != str(request.base_url).rstrip("/")
+            or "forwarded" in request.headers or "x-forwarded-for" in request.headers):
+        raise HTTPException(403, "Use a direct local Ymir workspace.")
+    tier = _enforce_rate_limit(request, AccessTier.T1_VERIFIED_PRO)
+    if not screen_request("", meter_receipt.MeterDispatchReplayPack.pack_id, tier).allowed:
+        raise HTTPException(403, "Meter replay requires owner approval in this workspace.")
+    if request.headers.get("content-type","").split(";")[0].strip() != "application/json":
+        raise HTTPException(415, "Expected JSON.")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > 2 * 1024 * 1024:
+            raise HTTPException(413, "Replay body exceeds 2 MiB.")
+        body.extend(chunk)
+    try:
+        result = await run_in_threadpool(meter_receipt.replay, body)
+    except PermissionError:
+        raise HTTPException(403, "Meter replay requires owner approval in this workspace.") from None
+    except (UnicodeError, OverflowError):
+        raise HTTPException(422, "Invalid file encoding or data range.") from None
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    return JSONResponse(result, headers={"Cache-Control":"no-store"})
 
 
 @app.post("/api/microgrid/plan-revisions", status_code=201)
@@ -701,6 +741,27 @@ def fetch_plan_revision(digest: str) -> dict[str, Any]:
     if record is None:
         raise HTTPException(status_code=404, detail="Plan revision not found.")
     return record
+
+
+@app.post("/api/microgrid/review-proof")
+async def review_microgrid_proof_route(request: Request) -> dict[str, Any]:
+    tier = _enforce_rate_limit(request, AccessTier.T1_VERIFIED_PRO)
+    max_bytes = 1024 * 1024
+    try:
+        declared_bytes = int(request.headers.get("content-length", "0"))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid content length.") from exc
+    if declared_bytes > max_bytes:
+        raise HTTPException(status_code=413, detail="The Proof Pack must be at most 1 MiB.")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > max_bytes:
+            raise HTTPException(status_code=413, detail="The Proof Pack must be at most 1 MiB.")
+        body.extend(chunk)
+    try:
+        return await run_in_threadpool(review_microgrid_proof, body, tier)
+    except MicrogridProofReviewError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.post("/api/packs/{pack_id}/run")
@@ -927,6 +988,17 @@ def earth_featured_districts() -> dict[str, Any]:
 @app.get("/api/earth/geocode")
 def earth_geocode(q: str = "") -> dict[str, Any]:
     return {"query": q, "results": geocode_place(q)}
+
+
+@app.post("/api/earth/roof-layout")
+def roof_layout(grid: RoofGrid, request: Request) -> dict[str, Any]:
+    tier = _enforce_rate_limit(request, AccessTier.T1_VERIFIED_PRO)
+    if not screen_request("", "energy_microgrid", tier).allowed:
+        raise HTTPException(403, "Roof design requires access to the energy model.")
+    try:
+        return preview_roof(grid)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
 
 
 @app.get("/api/earth/site-twin")

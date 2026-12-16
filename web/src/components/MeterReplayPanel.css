@@ -1,0 +1,15 @@
+.meter-replay { margin-top: 10px; overflow-wrap: anywhere; line-height: 1.5; }
+.meter-replay summary { cursor: pointer; color: var(--ymir-cyan); }
+.meter-replay-body, .meter-section, .meter-result, .meter-file { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; margin: 8px 0 0; min-width: 0; }
+.meter-section, .meter-result { border: 1px solid var(--ymir-panel-border); border-radius: 8px; padding: 9px; }
+.meter-section legend, .meter-result-heading strong { color: var(--ymir-cream); font-weight: 600; }
+.meter-replay :is(p,dl,dd,ul) { margin: 0; }
+.meter-file input { width: 100%; font: inherit; }
+.meter-attestation { display: flex; align-items: flex-start; gap: 5px; }
+.meter-actions, .meter-metrics div, .meter-result-heading, .meter-gates li { display: flex; gap: 4px 8px; flex-wrap: wrap; justify-content: space-between; align-items: center; }
+.meter-replay .pill-btn { white-space: normal; max-width: 100%; justify-content: center; }
+.meter-metrics div, .meter-gates li { border-bottom: 1px solid var(--ymir-panel-border); padding: 5px 0; }
+.meter-gates { list-style: none; padding: 0; }
+.meter-metrics dd, .meter-verification { color: var(--ymir-cyan); font-variant-numeric: tabular-nums; }
+.meter-error, .meter-result-heading span, .meter-gates li { color: var(--ymir-amber); }
+.meter-gates strong[data-pass=true] { color: var(--ymir-cyan); }

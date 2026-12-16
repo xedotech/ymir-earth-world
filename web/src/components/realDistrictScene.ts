@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { closedExtrusion } from "./closedExtrusion";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type {
   BuildingFootprint,
@@ -23,6 +24,7 @@ import {
   computeBuildingFacadeDoorAnchor,
   computeBuildingParapetSegments,
   computeRoadCurbSegments,
+  computeTerrainAnchoredFoundationDrop,
   detectRoadIntersections,
 } from "./streetscapeHelpers";
 
@@ -751,6 +753,7 @@ export function createRealDistrictScene(
   );
   const skyDome = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(560, 28, 20)), skyMat);
   skyDome.renderOrder = 999;
+  skyDome.userData.excludeFromGlb = true;
   root.add(skyDome);
 
   // --- 3. Displaced Copernicus DEM Ground + Exact-Aligned ESRI World Imagery Context ---
@@ -958,7 +961,7 @@ export function createRealDistrictScene(
         sh.lineTo(pier.polygon_m[i][0], -pier.polygon_m[i][1]);
       }
       sh.closePath();
-      const g = new THREE.ExtrudeGeometry(sh, { depth: 1.85, bevelEnabled: false });
+      const g = closedExtrusion(sh,1.85);
       g.rotateX(-Math.PI / 2);
       g.translate(0, -1.65, 0);
       applyWorldWallUVs(g, 8, 4, -1.65);
@@ -1484,6 +1487,8 @@ export function createRealDistrictScene(
   const bucketGeos: Record<string, THREE.BufferGeometry[]> = {};
   const storefrontGeos: THREE.BufferGeometry[] = [];
   const roofCapGeos: THREE.BufferGeometry[] = [];
+  const roofBeaconGeos: THREE.BufferGeometry[] = [];
+  let roofBeaconMat: THREE.MeshBasicMaterial | null = null;
   const mansardGeos: THREE.BufferGeometry[] = [];
   const pitchedRoofGeos: THREE.BufferGeometry[] = [];
   const pvPlacements: Array<{ x: number; y: number; z: number; yaw: number; scale: number }> = [];
@@ -1514,6 +1519,7 @@ export function createRealDistrictScene(
     const totalH = Math.max(2.5, b.height_m);
     const extrudeH = Math.max(1.2, totalH - minH);
     const groundY = sampleTerrainY(b.center_m[0], b.center_m[1]);
+    const foundationDrop = minH === 0 ? computeTerrainAnchoredFoundationDrop(poly, groundY, sampleTerrainY) : 0;
 
     // Store low-level footprint for smooth pedestrian collision sliding
     if (minH < 2.2) {
@@ -1534,9 +1540,9 @@ export function createRealDistrictScene(
     }
     shape.closePath();
 
-    const g = new THREE.ExtrudeGeometry(shape, { depth: extrudeH, bevelEnabled: false });
+    const g = closedExtrusion(shape, extrudeH + foundationDrop);
     g.rotateX(-Math.PI / 2);
-    g.translate(0, groundY + minH, 0);
+    g.translate(0, groundY + minH - foundationDrop, 0);
 
     const arch = b.archetype && archetypeMats[b.archetype] ? b.archetype : "civic_midrise";
     const [tw, th] = ARCH_UV_SCALE[arch] || [18, 18];
@@ -1567,9 +1573,9 @@ export function createRealDistrictScene(
         else sfShape.lineTo(ox, -oz);
       });
       sfShape.closePath();
-      const sfGeo = new THREE.ExtrudeGeometry(sfShape, { depth: 3.45, bevelEnabled: false });
+      const sfGeo = closedExtrusion(sfShape, 3.45 + foundationDrop);
       sfGeo.rotateX(-Math.PI / 2);
-      sfGeo.translate(0, groundY, 0);
+      sfGeo.translate(0, groundY - foundationDrop, 0);
       applyWorldWallUVs(sfGeo, 14, 3.6, groundY);
       storefrontGeos.push(normalizeForMerge(sfGeo));
       sfGeo.dispose();
@@ -1658,6 +1664,24 @@ export function createRealDistrictScene(
         addRoofPart(new THREE.BoxGeometry(barW, 0.06, barLen), hx - heliR * 0.28, crossY, hz, 0xdcb03c);
         addRoofPart(new THREE.BoxGeometry(barW, 0.06, barLen), hx + heliR * 0.28, crossY, hz, 0xdcb03c);
         addRoofPart(new THREE.BoxGeometry(heliR * 0.56, 0.06, barW), hx, crossY, hz, 0xdcb03c);
+        for (const bx of [-1, 1] as const) {
+          for (const bz of [-1, 1] as const) {
+            const pad = new THREE.BoxGeometry(0.36, 0.08, 0.36);
+            pad.translate(b.center_m[0] + hx + bx * heliR * 0.70, roofTopY + 0.20, b.center_m[1] + hz + bz * heliR * 0.70);
+            pushColoredGeo(roofBeaconGeos, pad, 0x34f585);
+          }
+        }
+      }
+      if (totalH >= 38 && arch !== "waterfront_pier") {
+        for (const side of [-1, 1] as const) {
+          const beacon = new THREE.BoxGeometry(0.34, 0.34, 0.34);
+          beacon.translate(
+            b.center_m[0] + pentCx + side * pentW * 0.36,
+            roofTopY + pentH + 0.17,
+            b.center_m[1] + pentCz - pentD * 0.32
+          );
+          pushColoredGeo(roofBeaconGeos, beacon, 0xff2b2b);
+        }
       }
       if (
         totalH >= 9 &&
@@ -1753,6 +1777,15 @@ export function createRealDistrictScene(
     capMesh.castShadow = true;
     capMesh.receiveShadow = true;
     root.add(capMesh);
+  }
+
+  if (roofBeaconGeos.length > 0) {
+    const mergedBeacons = trackGeo(mergeGeometries(roofBeaconGeos, false));
+    roofBeaconGeos.forEach((g) => g.dispose());
+    roofBeaconMat = trackMat(new THREE.MeshBasicMaterial({ color: 0x383838, vertexColors: true }));
+    const beaconMesh = new THREE.Mesh(mergedBeacons, roofBeaconMat);
+    beaconMesh.castShadow = false;
+    root.add(beaconMesh);
   }
 
   if (storefrontGeos.length > 0) {
@@ -2836,6 +2869,7 @@ export function createRealDistrictScene(
       trackMat(new THREE.MeshBasicMaterial({ visible: false }))
     );
     hitbox.position.y = 2.3;
+    hitbox.userData.excludeFromGlb = true;
     stGroup.add(hitbox);
     stationClickables.push({ mesh: hitbox, station: st });
 
@@ -2927,7 +2961,7 @@ export function createRealDistrictScene(
       wingShape.moveTo(-0.85, 0.0);
       wingShape.quadraticCurveTo(-0.25, 0.22, 0.85, 0.04);
       wingShape.quadraticCurveTo(0.15, -0.08, -0.85, 0.0);
-      const wingGeo = trackGeo(new THREE.ExtrudeGeometry(wingShape, { depth: 3.1, bevelEnabled: false }));
+      const wingGeo = trackGeo(closedExtrusion(wingShape,3.1));
       wingGeo.center();
       wingGeo.rotateY(Math.PI / 2);
       const wing = new THREE.Mesh(
@@ -3529,6 +3563,7 @@ export function createRealDistrictScene(
   );
   rainLines.frustumCulled = false;
   rainLines.visible = false;
+  rainLines.userData.excludeFromGlb = true;
   root.add(rainLines);
 
   const wGeo = trackGeo(new THREE.BufferGeometry());
@@ -3550,6 +3585,7 @@ export function createRealDistrictScene(
   );
   const weatherCloud = new THREE.Points(wGeo, wMat);
   weatherCloud.frustumCulled = false;
+  weatherCloud.userData.excludeFromGlb = true;
   root.add(weatherCloud);
 
   // --- 13. Curated Continuous Eye-Level Walkthrough Spline ---
@@ -5333,6 +5369,10 @@ export function createRealDistrictScene(
       const nightRamp = THREE.MathUtils.smoothstep(nightFactor, 0.22, 0.85);
       for (const entry of nightEmissiveMats) {
         entry.mat.emissiveIntensity = entry.base + (entry.nightPeak - entry.base) * nightRamp;
+      }
+      if (roofBeaconMat) {
+        const pulse = 0.5 + 0.5 * Math.sin(t * 2.8);
+        roofBeaconMat.color.setScalar(0.32 + nightRamp * (1.05 + 0.95 * pulse));
       }
 
       // Wet reflective streets & plaza pavers during rain!

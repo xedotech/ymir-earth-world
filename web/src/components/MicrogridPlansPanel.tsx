@@ -2,6 +2,9 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "../api";
 import type { PackRunResult } from "../types";
 import {
+  assertTransfer, localAssumptions, reviewedPair, transferRecord, type ReviewedProof,
+} from "./planTransfer";
+import {
   composePlanRevisions, makePlanLink, planDigestFromInput, type ChargingPlan, type PlanPair, type StoragePlan,
 } from "./microgridPlanRevisions";
 
@@ -37,7 +40,28 @@ function sameBaseline(previous: PackRunResult, proposed: PackRunResult) {
       (index >= metricLabels.length || quantity.value === proposed.claims[index].quantity.value));
 }
 
-type RevisionPreview = { pair: PlanPair; baseInputs: string; previous: PackRunResult; proposed: PackRunResult };
+type RevisionPreview = {
+  pair: PlanPair; baseInputs: string; previous: PackRunResult; proposed: PackRunResult; review?: ReviewedProof;
+};
+
+function TransferSummary({ review, proposed }: { review: ReviewedProof; proposed: PackRunResult }) {
+  const changes = localAssumptions(review.source, proposed);
+  return (
+    <section className="plan-transfer" data-testid="plan-transfer">
+      <strong>Source calculation reproduced</strong>
+      <div>{String(review.source.inputs.location_name)} → {String(proposed.inputs.location_name)}</div>
+      <div>Both plan hashes match. Results below use the destination site.</div>
+      <details>
+        <summary>{changes.length} site inputs differ</summary>
+        {changes.map(({ key, label, original, local }) => (
+          <div key={key}><b>{label}</b> {String(original)} → {String(local)}</div>
+        ))}
+        <div>Source run · {review.source.run_id}</div>
+        <div>Source SHA-256 · {review.source_bundle_sha256}</div>
+      </details>
+    </section>
+  );
+}
 
 export function MicrogridPlansPanel({ site, onRun }: { site: SiteSpec; onRun: () => void }) {
   const [charging, setCharging] = useState<ChargingPlan>({
@@ -55,7 +79,9 @@ export function MicrogridPlansPanel({ site, onRun }: { site: SiteSpec; onRun: ()
   const [publishKind, setPublishKind] = useState<"charging" | "storage">("charging");
   const [publishedLink, setPublishedLink] = useState("");
   const [notice, setNotice] = useState("");
-  const [job, setJob] = useState<"compare" | "preview" | "publish">();
+  const [job, setJob] = useState<"compare" | "preview" | "publish" | "review">();
+  const [receipt, setReceipt] = useState<ReturnType<typeof transferRecord>>();
+  const proofPicker = useRef<HTMLInputElement>(null);
   const [run, setRun] = useState<{ result: PackRunResult; inputs: string }>();
   const [preview, setPreview] = useState<RevisionPreview>();
   const [previousRun, setPreviousRun] = useState<PackRunResult>();
@@ -87,15 +113,25 @@ export function MicrogridPlansPanel({ site, onRun }: { site: SiteSpec; onRun: ()
     }
   }
 
-  async function previewRevisions() {
-    setJob("preview");
+  async function previewRevisions(file?: File) {
+    setJob(file ? "review" : "preview");
     setNotice("");
     setPreview(undefined);
     try {
-      const digest = planDigestFromInput(exchange, window.location.origin);
+      let review: ReviewedProof | undefined;
+      if (file) {
+        if (file.size > 1024 * 1024) throw new Error("Choose a comparison Proof Pack under 1 MiB.");
+        try {
+          review = await api.reviewMicrogridProof(await file.text());
+        } catch {
+          throw new Error("Could not reproduce this file. Check the local service and choose an intact comparison Proof Pack.");
+        }
+      }
+      const digest = review ? undefined : planDigestFromInput(exchange, window.location.origin);
       const published = digest ? await api.planRevision(digest) : undefined;
       if (published && published.digest !== digest) throw new Error("The returned plan does not match this link.");
-      const candidate = composePlanRevisions(pair, published ? JSON.stringify(published.revision) : exchange);
+      const candidate = review ? reviewedPair(pair, review) :
+        composePlanRevisions(pair, published ? JSON.stringify(published.revision) : exchange);
       const [previous, proposed] = await Promise.all([
         current ?? runComparison(spec),
         runComparison(comparisonSpec(site, candidate)),
@@ -107,7 +143,8 @@ export function MicrogridPlansPanel({ site, onRun }: { site: SiteSpec; onRun: ()
           !proposed.series.plans.some((plan) => plan.sha256 === published.digest))) {
         throw new Error("The solver inputs do not match the linked revision.");
       }
-      setPreview({ pair: candidate, baseInputs: inputs, previous, proposed });
+      if (review) assertTransfer(review.source, proposed);
+      setPreview({ pair: candidate, baseInputs: inputs, previous, proposed, review });
       setRun({ result: previous, inputs });
       setShowExchange(false);
       onRun();
@@ -119,6 +156,8 @@ export function MicrogridPlansPanel({ site, onRun }: { site: SiteSpec; onRun: ()
   }
 
   function applyRevisions(update: RevisionPreview) {
+    setReceipt(update.review ? transferRecord(update.review, update.previous, update.proposed) : undefined);
+    setPublishedLink("");
     setCharging(update.pair.charging);
     setStorage(update.pair.storage);
     setRun({ result: update.proposed, inputs: JSON.stringify(comparisonSpec(site, update.pair)) });
@@ -178,6 +217,21 @@ export function MicrogridPlansPanel({ site, onRun }: { site: SiteSpec; onRun: ()
             {showExchange ? "Hide plan JSON" : "Share or import plans"}
           </button>
         </div>
+        {localWorkspace && (
+          <>
+            <input type="file" ref={proofPicker} hidden accept=".json,application/json"
+              aria-label="Comparison Proof Pack file" disabled={running}
+              onChange={event => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (file) void previewRevisions(file);
+              }} />
+            <button type="button" className="pill-btn" disabled={running} onClick={() => proofPicker.current?.click()}>
+              {job === "review" ? "Reproducing calculation…" : "Review a Proof Pack here"}
+            </button>
+            <div>Open a comparison JSON on this PC. Preview its plans with this district’s inputs before adopting.</div>
+          </>
+        )}
         {showExchange && (
           <div className="microgrid-plan-exchange">
             <label>Plan JSON or share link
@@ -213,6 +267,7 @@ export function MicrogridPlansPanel({ site, onRun }: { site: SiteSpec; onRun: ()
         {update && (
           <div className="microgrid-plan-result" data-testid="microgrid-revision-preview">
             <strong>Revision preview</strong>
+            {update.review && <TransferSummary review={update.review} proposed={update.proposed} />}
             <div>Proposed charging r{update.pair.charging.revision} · storage r{update.pair.storage.revision}</div>
             <table>
               <caption>Combined plans on the same site</caption>
@@ -259,6 +314,12 @@ export function MicrogridPlansPanel({ site, onRun }: { site: SiteSpec; onRun: ()
             <div className="microgrid-plan-actions">
               <a href={proofUrl(current)} target="_blank" rel="noreferrer">Proof Pack</a>
               {previousRun && <a href={proofUrl(previousRun)} target="_blank" rel="noreferrer">Previous Proof Pack</a>}
+              {receipt && receipt.adopted.inputs_sha256 === current.inputs_sha256 && (
+                <a download={`${current.run_id}-transfer.json`}
+                  href={`data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(receipt, null, 2))}`}>
+                  Save transfer record
+                </a>
+              )}
             </div>
           </div>
         )}

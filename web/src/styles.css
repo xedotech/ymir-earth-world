@@ -891,6 +891,15 @@ input[type="number"] {
 .microgrid-plans label { display: grid; gap: 3px; }
 .microgrid-plans input, .microgrid-plans textarea { width: 100%; min-width: 0; font: inherit; }
 .microgrid-plan-actions { display: flex; flex-wrap: wrap; gap: 5px; }
+.plan-transfer {
+  border-left: 2px solid var(--ymir-cyan);
+  padding: 6px 8px;
+  background: rgba(0, 0, 0, .25);
+  overflow-wrap: anywhere;
+}
+.plan-transfer strong { color: var(--ymir-cyan); }
+.plan-transfer details { margin-top: 5px; }
+.plan-transfer details div { padding-block: 3px; }
 .microgrid-plan-result table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .microgrid-plan-result caption, .microgrid-plan-result th[scope="row"] { text-align: left; }
 .microgrid-plan-result th, .microgrid-plan-result td { padding: 3px 4px; border-bottom: 1px solid var(--ymir-panel-border); }

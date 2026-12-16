@@ -76,16 +76,24 @@ def local_server(workspace, log_name, port=0):
     )
     launcher = (
         "from pathlib import Path\n"
-        "import uvicorn\n"
+        "import os, threading, uvicorn\n"
         "from ymir.engines import cesium_local\n"
         "cesium_local.default_local_config_path = lambda: Path('config/cesium.local.json')\n"
-        f"uvicorn.run('ymir.api.server:app', host='127.0.0.1', port={port})\n"
+        f"config = uvicorn.Config('ymir.api.server:app', host='127.0.0.1', port={port})\n"
+        "config.load()\n"
+        "server = uvicorn.Server(config)\n"
+        "def shutdown():\n"
+        "    os.read(0, 1)\n"
+        "    server.should_exit = True\n"
+        "threading.Thread(target=shutdown, daemon=True).start()\n"
+        "server.run()\n"
     )
     with log_path.open("wb") as log:
         server = subprocess.Popen(
             [sys.executable, "-c", launcher],
             cwd=workspace,
             env=environment,
+            stdin=subprocess.PIPE,
             stdout=log,
             stderr=subprocess.STDOUT,
         )
@@ -103,12 +111,14 @@ def local_server(workspace, log_name, port=0):
             print(log_path.read_text(encoding="utf-8", errors="replace")[-6000:], file=sys.stderr)
             raise
         finally:
-            server.terminate()
+            # Signal the actual Uvicorn interpreter, including behind a Windows venv launcher.
+            server.stdin.close()
             try:
-                server.wait(timeout=10)
+                server.wait(timeout=45)
             except subprocess.TimeoutExpired:
                 server.kill()
                 server.wait(timeout=10)
+                raise RuntimeError("The isolated API did not shut down cleanly.") from None
 
 
 @contextmanager
@@ -247,6 +257,7 @@ def read_and_adopt(page, link, publication, name, evidence):
     assert revision in proposed["inputs"]["plans"]
     assert revision not in current["inputs"]["plans"]
     assert comparison["run_id"] == proposed["run_id"]
+    assert proposed["inputs"]["location_id"] == "san_francisco_embarcadero"
     assert proposed["hashes"] == {
         "inputs_sha256": comparison["inputs_sha256"],
         "outputs_sha256": comparison["outputs_sha256"],

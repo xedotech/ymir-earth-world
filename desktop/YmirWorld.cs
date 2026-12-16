@@ -211,6 +211,11 @@ sealed class YmirWorld : Form
                 using (var stream = File.Create(Path.Combine(profile, "preview.png")))
                     await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
                 Log("PASS WebView2 canvas, San Francisco district and calibration status");
+                string districtProof = await core.ExecuteScriptAsync(
+                    "document.querySelector('a[href^=\"/api/proofpack/run_energy_m\"][href$=\"/json\"]')?.getAttribute('href')");
+                if (districtProof == null || !districtProof.StartsWith("\"/api/proofpack/"))
+                    throw new Exception("Missing district microgrid proof.");
+                await Task.Run(() => VerifyProof(districtProof.Trim('"'), false));
                 await core.ExecuteScriptAsync(
                     "document.querySelector('[data-testid=microgrid-plans] summary').click();" +
                     "document.querySelector('[data-testid=microgrid-plans] button[type=submit]').click()");
@@ -221,12 +226,76 @@ sealed class YmirWorld : Form
                     string path = await core.ExecuteScriptAsync(
                         "document.querySelector('[data-testid=microgrid-plan-result] a')?.getAttribute('href')");
                     if (path == null || !path.StartsWith("\"/api/proofpack/")) continue;
-                    await Task.Run(() => VerifyProof(path.Trim('"')));
+                    await Task.Run(() => VerifyProof(path.Trim('"'), true));
                     break;
                 }
                 if (!proofVerified) throw new Exception("No proof link appeared after comparison.");
-                Close();
-                return;
+                await core.ExecuteScriptAsync(
+                    "document.querySelector('[data-testid=meter-replay-panel] summary').click();" +
+                    "document.querySelector('[data-testid=meter-run-synthetic]').click()");
+                for (int attempt = 0; attempt < 60; attempt++)
+                {
+                    await Task.Delay(500);
+                    if (closing) return;
+                    string ok = await core.ExecuteScriptAsync(
+                        "document.querySelector('[data-testid=meter-result]')?.innerText.includes('336 holdout hours')" +
+                        " && document.querySelectorAll('.meter-gates strong[data-pass=false]').length === 1");
+                    if (ok != "true") continue;
+                    Log("Synthetic meter replay rendered 336 holdout hours and the expected missed pilot gate.");
+                    break;
+                }
+                if (await core.ExecuteScriptAsync("document.querySelectorAll('.meter-gates strong[data-pass=false]').length") != "1")
+                    throw new Exception("Synthetic meter replay missing or wrong gate outcome.");
+                await core.ExecuteScriptAsync(
+                    "document.querySelector('[data-testid=solar-panel] summary').click();" +
+                    "document.querySelector('[data-testid=solar-run]').click()");
+                bool solarVerified = false;
+                for (int attempt = 0; attempt < 60; attempt++)
+                {
+                    await Task.Delay(500);
+                    if (closing) return;
+                    string solarPath = await core.ExecuteScriptAsync(
+                        "document.querySelector('[data-testid=solar-result]')?.innerText.includes('720 hours')" +
+                        " && document.querySelector('[data-testid=solar-proof]')?.getAttribute('href')");
+                    if (solarPath == null || !solarPath.StartsWith("\"/api/proofpack/run_energy_m_")) continue;
+                    await Task.Run(() => VerifyProof(solarPath.Trim('"'), false, "solar.json"));
+                    solarVerified = true;
+                    Log("PASS NOAA sunlight comparison with 720 hours and independent replay");
+                    break;
+                }
+                if (!solarVerified) throw new Exception("Missing solar comparison proof.");
+                await core.ExecuteScriptAsync("document.querySelector('[data-testid=roof-open]').click()");
+                bool edited = false;
+                for (int attempt = 0; attempt < 90; attempt++)
+                {
+                    await Task.Delay(500);
+                    if (closing) return;
+                    if (!edited)
+                    {
+                        string ready = await core.ExecuteScriptAsync(
+                            "!!document.querySelector('[data-testid=roof-canvas]') && " +
+                            "document.querySelector('[data-testid=roof-run]')?.matches(':enabled') && " +
+                            "Number(document.querySelector('[data-testid=roof-count]')?.innerText)>2");
+                        if (ready != "true") continue;
+                        await core.ExecuteScriptAsync(
+                            "(()=>{const canvas=document.querySelector('[data-testid=roof-canvas]');" +
+                            "for (const key of ['ArrowRight','Enter']) canvas.dispatchEvent(new KeyboardEvent('keydown',{key}));})()");
+                        await Task.Delay(500);
+                        if (await core.ExecuteScriptAsync("document.querySelector('[data-testid=roof-undo]')?.matches(':enabled')") != "true")
+                            throw new Exception("The roof panel edit did not take effect.");
+                        await core.ExecuteScriptAsync("document.querySelector('[data-testid=roof-run]').click()");
+                        edited = true;
+                        continue;
+                    }
+                    string roofPath = await core.ExecuteScriptAsync(
+                        "document.querySelector('[data-testid=roof-proof]')?.getAttribute('href')");
+                    if (roofPath == null || !roofPath.StartsWith("\"/api/proofpack/run_energy_m_")) continue;
+                    await Task.Run(() => VerifyProof(roofPath.Trim('"'), false, "roof.json"));
+                    Log("PASS 3D roof edit and microgrid comparison replay");
+                    Close();
+                    return;
+                }
+                throw new Exception("Roof edit or comparison did not complete.");
             }
         }
         Log(await core.ExecuteScriptAsync("document.body.innerText.slice(0,600)"));
@@ -235,7 +304,7 @@ sealed class YmirWorld : Form
 
     bool proofVerified;
 
-    void VerifyProof(string path)
+    void VerifyProof(string path, bool comparison, string fileName = null)
     {
         using (var client = new WebClient())
         {
@@ -246,9 +315,19 @@ sealed class YmirWorld : Form
             byte[] result = client.UploadData(origin + "/api/proofpack/verify", proof);
             string verdict = System.Text.Encoding.UTF8.GetString(result);
             if (!verdict.Contains(@"""verified"":true")) throw new Exception("Desktop proof replay failed.");
-            File.WriteAllBytes(Path.Combine(profile, "comparison.json"), proof);
-            proofVerified = true;
-            Log("PASS Desktop comparison " + path + " " + verdict);
+            File.WriteAllBytes(Path.Combine(profile, fileName ?? (comparison ? "comparison.json" : "district.json")), proof);
+            if (comparison)
+            {
+                client.Headers[HttpRequestHeader.ContentType] = "application/json";
+                string review = System.Text.Encoding.UTF8.GetString(
+                    client.UploadData(origin + "/api/microgrid/review-proof", proof));
+                if (!review.Contains(@"""source_bundle_sha256"":") ||
+                    !review.Contains(@"""run_id"":""" + path.Split('/')[3] + @""""))
+                    throw new Exception("Desktop did not reproduce the source plan.");
+                proofVerified = true;
+                Log("PASS Reproduced portable comparison");
+            }
+            Log("PASS Desktop proof " + path + " " + verdict);
         }
     }
 

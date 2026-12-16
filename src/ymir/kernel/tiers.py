@@ -75,6 +75,7 @@ TIER_PACK_ALLOWLIST: dict[AccessTier, set[str]] = {
         "coastal_tide_replay",
         "battery_electrochem",
         "energy_microgrid",
+        "meter_dispatch_replay",
         "microgrid_plan_comparison",
         "reliability_mechanics",
         "chemistry_kinetics_md",

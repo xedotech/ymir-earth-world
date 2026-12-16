@@ -26,6 +26,7 @@ import {
   type BuildingInteriorLevel,
   type DistrictSceneController,
 } from "./realDistrictScene";
+import { isExcludedFromGlbExport } from "./streetscapeHelpers";
 
 // CC0 Poly Haven sky photography. Equipment and the surrounding campus are original scene geometry.
 const campusSkyUrl = new URL("../assets/coastal/daylight.hdr", import.meta.url).href;
@@ -1460,13 +1461,24 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         const exporter = new GLTFExporter();
         const prevStar = starPoints ? starPoints.visible : false;
         const prevWeather = weatherPoints.visible;
+        const hiddenForExport: THREE.Object3D[] = [];
         if (starPoints) starPoints.visible = false;
         weatherPoints.visible = false;
+        scene.traverse((obj) => {
+          if (obj.visible && isExcludedFromGlbExport(obj.userData)) {
+            hiddenForExport.push(obj);
+            obj.visible = false;
+          }
+        });
+        const restoreExportVisibility = () => {
+          if (starPoints) starPoints.visible = prevStar;
+          weatherPoints.visible = prevWeather;
+          for (const obj of hiddenForExport) obj.visible = true;
+        };
         exporter.parse(
           scene,
           (result) => {
-            if (starPoints) starPoints.visible = prevStar;
-            weatherPoints.visible = prevWeather;
+            restoreExportVisibility();
             if (result instanceof ArrayBuffer) {
               const blob = new Blob([result], { type: "model/gltf-binary" });
               const url = URL.createObjectURL(blob);
@@ -1479,8 +1491,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
             }
           },
           (err) => {
-            if (starPoints) starPoints.visible = prevStar;
-            weatherPoints.visible = prevWeather;
+            restoreExportVisibility();
             stateRef.current.onStudioToast?.(`GLB export error: ${String(err)}`);
           },
           { binary: true, onlyVisible: true }

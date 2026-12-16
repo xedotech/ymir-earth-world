@@ -8,6 +8,8 @@ import numpy as np
 import pandas as pd
 import pvlib
 
+from ymir.engines import roof_design
+from ymir.engines import solar_observations as solar
 from ymir.engines.environment import EARTH_LOCATIONS, custom_location, get_location
 from ymir.engines.matter import get_material
 from ymir.kernel.pack_contract import PhysicsPack
@@ -21,6 +23,22 @@ from ymir.kernel.spec import (
     ValidityEnvelope,
     WorldKind,
 )
+
+
+def _grid_availability(days: int, grid_hrs: float, cloudy_week_stress: bool) -> np.ndarray:
+    """Return the modeled UTC grid schedule for the dispatch period."""
+    grid_avail = np.zeros(days * 24, dtype=bool)
+    if grid_hrs >= 23.9:
+        grid_avail[:] = True
+    elif grid_hrs > 0.0:
+        n_on = round(grid_hrs)
+        for d in range(days):
+            if cloudy_week_stress and 14 <= d < 17:
+                continue  # Full grid blackout during cloudy storm.
+            start_h = (d * 3) % 24
+            for k in range(n_on):
+                grid_avail[d * 24 + ((start_h + k) % 24)] = True
+    return grid_avail
 
 
 class EnergyMicrogridPack(PhysicsPack):
@@ -49,15 +67,28 @@ class EnergyMicrogridPack(PhysicsPack):
                 "Solar geometry and Ineichen clearsky irradiance computed via pvlib for exact Earth latitude/longitude.",
                 "Module cell temperature uses pvlib Faiman model with local ambient temperature and wind speed.",
                 "Cloudy-week stress test applies deterministic 3-day cloud cover (0.28x GHI) during days 14-16.",
-                "Strict hourly energy conservation: PV + Grid + Diesel + Battery_discharge = Load + Battery_charge + Curtailed + Unserved.",
+                (
+                    "Strict hourly energy conservation: PV + Grid + Diesel + Battery_discharge "
+                    "= (Load - Unserved) + Battery_charge + Curtailed."
+                ),
             ],
             known_limitations=[
-                "Uses deterministic clearsky + synthetic cloud/outage stress unless real hourly TMY/BMS CSV is uploaded.",
+                "Default scenarios use generated sunlight. The June 2026 USCRN comparison replaces only horizontal irradiance.",
+                "Generated hourly values sample the start of each hour. NOAA values average the following hour.",
+                "In the comparison only, uncertainty is sensitivity to shifting measured irradiance by one W/m². No PV or import meter is implied.",
                 "Does not model AC 3-phase harmonics or inverter transient inrush currents.",
             ],
         )
 
     def build_input(self, spec: dict[str, Any]) -> dict[str, Any]:
+        if "roof_design" in spec:
+            if self.pack_id != EnergyMicrogridPack.pack_id or solar.SOLAR in spec:
+                raise ValueError("Run roof designs independently of station and plan comparisons.")
+            return roof_design.design_inputs(spec, self.build_input)
+        if solar.SOLAR in spec:
+            if self.pack_id != EnergyMicrogridPack.pack_id:
+                raise ValueError("Solar comparisons run separately from plan scenarios.")
+            return solar.controlled_site(spec, self.build_input)
         loc_id = str(spec.get("location_id", "lagos"))
         if "latitude" in spec and "longitude" in spec and loc_id.lower().strip() not in EARTH_LOCATIONS:
             latitude = float(spec["latitude"])
@@ -72,7 +103,7 @@ class EnergyMicrogridPack(PhysicsPack):
         else:
             loc = get_location(loc_id)
 
-        return {
+        site = {
             "location_id": loc.location_id,
             "location_name": loc.name,
             "latitude": float(spec.get("latitude", loc.latitude)),
@@ -91,9 +122,32 @@ class EnergyMicrogridPack(PhysicsPack):
             "cloudy_week_stress": bool(spec.get("cloudy_week_stress", True)),
             "days": int(spec.get("days", 30)),
         }
+        if not site["has_diesel_backup"] and not _grid_availability(
+            max(7, min(90, site["days"])), site["grid_uptime_hours"], site["cloudy_week_stress"]
+        ).all():
+            # Keep repaired outage runs distinct in the append-only ledger.
+            site["energy_balance_revision"] = 2
+        return site
 
     def run(
         self, solver_input: dict[str, Any], *, daily_extra_load_kw: np.ndarray | None = None
+    ) -> dict[str, Any]:
+        if "roof_design" in solver_input:
+            if daily_extra_load_kw is not None:
+                raise ValueError("Roof scenarios require matched loads.")
+            return roof_design.run_design(solver_input, self._dispatch)
+        if solar.SOLAR in solver_input:
+            if daily_extra_load_kw is not None:
+                raise ValueError("Solar comparisons require the same fixed load.")
+            baseline = self._dispatch(solver_input)
+            cases = solar.irradiance_cases(solver_input, baseline.pop("generated_w_m2"))
+            results = [baseline, *(self._dispatch(solver_input, ghi_override=case) for case in cases[1:])]
+            return solar.compare(solver_input, cases, results)
+        return self._dispatch(solver_input, daily_extra_load_kw=daily_extra_load_kw)
+
+    def _dispatch(
+        self, solver_input: dict[str, Any], *, daily_extra_load_kw: np.ndarray | None = None,
+        ghi_override: np.ndarray | None = None,
     ) -> dict[str, Any]:
         pv_mat = get_material("mono_si_pv")
         diesel_mat = get_material("diesel_fuel")
@@ -130,6 +184,8 @@ class EnergyMicrogridPack(PhysicsPack):
             cloud_factor[14 * 24 : 17 * 24] = 0.28
 
         poa_irradiance = np.maximum(0.0, ghi * cloud_factor)
+        if ghi_override is not None:
+            poa_irradiance = ghi_override
 
         # Real pvlib Faiman cell temperature model -> thermal PV derating!
         cell_temp_C = np.asarray(
@@ -154,18 +210,7 @@ class EnergyMicrogridPack(PhysicsPack):
                 load_kw[sl] += daily_extra_load_kw
 
         # 3. Deterministic intermittent grid schedule (uptime hours/day; full blackout during cloudy stress days 14-16)
-        grid_avail = np.zeros(len(times), dtype=bool)
-        if grid_hrs >= 23.9:
-            grid_avail[:] = True
-        elif grid_hrs > 0.0:
-            for d in range(days):
-                if solver_input["cloudy_week_stress"] and 14 <= d < 17:
-                    continue  # 72h grid blackout during cloudy storm!
-                # Split grid window around daytime + night shift
-                start_h = (d * 3) % 24
-                n_on = round(grid_hrs)
-                for k in range(n_on):
-                    grid_avail[d * 24 + ((start_h + k) % 24)] = True
+        grid_avail = _grid_availability(days, grid_hrs, solver_input["cloudy_week_stress"])
 
         # 4. Hourly energy-balance dispatch (strict conservation checked!)
         soc_min = 0.20 * batt_kwh if solver_input["chemistry"] != "lead_acid_tubular" else 0.45 * batt_kwh
@@ -221,7 +266,8 @@ class EnergyMicrogridPack(PhysicsPack):
 
         # Exact energy conservation residual across all hours
         lhs = pv_gen_kw + grid_import_kw + diesel_kw + batt_dis_kw
-        rhs = load_kw + batt_chg_kw + curtailed_kw + unserved_kw
+        served_load_kw = load_kw - unserved_kw
+        rhs = served_load_kw + batt_chg_kw + curtailed_kw
         max_balance_err_kw = float(np.max(np.abs(lhs - rhs)))
 
         total_load_kwh = float(np.sum(load_kw))
@@ -253,6 +299,7 @@ class EnergyMicrogridPack(PhysicsPack):
         win_end = min(len(times), win_start + 96)
 
         return {
+            **({"generated_w_m2": poa_irradiance} if solar.SOLAR in solver_input and ghi_override is None else {}),
             "total_load_kwh": total_load_kwh,
             "total_pv_kwh": total_pv_kwh,
             "total_grid_kwh": total_grid_kwh,
@@ -280,6 +327,10 @@ class EnergyMicrogridPack(PhysicsPack):
     def parse(
         self, raw_output: dict[str, Any], solver_input: dict[str, Any]
     ) -> tuple[list[dict[str, Any]], dict[str, Any], str]:
+        if "roof_design" in solver_input:
+            return roof_design.parse_design(raw_output, solver_input)
+        if solar.SOLAR in solver_input:
+            return raw_output["claims"], raw_output["series"], raw_output["summary"]
         claims = [
             {
                 "statement": f"Site power reliability under {solver_input['location_name']} climate & grid stress",
@@ -329,6 +380,29 @@ class EnergyMicrogridPack(PhysicsPack):
         return claims, series, summary
 
     def checks(self, raw_output: dict[str, Any], solver_input: dict[str, Any]) -> list[CheckResult]:
+        if solar.SOLAR in solver_input or "roof_design" in solver_input:
+            cases = raw_output["cases"]
+            checks = [CheckResult(
+                name="identical_demand",
+                passed=len(cases) == 4 and all(np.isclose(c["total_load_kwh"], cases[0]["total_load_kwh"], rtol=0, atol=1e-8) for c in cases),
+                detail="Reference, proposal and both sensitivity cases use identical demand.",
+            )]
+            if "roof_design" in solver_input:
+                checks.append(CheckResult(
+                    name="array_count_and_reference",
+                    passed=cases[0]["total_pv_kwh"] == 0 and
+                    len(solver_input["roof_design"]["excluded"]) + solver_input["module_count"] == solver_input["slot_count"],
+                    detail="The reference has zero PV and all proposal slots are accounted for.",
+                ))
+            names = ("generated", "observed") if solar.SOLAR in solver_input else ("without_array", "with_array")
+            for name, case in zip((*names, "lower", "upper"), cases, strict=True):
+                for check in self._dispatch_checks(case):
+                    checks.append(check.model_copy(update={"name": f"{name}_{check.name}"}))
+            return checks
+        return self._dispatch_checks(raw_output)
+
+    @staticmethod
+    def _dispatch_checks(raw_output: dict[str, Any]) -> list[CheckResult]:
         err = raw_output["max_balance_err_kw"]
         return [
             CheckResult(

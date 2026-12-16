@@ -243,3 +243,32 @@ export function computeBuildingParapetSegments(
 
   return segments;
 }
+
+/**
+ * Compute extra underground foundation depth so downhill edges of a building footprint
+ * never hover above sloped DEM terrain while preserving roof height at groundY + totalH.
+ */
+export function computeTerrainAnchoredFoundationDrop(
+  polygon: ReadonlyArray<ReadonlyArray<number>>,
+  centerGroundY: number,
+  sampleY: (x: number, z: number) => number,
+  minDrop = 0.6,
+  maxDrop = 3.5
+): number {
+  let minVertexY = centerGroundY;
+  if (polygon && polygon.length > 0) {
+    for (const pt of polygon) {
+      if (pt.length < 2) continue;
+      const y = sampleY(pt[0], pt[1]);
+      if (Number.isFinite(y) && y < minVertexY) {
+        minVertexY = y;
+      }
+    }
+  }
+  return Math.min(maxDrop, Math.max(minDrop, centerGroundY - minVertexY + minDrop));
+}
+
+/** Return true when a Three.js object should be hidden during UE5 GLB geometry export. */
+export function isExcludedFromGlbExport(userData: Record<string, unknown> | undefined): boolean {
+  return Boolean(userData && userData.excludeFromGlb === true);
+}

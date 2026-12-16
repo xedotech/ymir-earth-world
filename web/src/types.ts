@@ -148,6 +148,7 @@ export interface AgentTurn {
 }
 
 export interface BootstrapData {
+  meter_replay_enabled?: boolean;
   locations: EarthLocation[];
   packs: PackMeta[];
   agents: AgentInfo[];

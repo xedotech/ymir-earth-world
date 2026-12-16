@@ -1,0 +1,81 @@
+.roof-view {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+  isolation: isolate;
+  color: #e7edf0;
+  background-color: #111c24;
+  background-image: linear-gradient(#89bace0d 1px, transparent 1px),
+    linear-gradient(90deg,#89bace0d 1px, transparent 1px),
+    radial-gradient(ellipse at 50% 42%,#243946,#10181e);
+  background-size: 26px 26px, 26px 26px, cover;
+  font: 500 11px/1.35 system-ui,sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.roof-view > canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+.roof-view > canvas:focus-visible { outline: 2px solid #4fd1e0; outline-offset: -3px; }
+.roof-view > div { position: absolute; pointer-events: none; }
+.roof-view .roof-view-controls {
+  top: 14px;
+  right: 14px;
+  display: flex;
+  gap: 4px;
+  pointer-events: auto;
+}
+.roof-view .roof-view-controls button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 10px;
+  color: inherit;
+  background: #0b151de8;
+  border: 1px solid #819ba75e;
+  border-radius: 7px;
+  cursor: pointer;
+  font: inherit;
+}
+.roof-view .roof-view-controls button:is(:hover,:focus-visible) { border-color: #4fd1e0; color: #4fd1e0; }
+.roof-view-compass {
+  left: 14px;
+  top: 14px;
+  width: 36px;
+  height: 36px;
+  background: #0b151de8;
+  border: 1px solid #819ba75e;
+  border-radius: 50%;
+  text-align: center;
+  font: 600 10px/15px system-ui,sans-serif;
+}
+.roof-view-compass::after {
+  content: "";
+  display: block;
+  width: 12px;
+  height: 13px;
+  margin: -1px auto;
+  background: linear-gradient(90deg,#39a9bc 50%,#dbfdff 50%);
+  clip-path: polygon(50% 0,100% 100%,50% 75%,0 100%);
+}
+.roof-view-scale {
+  left: 18px;
+  bottom: 21px;
+  height: 7px;
+  border: solid #f5fafa;
+  border-width: 0 1px 2px;
+  text-align: center;
+  white-space: nowrap;
+  font: 600 11px/0 system-ui,sans-serif;
+  text-shadow: 0 1px 3px #000, 0 0 5px #000;
+  box-shadow: 0 1px 2px #0005;
+}
+.roof-view-hint {
+  bottom: 14px;
+  right: 14px;
+  max-width: calc(100% - 130px);
+  padding: 6px 10px;
+  color: #e8f4fa;
+  background: #0b151de8;
+  border-radius: 6px;
+  text-align: center;
+}

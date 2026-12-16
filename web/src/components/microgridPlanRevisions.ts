@@ -56,7 +56,7 @@ function readPlan(entry: unknown): Plan {
   throw new Error("Use a valid hourly charging schedule or added storage capacity.");
 }
 
-export function composePlanRevisions(current: PlanPair, json: string): PlanPair {
+export function composePlanRevisions(current: PlanPair, json: string, allowUnchanged = false): PlanPair {
   const data: unknown = JSON.parse(json);
   const entries = Array.isArray(data) ? data : [data];
   if (entries.length < 1 || entries.length > 2) {
@@ -80,6 +80,8 @@ export function composePlanRevisions(current: PlanPair, json: string): PlanPair 
   if (next.charging.plan_id === next.storage.plan_id) {
     throw new Error("The charging and storage plans need distinct IDs.");
   }
-  if (JSON.stringify(next) === JSON.stringify(current)) throw new Error("These revisions already match your current plans.");
+  if (!allowUnchanged && JSON.stringify(next) === JSON.stringify(current)) {
+    throw new Error("These revisions already match your current plans.");
+  }
   return next;
 }

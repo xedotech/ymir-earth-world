@@ -394,6 +394,9 @@ def _district_location_profiles() -> dict[str, EarthLocationProfile]:
 
 def get_location(location_id: str) -> EarthLocationProfile:
     key = location_id.strip().lower()
+    # The map asset and the solver profile use different historical IDs for this district.
+    if key == "sf_embarcadero":
+        key = "san_francisco_embarcadero"
     if key in EARTH_LOCATIONS:
         return EARTH_LOCATIONS[key].model_copy(deep=True)
     districts = _district_location_profiles()

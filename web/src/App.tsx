@@ -58,6 +58,9 @@ import { SiteSourceEvidence } from "./components/SiteSourceEvidence";
 import { CoastalTideReplayPanel } from "./components/CoastalTideReplayPanel";
 import { ShorelineElevationPanel } from "./components/ShorelineElevationPanel";
 import { MicrogridPlansPanel } from "./components/MicrogridPlansPanel";
+import { MeterReplayPanel } from "./components/MeterReplayPanel";
+import { SolarEvidencePanel } from "./components/SolarEvidencePanel";
+import { RoofStudio } from "./components/RoofStudio";
 import type { BuildingInteriorLevel } from "./components/realDistrictScene";
 import type {
   AgentTurn,
@@ -2232,6 +2235,10 @@ export const App: React.FC = () => {
                             <div>Footprint-based PV estimate: <strong>{siteTwin.total_rooftop_pv_kwp} kWp</strong> ({siteTwin.total_rooftop_m2} m²)</div>
                           )}
                           <SiteSourceEvidence twin={siteTwin} />
+                          {districtGeometry === "curated_osm" && siteTwin.district_id && (
+                            <RoofStudio key={siteTwin.district_id} district={siteTwin.district_id}
+                              buildings={siteTwin.buildings} selected={selectedBuilding} onRun={refreshClaims} />
+                          )}
                           <MicrogridPlansPanel
                             key={`${siteTwin.lat}:${siteTwin.lon}`}
                             site={{
@@ -2248,6 +2255,8 @@ export const App: React.FC = () => {
                             }}
                             onRun={refreshClaims}
                           />
+                          {boot?.meter_replay_enabled && <MeterReplayPanel />}
+                          <SolarEvidencePanel />
                           {siteTwin.district_id === "sf_embarcadero" && (
                             <>
                               <ShorelineElevationPanel />
